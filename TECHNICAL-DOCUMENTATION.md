@@ -394,10 +394,14 @@ orphan candidate (never fabricated). Events for the Sessions view: `orphan-candi
 Retention and caps (`types.blood`): `RETENTION_SECS = 7 days`, `FRESH_SECS = 45 s`,
 `FILE_MAX_BYTES = 8 MiB/day`, `MAX_TRACKED = 96`, `MAX_ROOTS = 64`, `MAX_SEEN = 512`,
 `MAX_EVENT_ROWS = 32`, `MAX_PORTS = 128`, `CMD_CAP = 200`. Samples are pruned outside the
-7-day window; the daily cap path and ledger trim are unit-tested (KI-46 notes the cap path
-and root-detection noise — bare omp processes and a Hermes osascript helper are still
-classified as roots). The witness itself is classified `hermes` when an enclosing Hermes
-root is live.
+7-day window; the daily file cap is unit-tested end to end (`append_line` at 8 MiB is
+refused and the file stays bounded, fresh file takes its first line), as are the predicate
+and ledger trim. Root attachment (KI-46): a Hermes launchd `osascript -l JavaScript`
+gateway helper is folded under the Hermes Agent app root when both are roots (the helper
+is attributed to the root, never its own top-level session root; if the app root is absent
+the helper stays a root so its subtree is still observed). Bare `omp` CLI processes are
+legitimate omp sessions and stay roots; `__omp_worker*` helpers never are. The witness
+itself is classified `hermes` when an enclosing Hermes root is live.
 
 `curfew witness [--interval SECS] [--once] [--json] [--store DIR]`: default interval 15 s
 (validated 1..86400); `--once` samples one tick and exits 0 (ok) / 1 (sample failed) / 4
@@ -538,6 +542,18 @@ Env overrides (read from `packages/curfew.app/main.blood`):
 No headless UI tests exist (`tests/` has no app/ui dependency — KI-18); the app is verified
 by QA-harness message scripts (`~/.../scratch/m4b/qa.py`) and vision-read screenshots in the
 plan Evidence. `Runner.next` polling caveats are recorded in KI-16.
+
+App-state labels have one source of truth: `curfew.model.app_state_label` (the Apps view
+and `curfew apps` both use it — KI-64); the Apps table State column is 128 pt wide so the
+longest labels (`System · protected`, `Package manager`) stay on one line (KI-20).
+
+Clock labels: `fmt_hm`/`fmt_day` (`tokens.blood`) render **UTC** deliberately — `std.time`
+exposes UTC civil time only and no `localtime_r` FFI binding is declared; timestamps are
+therefore timezone-stable across hosts/scans. Local-time conversion is recorded in KI-18.
+The Disk inspector has no "held open by" line: disk items do carry `evidence.file_holders`,
+but any held disk item is `disk.protected:live-held` → verdict Keep → excluded from the
+Digest buckets/`disk_rows`, so no selectable Disk row has holders (Processes inspector
+lists file holders; KI-18).
 
 ### 8.1 Packaging (`scripts/package-app.sh`)
 

@@ -1268,3 +1268,16 @@ Commits: `4b5f8a8` (KI-35), `a4cb105` (KI-36), `ccb149a` (KI-47), `771caaf` (KI-
 - **Deviations:** Holders rows carry six fields; file-target report describes first holder, `--short` lists all; exact extension-record ask honored; `--store` cache directly under DIR (default store cache above `v2/`); `apps` runs full scan (~10 s) because bundle/residue bytes need the disk walk; rescan note names cache path; zero-arg scan wrappers kept so UI untouched.
 - **New KI-64 (Low):** app-state label copy duplicated between `curfew.model.appslist` and `curfew.app/prep.blood` (no drift test).
 - Residual from KI-35: Unix-socket server-vs-accepted-connections split not implemented; KI-42 remains an explicit hidden-char list. Docs updated: README, FUNCTIONAL, TECHNICAL.
+
+## Post-completion burn-down B1 — 2026-12-23
+
+Commits: `36b12c0` (KI-64), `8e4cee2` (KI-46), `88e3f9a` (KI-30), `25970b5` (KI-20); docs/KI/Evidence commit follows. Plan stays `completed`.
+
+- **Verification:** `blood check` ok; `blood test` **114/114** (111 → 114: +apps label test, +witness KI-46/cap test, +exec KI-30 test); both builds ok.
+- **KI-64:** single source `curfew.model.app_state_label`; duplicate removed; test pins six labels.
+- **KI-34:** verified resolved by prior `0eb2198` (History·N enabled iff witness harness events > 0; capture evidence).
+- **KI-20:** State column 88→128 pt; 4 Apps captures vision-read clean; App-column bundle-id sublabel ellipsises slightly earlier at 1280 (inspector full id).
+- **KI-46 live:** TempDir witness `Roots 5` (was 6); osascript 87719 `root:"" root_pid:33254 depth:1`; bare omp 41845/20757 remain roots; fallback keeps helper root if Hermes app root absent; 8 MiB append cap now end-to-end tested.
+- **KI-30 CLI e2e:** failed apply `exit=1`, journal `[('intent','d-temp','')]`; recovery `exit=0`, journal closes `recovered:deleted` then `already-gone`; `tests/cli_failure_e2e.py` committed.
+- **KI-18:** UTC labels documented as deliberate (`std.time` UTC only; no localtime_r binding); Disk holder line omitted because held items are Keep and excluded from Digest rows; residual gaps (SVG icons, ⌘K text filter, byte-budget truncation, headless UI tests) remain.
+- Docs updated: TECHNICAL §6/§8. No real sweep/uninstall/reap; no contract/mockup edits.
