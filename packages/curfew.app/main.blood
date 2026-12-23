@@ -1,6 +1,10 @@
-/// Curfew v2 M3 app entry: native `pkg/ui` window over the read-only scan.
-/// The only I/O is: run `curfew.scan.collect` (read-only; writes the rescan cache),
-/// open the window, serve messages. No sweep/reap/uninstall mutation path exists.
+/// Curfew v2 app entry: native `pkg/ui` window over the scan, wired to `curfew.exec`
+/// for preview -> confirm sweeps, uninstall (quarantine) and restore.
+/// Actions are never automatic: the update function only sets request flags; the loop
+/// fulfils them between turns through `curfew.exec` (journal intent -> act -> verify ->
+/// outcome). QA / capture overrides: CURFEW_THEME, CURFEW_VIEW, CURFEW_DRILL, CURFEW_SIZE,
+/// plus CURFEW_FIXTURES (fixture corpus) and CURFEW_STORE (TempDir store). QA_* scripted
+/// flags are honored only when both CURFEW_FIXTURES and CURFEW_STORE are set.
 namespace curfew.app
 
 @derive(Copy, Eq)
@@ -13,6 +17,10 @@ pub shareable extern service AppSys {
     fn chdir(path: std.ffi.CStr) -> i32 = "chdir"
 }
 
+fn log(line: str) needs { std.sys.Stdio } {
+    let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str(line)) ?? ())
+}
+
 fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     sh.window_with(Win.Main, "Curfew — residue", ui.app.WindowSpec {
         kind: .Standard {
@@ -23,6 +31,354 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     })
     sh.on_change { info => Msg { kind: .WindowInfo, a: if info.focused { 1u64 } else { 0u64 }, b: 0u64 } }
     sh.every("tick", std.time.millis(3000), msg0(.Tick))
+}
+
+/// One scan: fixture corpus when CURFEW_FIXTURES is set, otherwise the read-only
+/// collectors. Rebinds the store from the scan home (or CURFEW_STORE) and invalidates
+/// any preview; a fresh scan never preselects anything beyond Clear-now rows.
+fn run_scan(mut s: State) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio,
+    std.sys.FsSys, curfew.scan.Sys, std.tasks.Tasks
+} {
+    s.want_scan = false
+    s.scanning = true
+    let timer = std.time.Timer.start()
+    log("curfew: scan start\n")
+    let corpus_opt: Option<curfew.model.Corpus> = .None
+    if s.fixture {
+        let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(s.fixture_path.clone())?) } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        if text_opt is .Some(t) {
+            let dec: Option<curfew.model.Corpus> = try { .Some(std.json.decode<curfew.model.Corpus>(t)?) } catch {
+                std.json.Bad { .. } => .None
+            }
+            corpus_opt = dec
+        }
+        if corpus_opt is .None { s.load_err = "fixture corpus unreadable: ${s.fixture_path}".clone() }
+    } else {
+        let corpus = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+            curfew.scan.collect(false)
+        }
+        corpus_opt = .Some(corpus)
+    }
+    if corpus_opt is .None {
+        s.scanning = false
+        s.loaded = false
+        s.last_scan_ms = timer.elapsed_ms()
+        s.now = curfew.scan.now_secs()
+        log("curfew: scan failed: ${s.load_err}\n")
+        return
+    }
+    let corpus = match corpus_opt {
+        .Some(c) => c,
+        .None => curfew.model.Corpus {},
+    }
+    s.ctx = curfew.model.context_of(corpus.meta.clone())
+    s.symlinks = corpus.symlinks.clone()
+    s.report = curfew.model.build_report(corpus)
+    s.last_scan_ms = timer.elapsed_ms()
+    s.now = curfew.scan.now_secs()
+    s.loaded = true
+    s.scanning = false
+    s.scan_painted = false
+    s.load_err = "".clone()
+    if s.store_override != "" {
+        s.store = curfew.exec.store_at(s.store_override.clone(), s.ctx.home.clone())
+    } else {
+        s.store = curfew.exec.store_of_home(s.ctx.home.clone())
+    }
+    s.store_root = s.store.root.clone()
+    s.want_store_load = true
+    if !s.checked_init {
+        s.checked = clear_ids(s.report.clone())
+        s.checked_init = true
+    }
+    s.checked = prune_ids(s.checked.clone(), s.report.clone())
+    s.previewed = false
+    s.preview_built = false
+    s.preview_sig = "".clone()
+    s.preview_plan = curfew.exec.Plan {}
+    log("curfew: scan done ${s.last_scan_ms} ms (${s.report.items.len()} items, ${s.report.apps.len()} apps)\n")
+}
+
+fn load_store(mut s: State) needs { std.sys.Fs } {
+    s.want_store_load = false
+    let jl = curfew.exec.load_journal(s.store.clone())
+    s.journal_ok = jl.ok
+    s.journal_err = jl.err.clone()
+    s.journal = jl.records.clone()
+    s.quarantine = curfew.exec.list_quarantine(s.store.clone())
+    s.store_loaded = true
+}
+
+/// Build the exact preview plan for the current selection. Fixture plans are previews
+/// (fixture pids are not live), mirroring the CLI; CURFEW_QA_LIVE_REAP opts into live
+/// reap identity capture for a QA fixture whose pid is a real spawned test process.
+fn build_preview(mut s: State) needs { std.sys.Process, std.sys.Stdio } {
+    s.want_preview = false
+    let raw = curfew.exec.plan_sweep(s.report.clone(), s.ctx.clone(), s.symlinks.clone(), sweep_selection(s))
+    let plan = if s.fixture && !s.qa_live_reap { raw.clone() } else { curfew.exec.enrich_plan(raw.clone(), s.ctx.clone()) }
+    s.preview_plan = plan.clone()
+    s.preview_sig = sweep_sig(s)
+    s.previewed = true
+    s.preview_built = true
+    s.applied_once = false
+    s.apply_result = curfew.exec.ApplyResult {}
+    let sm = curfew.exec.summarize(plan.clone())
+    log("curfew: preview ${sm.entries} action(s): reap ${sm.reap}, reclaim ${sm.reclaim}, quarantine ${sm.quarantine}, uninstall ${sm.uninstall}; refused ${plan.refused.len()}; ${sm.bytes} B\n")
+    for line in curfew.exec.describe_plan(plan.clone()) { log("  ${line}\n") }
+}
+
+fn qid_from_journal(store: curfew.exec.Store, entry_id: str) -> str needs { std.sys.Fs } {
+    let jl = curfew.exec.load_journal(store)
+    let qid = "".clone()
+    for r in jl.records {
+        if r.kind == "intent" && r.entry_id == entry_id {
+            let dec: Option<curfew.exec.PlanEntry> = try { .Some(std.json.decode<curfew.exec.PlanEntry>(r.plan.clone())?) } catch {
+                std.json.Bad { .. } => .None
+            }
+            match dec {
+                .Some(e) => qid = e.qid.clone(),
+                .None => (),
+            }
+        }
+    }
+    qid
+}
+
+fn app_note_from(res: curfew.exec.ApplyResult, app: str, store: curfew.exec.Store) -> AppNote needs { std.sys.Fs } {
+    let text = "Not applied".clone()
+    let ok = false
+    for o in res.outcomes {
+        if o.id == "app:${app}" {
+            ok = o.ok
+            if o.ok {
+                let qid = qid_from_journal(store.clone(), "app:${app}")
+                text = if qid != "" { "Quarantined — restorable (qid ${qid})" } else { "Quarantined — restorable from Sweep".clone() }
+            } else if o.result.starts_with("refused:") {
+                text = "Refused — ${o.result[8u64..o.result.len()]}"
+            } else if o.result.starts_with("failed:") {
+                text = "Failed — ${o.result}"
+            } else {
+                text = "Not applied — ${o.result}"
+            }
+        }
+    }
+    for e in res.errors {
+        text = "Error — ${e}".clone()
+        ok = false
+    }
+    AppNote { name: app.clone(), text, ok }
+}
+
+fn do_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    s.want_apply = false
+    let src = s.apply_source.clone()
+    let plan = s.pending_plan.clone()
+    let res = curfew.exec.apply_plan(s.store.clone(), s.ctx.clone(), plan.clone(), 2000u64)
+    s.apply_result = res.clone()
+    s.applied_once = true
+    s.apply_inflight = false
+    s.pending_plan = curfew.exec.Plan {}
+    s.previewed = false
+    s.preview_built = false
+    log("curfew: apply[${src}] ${res.applied} ok, ${res.failed} failed, ${res.refused} refused, ${res.recovered} recovered\n")
+    for line in curfew.exec.describe_apply(res.clone()) { log("  ${line}\n") }
+    if src == "uninstall" {
+        s.uninstall_busy = false
+        s.uninstall_done = true
+        s.uninstall_result = res.clone()
+        let note = app_note_from(res.clone(), s.uninstall_app.clone(), s.store.clone())
+        let note_text = note.text.clone()
+        s.app_notes = set_app_note(s.app_notes.clone(), note)
+        log("curfew: app ${s.uninstall_app} -> ${note_text}\n")
+    } else {
+        // The next scan re-preselects only Clear-now rows.
+        s.checked_init = false
+    }
+    s.want_store_load = true
+    s.want_scan = true
+}
+
+fn do_restore(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    s.want_restore = false
+    let qid = s.restore_target.clone()
+    let r = curfew.exec.restore_by_id(s.store.clone(), qid.clone(), s.ctx.clone(), 2000u64)
+    s.restore_busy = false
+    s.restore_ok = r.ok
+    s.restore_code = r.code.clone()
+    s.restore_already = r.already_restored
+    s.restore_paths = r.restored_paths.clone()
+    s.restore_errors = r.errors.clone()
+    if r.ok {
+        if r.already_restored {
+            s.restore_result = "already-restored".clone()
+        } else {
+            s.restore_result = "${r.result} · ${r.restored_paths.len()} path(s)".clone()
+        }
+    } else {
+        s.restore_result = "${r.code}: ${r.result}".clone()
+    }
+    log("curfew: restore ${qid} -> ${s.restore_code} ${s.restore_result}\n")
+    for p in r.restored_paths.clone() { log("  restored: ${p}\n") }
+    for n in r.notes { log("  note: ${n}\n") }
+    for e in r.errors.clone() { log("  error: ${e}\n") }
+    s.want_store_load = true
+    s.want_scan = true
+}
+
+/// Scripted QA driver: walks the same message path a click takes (PreviewSweep ->
+/// ConfirmApply, OpenUninstall -> ConfirmUninstall, RestoreAsk -> RestoreConfirm).
+/// Only runs when CURFEW_FIXTURES and CURFEW_STORE are both set.
+fn qa_tick(mut s: State) -> bool needs { std.sys.Stdio } {
+    if s.qa_step == 0u64 {
+        if s.qa_select.len() > 0u64 { s.checked = s.qa_select.clone() }
+        if s.qa_preview || s.qa_apply {
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, msg(.PreviewSweep, 0u64), mut cmds)
+            s.qa_step = 1u64
+            return true
+        }
+        s.qa_step = 10u64
+        return true
+    }
+    if s.qa_step == 1u64 {
+        if s.preview_built {
+            if s.qa_apply {
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, msg0(.ConfirmApply), mut cmds)
+                s.qa_step = 2u64
+                return true
+            }
+            s.qa_step = 10u64
+            return true
+        }
+        return false
+    }
+    if s.qa_step == 2u64 {
+        if s.applied_once && !s.apply_inflight && !s.want_apply && !s.want_scan {
+            s.qa_step = 10u64
+            return true
+        }
+        return false
+    }
+    if s.qa_step == 10u64 {
+        if s.qa_uninstall != "" {
+            let ai = app_indices(s.report, 0u64)
+            let found = false
+            for i in 0..ai.len() {
+                if s.report.apps[ai[i]].name == s.qa_uninstall {
+                    s.app_filter = 0u64
+                    let cmds = ui.Cmds.new<Msg>()
+                    on(mut s, msg(.PickApp, i), mut cmds)
+                    on(mut s, msg(.OpenUninstall, i), mut cmds)
+                    found = true
+                    break
+                }
+            }
+            if found {
+                s.qa_step = 11u64
+            } else {
+                log("curfew: qa uninstall target not found: ${s.qa_uninstall}\n")
+                s.qa_step = 20u64
+            }
+            return true
+        }
+        s.qa_step = 20u64
+        return true
+    }
+    if s.qa_step == 11u64 {
+        if s.uninstall_open {
+            if s.qa_uninstall_confirm {
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, msg0(.ConfirmUninstall), mut cmds)
+                s.qa_step = 12u64
+                return true
+            }
+            s.qa_step = 20u64
+            return true
+        }
+        return false
+    }
+    if s.qa_step == 12u64 {
+        if s.uninstall_done && !s.apply_inflight && !s.want_scan {
+            s.qa_step = 20u64
+            return true
+        }
+        return false
+    }
+    if s.qa_step == 20u64 {
+        if s.qa_restore != "" {
+            if !s.store_loaded { return false }
+            let found = false
+            for i in 0..s.quarantine.len() {
+                if s.quarantine[i].id == s.qa_restore {
+                    let cmds = ui.Cmds.new<Msg>()
+                    on(mut s, msg(.RestoreAsk, i), mut cmds)
+                    found = true
+                    break
+                }
+            }
+            if found {
+                s.qa_step = 21u64
+            } else {
+                log("curfew: qa restore target not found: ${s.qa_restore}\n")
+                s.qa_step = 30u64
+            }
+            return true
+        }
+        s.qa_step = 30u64
+        return true
+    }
+    if s.qa_step == 21u64 {
+        if s.restore_confirm != "" {
+            if s.qa_restore_confirm {
+                let idx = s.restore_idx
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, msg(.RestoreConfirm, idx), mut cmds)
+                s.qa_step = 22u64
+                return true
+            }
+            s.qa_step = 30u64
+            return true
+        }
+        return false
+    }
+    if s.qa_step == 22u64 {
+        if !s.restore_busy && !s.want_restore && !s.want_scan && s.restore_code != "" {
+            s.qa_step = 30u64
+            return true
+        }
+        return false
+    }
+    false
+}
+
+/// Fulfil every pending request (scan, store read, preview, apply, restore, QA script)
+/// until none is left, so no request depends on a later event turn (KI-16).
+fn drive(mut s: State) -> bool needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio,
+    std.sys.FsSys, curfew.scan.Sys, std.tasks.Tasks
+} {
+    let any = false
+    loop (i: u64 = 0u64) {
+        if i >= 48u64 { break }
+        let did = false
+        if s.want_scan { did = true; run_scan(mut s) }
+        if s.want_store_load { did = true; load_store(mut s) }
+        if s.want_preview { did = true; build_preview(mut s) }
+        if s.want_apply { did = true; do_apply(mut s) }
+        if s.want_restore { did = true; do_restore(mut s) }
+        if s.qa_mode && s.loaded && !s.scanning && !s.want_scan {
+            if qa_tick(mut s) { did = true }
+        }
+        if !did { break }
+        any = true
+        continue(i + 1u64)
+    }
+    any
 }
 
 pub fn main() -> u8 needs {
@@ -46,7 +402,7 @@ pub fn main() -> u8 needs {
         scan_painted: false,
         now: curfew.scan.now_secs(),
     }
-    // QA / capture overrides (no mutation verbs): CURFEW_THEME=paper, CURFEW_VIEW=<view>,
+    // QA / capture overrides: CURFEW_THEME=paper, CURFEW_VIEW=<view>,
     // CURFEW_DRILL=<bucket key>, CURFEW_SIZE=1024x768.
     if std.sys.Env.var_non_empty("CURFEW_THEME") is .Some(t) {
         if t == "paper" { state.paper = true }
@@ -71,6 +427,28 @@ pub fn main() -> u8 needs {
             }
         }
     }
+    // Fixture corpus + TempDir store: safe QA surface (no real-machine mutation).
+    if std.sys.Env.var_non_empty("CURFEW_FIXTURES") is .Some(fx) {
+        state.fixture = true
+        state.fixture_path = if fx.ends_with(".json") { fx.clone() } else { "${fx}/corpus.json" }
+    }
+    if std.sys.Env.var_non_empty("CURFEW_STORE") is .Some(st) { state.store_override = st.clone() }
+    if state.fixture && state.store_override != "" {
+        state.qa_mode = true
+        if std.sys.Env.var_non_empty("CURFEW_QA_SELECT") is .Some(sel) {
+            for part in std.text.split(sel, ",") {
+                let t = part.trim()
+                if t.len() > 0u64 { state.qa_select.push(t.clone()) }
+            }
+        }
+        if std.sys.Env.var_non_empty("CURFEW_QA_PREVIEW") is .Some(_) { state.qa_preview = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_APPLY") is .Some(_) { state.qa_apply = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_LIVE_REAP") is .Some(_) { state.qa_live_reap = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_UNINSTALL") is .Some(u) { state.qa_uninstall = u.clone() }
+        if std.sys.Env.var_non_empty("CURFEW_QA_UNINSTALL_CONFIRM") is .Some(_) { state.qa_uninstall_confirm = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_RESTORE") is .Some(r) { state.qa_restore = r.clone() }
+        if std.sys.Env.var_non_empty("CURFEW_QA_RESTORE_CONFIRM") is .Some(_) { state.qa_restore_confirm = true }
+    }
     provide { ui.WindowHost } {
         // The window opens on the scanning state; the first read-only scan runs between
         // turns as soon as `ui.app.Runner.next` returns (it blocks in its event poll between
@@ -84,27 +462,8 @@ pub fn main() -> u8 needs {
                 running = false
                 break
             }
-            if state.want_scan {
-                state.want_scan = false
-                state.scanning = true
-                let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str("curfew: scan start\n")) ?? ())
-                let timer = std.time.Timer.start()
-                let rep = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
-                    curfew.model.build_report(curfew.scan.collect(false))
-                }
-                let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str("curfew: scan done ${timer.elapsed_ms()} ms\n")) ?? ())
-                state.last_scan_ms = timer.elapsed_ms()
-                state.now = curfew.scan.now_secs()
-                state.report = rep
-                state.loaded = true
-                state.scanning = false
-                state.scan_painted = false
-                if !state.checked_init {
-                    state.checked = clear_ids(state.report.clone())
-                    state.checked_init = true
-                }
-                r.wake_now()
-            }
+            let did = provide { std.sys.FsSys, curfew.scan.Sys, std.tasks.PoolTasks } { drive(mut state) }
+            if did { r.wake_now() }
         }
     }
     0u8

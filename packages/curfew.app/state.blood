@@ -1,6 +1,7 @@
 /// App state, messages and update for the Curfew shell.
-/// Read-only: no message performs a mutation; scan requests are flags the main loop fulfils
-/// by re-running the read-only collector.
+/// No message performs a mutation: every request (scan, preview, apply, restore, store
+/// load) is a flag the main loop fulfils between turns via `curfew.exec`. A mutation
+/// needs a preview of the exact plan and an explicit confirm; nothing is automatic.
 namespace curfew.app
 
 @derive(Copy, Eq)
@@ -42,6 +43,18 @@ pub enum MsgKind {
     CloseOverlay
     PaletteOpen
     PalettePick
+    PreviewSweep
+    ConfirmApply
+    ConfirmUninstall
+    RestoreAsk
+    RestoreConfirm
+}
+
+/// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
+pub struct AppNote {
+    name: str = ""
+    text: str = ""
+    ok: bool = false
 }
 
 pub fn view_of(i: u64) -> ViewKind {
@@ -104,6 +117,104 @@ pub struct State {
     focused: bool = true
     win_w: f32 = 1280.0
     win_h: f32 = 880.0
+    // M4b execution wiring: context/store from the scan corpus (CURFEW_FIXTURES /
+    // CURFEW_STORE override for QA in a TempDir). Mutations are requested by flags and
+    // run in main between turns; this state only records what was previewed/applied.
+    ctx: curfew.model.ScanContext = curfew.model.ScanContext {}
+    symlinks: Vec<curfew.model.SymlinkFact> = []
+    fixture: bool = false
+    store: curfew.exec.Store = curfew.exec.Store {}
+    store_root: str = ""
+    store_loaded: bool = false
+    want_store_load: bool = false
+    load_err: str = ""
+    fixture_path: str = ""
+    store_override: str = ""
+    preview_plan: curfew.exec.Plan = curfew.exec.Plan {}
+    preview_sig: str = ""
+    previewed: bool = false
+    preview_built: bool = false
+    want_preview: bool = false
+    pending_plan: curfew.exec.Plan = curfew.exec.Plan {}
+    apply_source: str = ""
+    apply_inflight: bool = false
+    want_apply: bool = false
+    apply_result: curfew.exec.ApplyResult = curfew.exec.ApplyResult {}
+    applied_once: bool = false
+    uninstall_app: str = ""
+    uninstall_plan: curfew.exec.Plan = curfew.exec.Plan {}
+    uninstall_refused: str = ""
+    uninstall_busy: bool = false
+    uninstall_done: bool = false
+    uninstall_result: curfew.exec.ApplyResult = curfew.exec.ApplyResult {}
+    app_notes: Vec<AppNote> = []
+    journal: Vec<curfew.exec.JournalRecord> = []
+    journal_ok: bool = true
+    journal_err: str = ""
+    quarantine: Vec<curfew.exec.QEntry> = []
+    restore_idx: u64 = 0
+    restore_confirm: str = ""
+    restore_target: str = ""
+    restore_busy: bool = false
+    want_restore: bool = false
+    restore_ok: bool = false
+    restore_code: str = ""
+    restore_already: bool = false
+    restore_result: str = ""
+    restore_paths: Vec<str> = []
+    restore_errors: Vec<str> = []
+    // QA harness flags (honored only when CURFEW_STORE and CURFEW_FIXTURES are both set)
+    qa_mode: bool = false
+    qa_select: Vec<str> = []
+    qa_preview: bool = false
+    qa_apply: bool = false
+    qa_live_reap: bool = false
+    qa_uninstall: str = ""
+    qa_uninstall_confirm: bool = false
+    qa_restore: str = ""
+    qa_restore_confirm: bool = false
+    qa_step: u64 = 0
+}
+
+/// Sweep selection: checked disk ids plus the current orphan reap candidates
+/// (only those the model guard allows). Nothing else is ever selected.
+pub fn sweep_ids(s: State) -> Vec<str> {
+    let out = Vec.new<str>()
+    for id in s.checked { out.push(id.clone()) }
+    for it in s.report.items {
+        if it.category is .Process && it.verdict is .ClearNow && it.action is .Reap
+            && curfew.model.reap_guard(it.clone(), s.ctx.clone()) {
+            if !str_in(out.clone(), it.id.clone()) { out.push(it.id.clone()) }
+        }
+    }
+    out
+}
+
+/// Signature of the current selection: a preview is valid only while this is unchanged.
+pub fn sweep_sig(s: State) -> str {
+    let out = ""
+    for id in sweep_ids(s) { out = "${out}${id}|" }
+    out
+}
+
+pub fn sweep_selection(s: State) -> curfew.exec.Selection {
+    curfew.exec.Selection { ids: sweep_ids(s), apps: Vec.new<str>() }
+}
+
+pub fn app_note_for(notes: Vec<AppNote>, name: str) -> Option<AppNote> {
+    for n in notes {
+        if n.name == name { return .Some(n.clone()) }
+    }
+    .None
+}
+
+pub fn set_app_note(move notes: Vec<AppNote>, note: AppNote) -> Vec<AppNote> {
+    let out = Vec.new<AppNote>()
+    for n in notes {
+        if n.name != note.name { out.push(n.clone()) }
+    }
+    out.push(note.clone())
+    out
 }
 
 pub fn clear_ids(report: curfew.model.ScanReport) -> Vec<str> {
@@ -112,6 +223,17 @@ pub fn clear_ids(report: curfew.model.ScanReport) -> Vec<str> {
         if it.verdict is .ClearNow && (it.category is .Disk || it.category is .Worktree) {
             out.push(it.id.clone())
         }
+    }
+    out
+}
+
+/// Keep only checked ids that still exist in the report (a new scan replaces the corpus).
+pub fn prune_ids(ids: Vec<str>, report: curfew.model.ScanReport) -> Vec<str> {
+    let present = Map.new<str, bool>()
+    for it in report.items { present.insert(it.id.clone(), true) }
+    let out = Vec.new<str>()
+    for id in ids {
+        if (present.lookup(id.clone()) ?? false) { out.push(id.clone()) }
     }
     out
 }
@@ -153,6 +275,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.palette_open = false
             s.uninstall_open = false
             if v is .Disk { s.disk_drill = "".clone() }
+            if v is .Sweep { s.want_store_load = true }
             s.view = v
         }
         .PickTile => { s.selected_tile = msg.a }
@@ -209,6 +332,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let id = dg.disk_rows[msg.a].key.clone()
                 if !(dg.disk_rows[msg.a].verdict is .Keep) {
                     s.checked = toggled(s.checked.clone(), id)
+                    // Any selection change invalidates an existing preview: the exact
+                    // previewed plan no longer matches what would be applied.
+                    if sweep_sig(s) != s.preview_sig {
+                        s.previewed = false
+                        s.preview_built = false
+                        s.preview_plan = curfew.exec.Plan {}
+                    }
                 }
             }
         }
@@ -230,20 +360,93 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenUninstall => {
             let ai = app_indices(s.report, s.app_filter)
             if s.selected_app < ai.len() {
-                if s.report.apps[ai[s.selected_app]].uninstallable { s.uninstall_open = true }
+                let a = s.report.apps[ai[s.selected_app]]
+                // Preview is computed from the model facts right now; the confirm button
+                // stays disabled when the planner refuses (running/system/package-
+                // manager/protected/unsafe residue) and the reason is shown.
+                let plan = curfew.exec.plan_uninstall(curfew.exec.Plan {}, s.report.clone(), s.ctx.clone(), a.name.clone())
+                s.uninstall_app = a.name.clone()
+                s.uninstall_plan = plan.clone()
+                s.uninstall_refused = if plan.refused.len() > 0u64 { plan.refused[0].clone() } else { "".clone() }
+                s.uninstall_busy = false
+                s.uninstall_done = false
+                s.uninstall_result = curfew.exec.ApplyResult {}
+                s.uninstall_open = true
             }
         }
         .CloseOverlay => {
             s.uninstall_open = false
             s.palette_open = false
+            s.restore_confirm = "".clone()
         }
         .PaletteOpen => { s.palette_open = !s.palette_open }
         .PalettePick => {
             s.palette_open = false
+            s.uninstall_open = false
             let i = if msg.a > 6u64 { 6u64 } else { msg.a }
             let v = view_of(i)
             if v is .Disk { s.disk_drill = "".clone() }
+            if v is .Sweep { s.want_store_load = true }
             s.view = v
+        }
+        .PreviewSweep => {
+            // Request a preview of the exact plan for the current selection. Nothing is
+            // applied. Empty selection or a pending scan never starts a preview.
+            if !s.want_scan && !s.scanning && !s.apply_inflight && sweep_ids(s).len() > 0u64 {
+                s.want_preview = true
+                s.previewed = false
+                s.preview_built = false
+                s.preview_plan = curfew.exec.Plan {}
+                s.preview_sig = "".clone()
+                s.applied_once = false
+                s.apply_result = curfew.exec.ApplyResult {}
+            }
+        }
+        .ConfirmApply => {
+            // Two-step guard: the plan applied is exactly the plan previewed, and only
+            // while the selection that produced it is unchanged, with no refusals.
+            if s.previewed && s.preview_built && !s.apply_inflight
+                && s.preview_sig == sweep_sig(s)
+                && s.preview_plan.entries.len() > 0u64 && s.preview_plan.refused.len() == 0u64 {
+                s.pending_plan = s.preview_plan.clone()
+                s.apply_source = "sweep".clone()
+                s.apply_inflight = true
+                s.want_apply = true
+                s.previewed = false
+            }
+        }
+        .ConfirmUninstall => {
+            if s.uninstall_open && !s.apply_inflight && !s.uninstall_busy && !s.uninstall_done
+                && s.uninstall_refused == "" && s.uninstall_plan.entries.len() == 1u64 {
+                s.pending_plan = s.uninstall_plan.clone()
+                s.apply_source = "uninstall".clone()
+                s.apply_inflight = true
+                s.uninstall_busy = true
+                s.want_apply = true
+            }
+        }
+        .RestoreAsk => {
+            if msg.a < s.quarantine.len() {
+                let q = s.quarantine[msg.a]
+                if !q.restored {
+                    s.restore_idx = msg.a
+                    s.restore_confirm = q.id.clone()
+                    s.restore_result = "".clone()
+                    s.restore_code = "".clone()
+                    s.restore_ok = false
+                    s.restore_already = false
+                    s.restore_paths = Vec.new<str>()
+                    s.restore_errors = Vec.new<str>()
+                }
+            }
+        }
+        .RestoreConfirm => {
+            if s.restore_confirm != "" && !s.restore_busy {
+                s.restore_target = s.restore_confirm.clone()
+                s.restore_confirm = "".clone()
+                s.restore_busy = true
+                s.want_restore = true
+            }
         }
     }
 }

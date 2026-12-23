@@ -190,7 +190,7 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     }
     v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
     start_here(mut v, s, p, sk, dg, cw)
-    foot_note(mut v, sk, "Measured ${fmt_day(s.report.captured_at, s.now)} ${fmt_hm(s.report.captured_at)} on ${s.report.hostname}. Totals exclude protected paths; regenerable is a decision, not a suggestion. Sweep preview is read-only in M3; applying a sweep arrives in M4.")
+    foot_note(mut v, sk, "Measured ${fmt_day(s.report.captured_at, s.now)} ${fmt_hm(s.report.captured_at)} on ${s.report.hostname}. Totals exclude protected paths; regenerable is a decision, not a suggestion. Sweep previews the exact plan and applies it only after you confirm; every action is journaled.")
 }
 
 fn window_closure_marker() -> u64 { 0u64 }

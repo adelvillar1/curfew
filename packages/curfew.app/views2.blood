@@ -513,7 +513,7 @@ fn view_apps(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f
             app_inspector(mut v, s, p, sk, filtered, iw)
         }
     }
-    foot_note(mut v, sk, "Uninstall preview moves the bundle and its residue to ~/Library/Application Support/Curfew/quarantine. Restorable until you empty quarantine. M3 previews only; executing an uninstall arrives in M4.")
+    foot_note(mut v, sk, "Uninstall preview moves the bundle and its residue to ~/Library/Application Support/Curfew/quarantine. Restorable until you empty quarantine — restore from the Sweep view.")
 }
 
 fn app_state_col(p: Pal, a: curfew.model.AppRecord) -> ui.Color {
@@ -567,8 +567,12 @@ fn app_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64
                 v.text_box("c2", fmt_bytes(a.bundle_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.text_box("c3", fmt_bytes(app_residue_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.text_box("c4", fmt_bytes(app_total_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
-                v.col("c5", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.col("c5", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                     chip(mut v, "st", 11.0, p, app_state(a), sc)
+                    match app_note_for(s.app_notes.clone(), a.name.clone()) {
+                        .Some(n) => v.text("an", ellip(n.text.clone(), 24u64), st(mut v, 10.0, ui.FACE_REGULAR, if n.ok { p.sage } else { p.amber })),
+                        .None => (),
+                    }
                 }
                 v.row("c6", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .End }) { mut v =>
                     if a.eligibility is .Running {
@@ -614,6 +618,10 @@ fn app_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec
                 kv_row(mut v, "k5", p, "Residue", fmt_bytes(app_residue_bytes(a)), chars)
                 kv_row(mut v, "k6", p, "Total", fmt_bytes(app_total_bytes(a)), chars)
                 kv_row(mut v, "k7", p, "Reason", if a.reason.len() > 0u64 { a.reason.clone() } else { eligibility_word(a) }, chars)
+                match app_note_for(s.app_notes.clone(), a.name.clone()) {
+                    .Some(n) => kv_row(mut v, "k7b", p, "Last action", n.text.clone(), chars),
+                    .None => (),
+                }
                 sec_label(mut v, sk, p, "Residue left behind")
                 if a.residue.len() == 0u64 {
                     v.text("r0", "None found in the standard Library locations.", sk.tiny_muted)
@@ -644,11 +652,35 @@ fn app_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec
     }
 }
 
-// ---------------------------------------------------------------- Sweep (preview only)
+// ---------------------------------------------------------------- Sweep (preview -> confirm)
+
+fn action_color(p: Pal, action: curfew.model.Action) -> ui.Color {
+    if action is .Reap { p.slate } else if action is .Reclaim { p.sage } else { p.amber }
+}
+
+fn entry_target(e: curfew.exec.PlanEntry) -> str {
+    if e.action is .Reap { return "pid ${e.pid} · ${e.command}".clone() }
+    pretty(e.target.clone())
+}
+
+fn record_color(p: Pal, r: curfew.exec.JournalRecord) -> ui.Color {
+    if r.kind == "intent" { return p.ink2 }
+    if r.verified { return p.sage }
+    if r.result.starts_with("refused") { return p.amber }
+    p.rust
+}
+
+fn restore_color(p: Pal, s: State) -> ui.Color {
+    if s.restore_ok { return p.sage }
+    if s.restore_code == "conflict" || s.restore_code == "refused" { return p.amber }
+    if s.restore_code == "not-found" || s.restore_code == "failed" || s.restore_code == "journal-unreadable" { return p.rust }
+    p.ink2
+}
 
 fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
     let _ = dg
-    let body = "Preview first. Every action is journaled before it runs. Deletions are permanent; quarantine moves are restorable. The Hermes runtime and cache are never in a sweep. Applying a sweep arrives in M4 — this view is read-only."
+    let _ = wide
+    let body = "Preview the exact plan, then confirm. Every action is journaled before it runs (intent → act → verify → outcome). Deletions are permanent; quarantine moves are restorable and can be restored below. The Hermes runtime and cache are never in a sweep."
     let body_chars = ((cw - 80.0) / 6.3).to_u64()
     v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
         v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -658,106 +690,253 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
     }
     v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
-    let clear_bytes = 0u64
+    let ids = sweep_ids(s)
+    let sig = sweep_sig(s)
+    let sel_bytes = 0u64
     let clear_n = 0u64
-    let quar_bytes = 0u64
+    let reg_n = 0u64
     let quar_n = 0u64
+    let reap_n = 0u64
     let clear_rows = Vec.new<str>()
     let quar_rows = Vec.new<str>()
-    let reap_n = 0u64
     let reap_rows = Vec.new<str>()
     for i in 0..s.report.items.len() {
         let it = s.report.items[i]
-        if it.category is .Process {
-            if it.verdict is .ClearNow && it.action is .Reap {
-                reap_n = reap_n + 1u64
-                if reap_rows.len() < 5u64 {
-                    let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
-                    reap_rows.push("pid ${pid_s} · ${ellip(it.title.clone(), 40u64)} · ${fmt_bytes(it.bytes)}".clone())
-                }
+        if !str_in(ids.clone(), it.id.clone()) { continue }
+        sel_bytes = sel_bytes + it.bytes
+        if it.category is .Process && it.verdict is .ClearNow && it.action is .Reap {
+            reap_n = reap_n + 1u64
+            if reap_rows.len() < 5u64 {
+                let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
+                reap_rows.push("pid ${pid_s} · ${ellip(it.title.clone(), 44u64)} · ${fmt_bytes(it.bytes)} · SIGTERM then SIGKILL".clone())
             }
             continue
         }
-        if it.category is .Port { continue }
-        if !str_in(s.checked.clone(), it.id.clone()) { continue }
         let path = match it.evidence.path { .Some(pp) => pretty(pp), .None => pretty(it.title.clone()) }
         if it.verdict is .ClearNow {
-            clear_bytes = clear_bytes + it.bytes
             clear_n = clear_n + 1u64
-            if clear_rows.len() < 8u64 { clear_rows.push("${ellip(path, 46u64)} · ${fmt_bytes(it.bytes)}".clone()) }
+            if clear_rows.len() < 8u64 { clear_rows.push("${ellip(path, 48u64)} · ${fmt_bytes(it.bytes)}".clone()) }
+        } else if it.verdict is .Regenerable {
+            reg_n = reg_n + 1u64
+            if clear_rows.len() < 8u64 { clear_rows.push("${ellip(path, 48u64)} · ${fmt_bytes(it.bytes)} · regenerable".clone()) }
         } else {
-            quar_bytes = quar_bytes + it.bytes
             quar_n = quar_n + 1u64
-            if quar_rows.len() < 6u64 { quar_rows.push("${ellip(path, 46u64)} · ${fmt_bytes(it.bytes)} · ${verdict_word(it.verdict)}".clone()) }
+            if quar_rows.len() < 6u64 { quar_rows.push("${ellip(path, 48u64)} · ${fmt_bytes(it.bytes)} · ${verdict_word(it.verdict)}".clone()) }
         }
     }
-    let sel_total = s.checked.len()
+    let del_bytes = sel_bytes
+    let _ = del_bytes
+    let sel_n = ids.len()
+    let has_sel = sel_n > 0u64
+    let stale = s.preview_built && s.preview_sig != sig
+    let confirm_ok = s.previewed && s.preview_built && !s.apply_inflight && !stale
+        && s.preview_plan.entries.len() > 0u64 && s.preview_plan.refused.len() == 0u64
+    let reason = if !has_sel {
+        "Nothing selected — tick Clear-now or other residue rows on Disk first.".clone()
+    } else if s.apply_inflight {
+        "Applying the previewed plan…".clone()
+    } else if stale {
+        "Selection changed — preview the exact plan again.".clone()
+    } else if !s.previewed {
+        "Preview the exact plan first — nothing is applied without it.".clone()
+    } else if s.preview_plan.refused.len() > 0u64 {
+        "The preview has refused entries — adjust the selection.".clone()
+    } else if s.preview_plan.entries.len() == 0u64 {
+        "Nothing actionable in this selection.".clone()
+    } else {
+        "Confirm journals an intent before each action, verifies, then journals the outcome.".clone()
+    }
     let pan = panel_st(mut v, p)
-    let sweep_w = if wide { cw } else { cw }
     v.col("sweep", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-        let _ = sweep_w
         v.col("ssum", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 12.0 } }) { mut v =>
-            v.text("n", fmt_bytes(clear_bytes), st(mut v, 30.0, ui.FACE_SEMIBOLD, p.ink))
-            v.text("t", "${sel_total} checked item(s) on Disk · ${clear_n} clear-now · preview only, nothing is acted on in M3", sk.small_muted)
+            v.text("n", fmt_bytes(sel_bytes), st(mut v, 30.0, ui.FACE_SEMIBOLD, p.ink))
+            v.text("t", "${sel_n} selected · ${clear_n} clear-now · ${reg_n} regenerable · ${quar_n} review · ${reap_n} reap candidate(s)", sk.small_muted)
+            if s.preview_built {
+                let sm = curfew.exec.summarize(s.preview_plan.clone())
+                v.spacer("pg", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+                hairline(mut v, "phr", p)
+                v.spacer("pg2", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+                v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("t", "Exact preview", sk.body_bold)
+                    v.space()
+                    v.text("m", "${sm.entries} action(s): reap ${sm.reap} · reclaim ${sm.reclaim} · quarantine ${sm.quarantine} · uninstall ${sm.uninstall} · ${fmt_bytes(sm.bytes)}", sk.mono_muted)
+                }
+                let cap_e = if s.preview_plan.entries.len() > 12u64 { 12u64 } else { s.preview_plan.entries.len() }
+                for i in 0..cap_e {
+                    let e = s.preview_plan.entries[i]
+                    let rev = if e.reversible { "restorable" } else { "irreversible" }
+                    let ac = action_color(p, e.action)
+                    v.row("pe${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("a", ellip(curfew.exec.action_name(e.action), 12u64), st(mut v, 11.5, ui.FACE_SEMIBOLD, ac))
+                        v.text("id", ellip(e.id.clone(), 18u64), sk.mono_tiny)
+                        v.text("t", ellip(entry_target(e.clone()), 56u64), sk.mono_small)
+                        v.space()
+                        v.text("b", fmt_bytes(e.bytes), sk.mono)
+                        v.text("r", rev, sk.tiny_muted)
+                        v.text("u", ellip("rule ${e.rule}", 26u64), sk.mono_tiny)
+                    }
+                }
+                if s.preview_plan.entries.len() > cap_e {
+                    v.text("pmore", "… and ${s.preview_plan.entries.len() - cap_e} more entr(ies) in this plan", sk.tiny_muted)
+                }
+                for r in s.preview_plan.refused {
+                    v.text("pref", ellip("refused: ${r}", 110u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust))
+                }
+                for n in s.preview_plan.notes {
+                    v.text("pnote", ellip("note: ${n}", 110u64), sk.tiny_muted)
+                }
+            } else {
+                v.text("np", "No preview yet — press Preview selection. The preview is the contract: what it lists is exactly what Confirm applies.", sk.tiny_muted)
+            }
         }
         hairline(mut v, "swhr", p)
-        // Reclaim group
         v.col("g_reclaim", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.sage, 7.0)
-                v.text("t", "Reclaim · delete  ·  ${clear_n} item(s) · ${fmt_bytes(clear_bytes)}", sk.body_bold)
+                v.text("t", "Reclaim · delete  ·  ${clear_n + reg_n} item(s)", sk.body_bold)
             }
-            v.text("p", "Clear-now scratch, older than 48 h, no owner. Deletion is permanent.", sk.tiny_muted)
+            v.text("p", "Clear-now scratch and regenerable caches. Deletion is permanent; the rule and cost are on each Disk row.", sk.tiny_muted)
             if clear_rows.len() == 0u64 {
-                v.text("none", "Nothing clear-now selected. Clear-now items are preselected on Disk.", sk.small_muted)
+                v.text("none", "Nothing clear-now or regenerable selected. Clear-now rows are preselected on Disk.", sk.small_muted)
             } else {
                 for j in 0..clear_rows.len() { v.text("r${j}", clear_rows[j].clone(), sk.mono_tiny) }
-                if clear_n > clear_rows.len() { v.text("more", "… and ${clear_n - clear_rows.len()} more", sk.tiny_muted) }
             }
         }
         hairline(mut v, "swhr2", p)
-        // Quarantine group
         v.col("g_quar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.amber, 7.0)
-                v.text("t", "Quarantine · move  ·  ${quar_n} item(s) · ${fmt_bytes(quar_bytes)}", sk.body_bold)
+                v.text("t", "Quarantine · move  ·  ${quar_n} item(s) · restorable", sk.body_bold)
             }
-            v.text("p", "Moves are restorable from ~/Library/Application Support/Curfew/quarantine. Review rows need a look first.", sk.tiny_muted)
+            v.text("p", "Moves are restorable from the Sweep log below. Review rows require explicit selection and a look first.", sk.tiny_muted)
             if quar_rows.len() == 0u64 {
-                v.text("none", "Nothing selected. Check a review or regenerable row on Disk to preview a quarantine move.", sk.small_muted)
+                v.text("none", "Nothing review selected. Tick a review row on Disk to include a quarantine move.", sk.small_muted)
             } else {
                 for j in 0..quar_rows.len() { v.text("r${j}", quar_rows[j].clone(), sk.mono_tiny) }
             }
         }
         hairline(mut v, "swhr3", p)
-        // Reap group
         v.col("g_reap", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.slate, 7.0)
                 v.text("t", "Reap · signal  ·  ${reap_n} candidate(s)", sk.body_bold)
             }
-            v.text("p", "A reap re-checks pid, start time and command immediately before signalling.", sk.tiny_muted)
-            if reap_n == 0u64 {
-                v.text("none", "Nothing selected. No orphan candidate has the ended-session evidence the rule requires (the witness lands in M5).", sk.small_muted)
+            v.text("p", "A reap re-checks pid, start time, command hash and uid immediately before signalling; the preview above names the exact pid and command.", sk.tiny_muted)
+            if reap_rows.len() == 0u64 {
+                v.text("none", "No orphan candidate has the ended-session evidence the rule requires (the witness lands in M5).", sk.small_muted)
             } else {
                 for j in 0..reap_rows.len() { v.text("r${j}", reap_rows[j].clone(), sk.mono_tiny) }
             }
         }
         let ab = v.style(ui.Style { bg: .Some(p.panel2), pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 14.0 } })
         v.row("swacts", ui.Box { style: ab, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            v.text("note", "Deletion is permanent. The preview is the contract. Applying a sweep arrives in M4.", sk.tiny)
+            v.text("note", ellip(reason, 96u64), sk.tiny)
             v.space()
             btn(mut v, "backdisk", p, "Back to disk", false, true, msg(.Go, 3u64))
-            btn(mut v, "confirm", p, "Available in M4", true, false, msg(.Go, 3u64))
+            btn(mut v, "preview", p, "Preview selection", false, has_sel && !s.apply_inflight, msg0(.PreviewSweep))
+            let clabel = if s.apply_inflight { "Applying…".clone() } else { "Confirm & apply".clone() }
+            btn(mut v, "confirm", p, clabel, true, confirm_ok, msg0(.ConfirmApply))
         }
     }
-    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
+    if s.applied_once {
+        v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+        let panr = panel_st(mut v, p)
+        let r = s.apply_result
+        v.col("swres", ui.Box { style: panr, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            detail_head(mut v, p, sk, "Last apply", "${r.applied} ok · ${r.failed} failed · ${r.refused} refused · ${r.recovered} recovered")
+            v.col("swres_in", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 12.0 } }) { mut v =>
+                if r.outcomes.len() == 0u64 && r.errors.len() == 0u64 {
+                    v.text("e", "No outcomes recorded.", sk.small_muted)
+                }
+                let cap_o = if r.outcomes.len() > 12u64 { 12u64 } else { r.outcomes.len() }
+                for i in 0..cap_o {
+                    let o = r.outcomes[i]
+                    let oc = if o.ok { p.sage } else if o.result.starts_with("refused") { p.amber } else { p.rust }
+                    v.row("so${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("a", ellip(o.action.clone(), 12u64), st(mut v, 11.5, ui.FACE_SEMIBOLD, oc))
+                        v.text("id", ellip(o.id.clone(), 18u64), sk.mono_tiny)
+                        v.text("r", ellip(o.result.clone(), 58u64), st(mut v, 11.0, ui.FACE_MONO, oc))
+                        v.space()
+                        v.text("v", if o.verified { "verified" } else { "not verified" }, sk.tiny_muted)
+                    }
+                }
+                if r.outcomes.len() > cap_o { v.text("omore", "… and ${r.outcomes.len() - cap_o} more outcome(s)", sk.tiny_muted) }
+                for n in r.notes { v.text("snote", ellip("note: ${n}", 110u64), sk.tiny_muted) }
+                for e in r.errors { v.text("serr", ellip("error: ${e}", 110u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust)) }
+            }
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
     let pan2 = panel_st(mut v, p)
     v.col("journal", ui.Box { style: pan2, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-        detail_head(mut v, p, sk, "Sweep log", "v2 store · append-only")
-        v.col("jempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(15.0) }) { mut v =>
-            v.text("t", "No sweeps yet in this install.", sk.body_bold)
-            v.text("b", "The sweep journal arrives in M4: intent before each action, outcome after verification. Nothing has been written by this view.", sk.small_muted)
+        let open_n = curfew.exec.unresolved(s.journal.clone()).len()
+        detail_head(mut v, p, sk, "Sweep log", if s.journal_ok { "${s.journal.len()} record(s) · ${open_n} open intent(s)" } else { "unreadable" })
+        v.col("jin", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 12.0 } }) { mut v =>
+            if s.store_root.len() > 0u64 { v.text("sp", ellip("store ${pretty(s.store_root.clone())} · journal.jsonl", 110u64), sk.mono_tiny) }
+            if !s.journal_ok {
+                v.text("je_t", "Journal unreadable — mutation stopped", st(mut v, 12.0, ui.FACE_SEMIBOLD, p.rust))
+                v.text("je_b", s.journal_err.clone(), sk.small_ink2)
+                v.text("je_n", "An unreadable journal is never overwritten: fix or move ${pretty(s.store_root.clone())}/journal.jsonl before sweeping again.", sk.tiny_muted)
+            } else if s.journal.len() == 0u64 {
+                v.text("t", "No sweeps yet in this install.", sk.body_bold)
+                v.text("b", "The journal is append-only: an intent is written before each action and the verified outcome after it. Nothing has been written by this view.", sk.small_muted)
+            } else {
+                let start = if s.journal.len() > 14u64 { s.journal.len() - 14u64 } else { 0u64 }
+                for i in start..s.journal.len() {
+                    let rec = s.journal[i]
+                    let rc = record_color(p, rec)
+                    let res = if rec.result.len() > 0u64 { rec.result.clone() } else { "(open)".clone() }
+                    v.row("jr${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("s", "#${rec.seq}", sk.mono_tiny)
+                        v.text("k", rec.kind.clone(), st(mut v, 10.5, ui.FACE_MONO, rc))
+                        v.text("a", ellip(rec.action.clone(), 12u64), sk.mono_tiny)
+                        v.text("id", ellip(rec.entry_id.clone(), 18u64), sk.mono_tiny)
+                        v.text("r", ellip(res, 52u64), st(mut v, 10.5, ui.FACE_MONO, rc))
+                        v.space()
+                        v.text("v", if rec.verified { "verified" } else { "—" }, sk.tiny_muted)
+                    }
+                }
+                if start > 0u64 { v.text("jmore", "… ${start} earlier record(s)", sk.tiny_muted) }
+                if open_n > 0u64 {
+                    v.text("jopen", "${open_n} intent(s) without an outcome — the next apply/restore replays them in reverse order before acting.", st(mut v, 11.0, ui.FACE_REGULAR, p.amber))
+                }
+            }
+            hairline(mut v, "jhr_q", p)
+            v.spacer("jq_g", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+            v.row("qhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.text("t", "Quarantine", sk.body_bold)
+                v.space()
+                v.text("m", "${s.quarantine.len()} entr(ies) · restorable", sk.mono_muted)
+            }
+            if s.quarantine.len() == 0u64 {
+                v.text("qempty", "Quarantine is empty on this store.", sk.small_muted)
+            } else {
+                let cap_q = if s.quarantine.len() > 12u64 { 12u64 } else { s.quarantine.len() }
+                for i in 0..cap_q {
+                    let q = s.quarantine[i]
+                    v.row("q${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                        v.text("id", ellip(q.id.clone(), 26u64), sk.mono_small)
+                        v.text("p", "${q.paths.len()} path(s) · ${fmt_bytes(q.bytes)} · ${fmt_hm(q.created)}", sk.tiny_muted)
+                        v.space()
+                        if q.restored {
+                            v.text("done", "Restored", st(mut v, 11.0, ui.FACE_REGULAR, p.sage))
+                        } else {
+                            btn(mut v, "rb", p, "Restore…", false, true, msg(.RestoreAsk, i))
+                        }
+                    }
+                }
+                if s.quarantine.len() > cap_q { v.text("qmore", "… and ${s.quarantine.len() - cap_q} more", sk.tiny_muted) }
+            }
+            if s.restore_code.len() > 0u64 {
+                let rc = restore_color(p, s)
+                v.spacer("rr_g", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+                v.text("rres", ellip("Last restore: ${s.restore_code} · ${s.restore_result}", 110u64), st(mut v, 11.5, ui.FACE_SEMIBOLD, rc))
+                let cap_p = if s.restore_paths.len() > 8u64 { 8u64 } else { s.restore_paths.len() }
+                for i in 0..cap_p { v.text("rpath${i}", ellip("restored: ${pretty(s.restore_paths[i].clone())}", 110u64), sk.mono_tiny) }
+                if s.restore_paths.len() > cap_p { v.text("rpathmore", "… and ${s.restore_paths.len() - cap_p} more", sk.tiny_muted) }
+                for i in 0..s.restore_errors.len() { v.text("rerr${i}", ellip("error: ${s.restore_errors[i].clone()}", 110u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust)) }
+            }
         }
     }
+    foot_note(mut v, sk, "Confirm applies only the exact previewed plan. The journal writes an intent before each action and the outcome after verification; a failed action leaves its intent open for recovery. Restore refuses an occupied destination — it never overwrites.")
 }

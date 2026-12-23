@@ -100,6 +100,7 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
         }
         if s.palette_open { palette_overlay(mut v, s, p, sk) }
         if s.uninstall_open { uninstall_overlay(mut v, s, p, sk, dg) }
+        if s.restore_confirm.len() > 0u64 { restore_overlay(mut v, s, p, sk) }
     }
 }
 
@@ -175,6 +176,14 @@ fn draw_topbar(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
 
 fn draw_content(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
     if !s.loaded {
+        if s.load_err.len() > 0u64 {
+            let st_id = panel_st(mut v, p)
+            v.col("loaderr", ui.Box { style: st_id, w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.all(18.0) }) { mut v =>
+                v.text("t", "Cannot read the scan", sk.h2)
+                v.text("b", s.load_err.clone(), sk.small_ink2)
+            }
+            return
+        }
         scanning_state(mut v, s, p, sk)
         return
     }
@@ -278,12 +287,13 @@ fn palette_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
 }
 
 fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
-    let ai = app_indices(s.report, s.app_filter)
-    if ai.len() == 0u64 { return }
-    let mut_idx = s.selected_app
-    if mut_idx >= ai.len() { mut_idx = 0u64 }
-    let a = s.report.apps[ai[mut_idx]]
+    let _ = dg
+    let idx = app_index_by_name(s.report, s.uninstall_app.clone())
+    if idx >= s.report.apps.len() || s.report.apps[idx].name != s.uninstall_app { return }
+    let a = s.report.apps[idx]
     let total = app_total_bytes(a)
+    let plan_n = s.uninstall_plan.entries.len()
+    let can_confirm = s.uninstall_refused == "" && plan_n == 1u64 && !s.uninstall_busy && !s.uninstall_done
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("uninst", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
@@ -327,13 +337,103 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
                         v.space()
                         v.text("tv", fmt_bytes(total), sk.body_bold)
                     }
+                    // Exact preview from the exec planner: what will move, or why it is refused.
+                    if s.uninstall_refused.len() > 0u64 {
+                        let rst = st(mut v, 11.5, ui.FACE_REGULAR, p.rust)
+                        v.text("uref", ellip("Refused — ${s.uninstall_refused}", 82u64), rst)
+                    } else if plan_n == 1u64 && s.uninstall_plan.entries.len() == 1u64 {
+                        let e = s.uninstall_plan.entries[0]
+                        let n_certain = if e.paths.len() > 0u64 { e.paths.len() - 1u64 } else { 0u64 }
+                        v.text("uplan", "Plan: Uninstall ${e.id} · bundle + ${n_certain} certain residue path(s) · ${fmt_bytes(e.bytes)} · restorable · rule ${e.rule}", sk.mono_tiny)
+                        for note in s.uninstall_plan.notes { v.text("unote", ellip(note.clone(), 84u64), sk.tiny_muted) }
+                    }
+                    if s.uninstall_done && s.uninstall_result.outcomes.len() > 0u64 {
+                        let o = s.uninstall_result.outcomes[0]
+                        let col = if o.ok { p.sage } else if o.result.starts_with("refused") { p.amber } else { p.rust }
+                        let word = if o.ok { "Done" } else if o.result.starts_with("refused") { "Refused" } else { "Failed" }
+                        let ost = st(mut v, 11.5, ui.FACE_SEMIBOLD, col)
+                        v.text("ures", ellip("${word} · ${o.result} · verified=${o.verified} · ${o.id}", 84u64), ost)
+                        for note in s.uninstall_result.notes { v.text("un2", ellip(note.clone(), 84u64), sk.tiny_muted) }
+                        for er in s.uninstall_result.errors { v.text("ue2", ellip("error: ${er}", 84u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust)) }
+                    }
                     v.text("prot", "Not touched: ~/.hermes/**, Curfew's own store, /System apps, running processes. The bundle is moved, not deleted.", sk.tiny_muted)
                     hairline(mut v, "uhr3", p)
                     v.row("uacts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                        v.text("note", "Preview only — executing an uninstall arrives in M4.", sk.tiny)
+                        let note = "No uninstall plan for this app.".clone()
+                        if s.uninstall_refused.len() > 0u64 {
+                            note = "Refused by the planner — ${ellip(s.uninstall_refused.clone(), 40u64)}".clone()
+                        } else if s.uninstall_done {
+                            note = "Restorable from the Sweep view.".clone()
+                        } else if s.uninstall_busy {
+                            note = "Moving to quarantine…".clone()
+                        } else if plan_n == 1u64 {
+                            note = "Preview — check the paths above before confirming.".clone()
+                        }
+                        v.text("note", note, sk.tiny)
                         v.space()
-                        btn(mut v, "uconfirm", p, "Available in M4", true, false, msg0(.CloseOverlay))
+                        if s.uninstall_done {
+                            btn(mut v, "uconfirm", p, "Close", true, true, msg0(.CloseOverlay))
+                        } else {
+                            let label = "Move to quarantine".clone()
+                            if s.uninstall_busy { label = "Moving…".clone() }
+                            else if s.uninstall_refused.len() > 0u64 { label = "Refused".clone() }
+                            btn(mut v, "uconfirm", p, label, true, can_confirm, msg0(.ConfirmUninstall))
+                        }
                         btn(mut v, "ucancel", p, "Cancel", false, true, msg0(.CloseOverlay))
+                    }
+                }
+                v.spacer("r", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}
+
+/// Restore confirmation: names the quarantine id and every original path; an
+/// occupied destination is a conflict, never an overwrite.
+fn restore_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    let qi = selected_index(s.restore_idx, s.quarantine.len())
+    if s.quarantine.len() == 0u64 { return }
+    let q = s.quarantine[qi]
+    if q.id != s.restore_confirm { return }
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("restore", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("l", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(16.0),
+                })
+                v.col("rbox", ui.Box { style: box_st, w: .Fixed(540.0), h: .Hug, gap: 8.0 }) { mut v =>
+                    v.row("rhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.col("rht", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                            v.text("t", "Restore quarantine ${ellip(q.id.clone(), 28u64)}", sk.h2)
+                            v.text("s", "Move ${q.paths.len()} path(s) back to their original locations. Nothing is overwritten.", sk.small_muted)
+                        }
+                        btn(mut v, "rclose", p, "×", false, true, msg0(.CloseOverlay))
+                    }
+                    hairline(mut v, "rhr", p)
+                    let cap = if q.paths.len() > 8u64 { 8u64 } else { q.paths.len() }
+                    for i in 0..cap {
+                        v.text("rp${i}", ellip(pretty(q.paths[i].clone()), 78u64), sk.mono_small)
+                    }
+                    if q.paths.len() > cap { v.text("rmore", "… and ${q.paths.len() - cap} more", sk.tiny_muted) }
+                    v.row("rtot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("tl", "Quarantined ${fmt_bytes(q.bytes)} · ${q.reason}", sk.tiny_muted)
+                        v.space()
+                        v.text("tv", "restorable", sk.mono_tiny)
+                    }
+                    hairline(mut v, "rhr2", p)
+                    v.row("racts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        v.text("note", "A path that exists again is a conflict and stops the restore.", sk.tiny)
+                        v.space()
+                        btn(mut v, "rconfirm", p, "Restore ${q.paths.len()} path(s)", true, true, msg(.RestoreConfirm, s.restore_idx))
+                        btn(mut v, "rcancel", p, "Cancel", false, true, msg0(.CloseOverlay))
                     }
                 }
                 v.spacer("r", .Fill, .Fixed { pt: 0.0 })
