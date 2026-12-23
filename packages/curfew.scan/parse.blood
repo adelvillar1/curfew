@@ -1,0 +1,495 @@
+/// Pure parsers for the macOS tool outputs the collectors read (no I/O, no effects).
+/// Every parser is testable against a recorded output string.
+namespace curfew.scan
+
+pub struct PsParsed {
+    procs: Vec<curfew.model.ProcFact> = []
+    bad: u64 = 0
+}
+
+pub struct PortOwner {
+    pid: u32
+    address: str = ""
+    port: u16 = 0
+}
+
+pub struct LsofFiles {
+    cwd: Map<u32, str> = Map.new<u32, str>()
+    files: Map<u32, Vec<str>> = Map.new<u32, Vec<str>>()
+}
+
+pub struct JobRow {
+    pid: u32
+    label: str = ""
+}
+
+pub struct WtEntry {
+    path: str = ""
+    branch: str = ""
+    head: str = ""
+}
+
+/// Next whitespace-delimited token starting at `pos`; advances `pos` past it.
+fn next_token(s: str, mut pos: u64) -> str {
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b != 32u8 && b != 9u8 { break }
+        pos += 1u64
+    }
+    let start = pos
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b == 32u8 || b == 9u8 { break }
+        pos += 1u64
+    }
+    s[start..pos].clone()
+}
+
+fn rest_after(s: str, mut pos: u64) -> str {
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b != 32u8 && b != 9u8 { break }
+        pos += 1u64
+    }
+    if pos >= s.len() { return "" }
+    s[pos..].trim().clone()
+}
+
+/// ps etime: "MM:SS", "HH:MM:SS" or "DD-HH:MM:SS".
+pub fn etime_secs(s: str) -> u64 {
+    let t = s.trim()
+    if t.len() == 0 { return 0u64 }
+    let days = 0u64
+    let rest = t.clone()
+    if t.contains("-") {
+        let parts = t.split("-")
+        if parts.len() >= 2u64 {
+            days = num(parts[0].clone())
+            rest = parts[1].clone()
+        }
+    }
+    let segs = rest.split(":")
+    if segs.len() == 2u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 60u64 + num(segs[1].clone())
+    }
+    if segs.len() == 3u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 3600u64 + num(segs[1].clone()) * 60u64 + num(segs[2].clone())
+    }
+    0u64
+}
+
+/// ps time: "MM:SS.ss", "HH:MM:SS.ss" or "DD-HH:MM:SS".
+pub fn cpu_secs(s: str) -> u64 {
+    let t = s.trim()
+    if t.len() == 0 { return 0u64 }
+    let days = 0u64
+    let rest = t.clone()
+    if t.contains("-") {
+        let parts = t.split("-")
+        if parts.len() >= 2u64 {
+            days = num(parts[0].clone())
+            rest = parts[1].clone()
+        }
+    }
+    let segs = rest.split(":")
+    if segs.len() == 2u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 60u64 + int_secs(segs[1].clone())
+    }
+    if segs.len() == 3u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 3600u64 + num(segs[1].clone()) * 60u64 + int_secs(segs[2].clone())
+    }
+    0u64
+}
+
+fn int_secs(s: str) -> u64 {
+    let t = s.trim()
+    if t.contains(".") {
+        let parts = t.split(".")
+        return num(parts[0].clone())
+    }
+    num(t)
+}
+
+fn is_exe_path(tok: str) -> bool {
+    tok.starts_with("/")
+}
+
+/// `/bin/ps -axo pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command= -ww`
+pub fn parse_ps(text: str, now: u64) -> PsParsed {
+    let procs = Vec.new<curfew.model.ProcFact>()
+    let bad = 0u64
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 { continue }
+        let pos = 0u64
+        let pid_s = next_token(l.clone(), mut pos)
+        let ppid_s = next_token(l.clone(), mut pos)
+        let uid_s = next_token(l.clone(), mut pos)
+        let rss_s = next_token(l.clone(), mut pos)
+        let etime_s = next_token(l.clone(), mut pos)
+        let time_s = next_token(l.clone(), mut pos)
+        let stat_s = next_token(l.clone(), mut pos)
+        let tty_s = next_token(l.clone(), mut pos)
+        let sess_s = next_token(l.clone(), mut pos)
+        let command = rest_after(l.clone(), mut pos)
+        let pid = num(pid_s)
+        if pid == 0u64 {
+            bad += 1u64
+            continue
+        }
+        let age = etime_secs(etime_s)
+        let sess_raw = sess_s.trim().clone()
+        let session_id = if sess_raw == "0" || sess_raw.len() == 0 { "" } else { sess_raw.clone() }
+        let tty = if tty_s.trim() == "??" { "" } else { tty_s.trim().clone() }
+        let stat = stat_s.trim().clone()
+        let zombie = stat.contains("Z") || stat.contains("T")
+        let exe = if is_exe_path(first_token(command.clone())) { first_token(command.clone()) } else { "" }
+        procs.push(curfew.model.ProcFact {
+            pid: num32(pid_s),
+            ppid: num32(ppid_s),
+            uid: num32(uid_s),
+            rss_bytes: num(rss_s) * 1024u64,
+            command: command.clone(),
+            exe: exe.clone(),
+            cwd: "",
+            start_time: if now > age { now - age } else { 0u64 },
+            session_id,
+            ports: [],
+            open_files: [],
+            age_secs: age,
+            cpu_secs: cpu_secs(time_s),
+            zombie_or_stopped: zombie,
+            app_owned: command.contains(".app/Contents/") || exe.contains(".app/Contents/"),
+            tty,
+        })
+    }
+    PsParsed { procs, bad }
+}
+
+fn first_token(s: str) -> str {
+    let t = s.trim()
+    let parts = t.split(" ")
+    if parts.len() == 0 { return "" }
+    parts[0].clone()
+}
+
+fn split_ws(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let pos = 0u64
+    loop {
+        if pos >= s.len() { break }
+        let tok = next_token(s.clone(), mut pos)
+        if tok.len() == 0 { break }
+        out.push(tok.clone())
+    }
+    out
+}
+
+/// `/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN`
+pub fn parse_lsof_listen(text: str) -> Vec<PortOwner> {
+    let out = Vec.new<PortOwner>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 || l.starts_with("COMMAND") { continue }
+        let toks = split_ws(l.clone())
+        if toks.len() < 9u64 { continue }
+        let pid = num32(toks[1].clone())
+        if pid == 0u32 { continue }
+        let name0 = toks[toks.len() - 1u64].clone()
+        let name1 = if name0 == "(LISTEN)" && toks.len() >= 10u64 {
+            toks[toks.len() - 2u64].clone()
+        } else {
+            name0
+        }
+        // strip a trailing "(LISTEN)" that rode along with the name
+        let name = if name1.contains("(LISTEN)") {
+            let parts = name1.split("(")
+            if parts.len() > 0u64 { parts[0].trim().clone() } else { name1.clone() }
+        } else {
+            name1.clone()
+        }
+        let colon = last_colon(name.clone())
+        if colon == 0u64 { continue }
+        let addr = name[0u64..colon].clone()
+        let port = num16(name[colon + 1u64..name.len()].clone())
+        if port == 0u16 { continue }
+        out.push(PortOwner { pid, address: addr.clone(), port })
+    }
+    out
+}
+
+/// Index of the last ':' in `s`, or 0 when there is none.
+pub fn last_colon(s: str) -> u64 {
+    let at = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) == 58u8 { at = i + 1u64 }
+    }
+    at
+}
+
+/// `/usr/sbin/lsof -nP -F pcn`: working directories and open user files per pid.
+pub fn parse_lsof_files(text: str) -> LsofFiles {
+    let cwd = Map.new<u32, str>()
+    let files = Map.new<u32, Vec<str>>()
+    let pid = 0u32
+    let fd = ""
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 { continue }
+        if l.starts_with("p") {
+            pid = num32(l[1u64..l.len()].clone())
+            fd = ""
+            continue
+        }
+        if l.starts_with("f") {
+            fd = l[1u64..l.len()].clone()
+            continue
+        }
+        if l.starts_with("n") {
+            let name = l[1u64..l.len()].clone()
+            if pid == 0u32 || name.len() == 0 { continue }
+            if fd == "cwd" {
+                cwd.insert(pid, name.clone())
+                continue
+            }
+            if fd.len() > 0u64 && fd.byte(0) >= 48u8 && fd.byte(0) <= 57u8 {
+                let list = match files.lookup(pid) {
+                    .Some(v) => v.clone(),
+                    .None => Vec.new<str>(),
+                }
+                list.push(name.clone())
+                files.insert(pid, list)
+            }
+        }
+    }
+    LsofFiles { cwd, files }
+}
+
+/// `launchctl print gui/<uid>` or `launchctl print system`: the `services = {` block.
+/// Rows look like `  4525   (pe) \tcom.apple.syncdefaultsd`; pid 0 = loaded, not running.
+pub fn parse_launchd_services(text: str) -> Vec<JobRow> {
+    let out = Vec.new<JobRow>()
+    let active = false
+    for line in text.lines() {
+        let l = line.trim()
+        if l == "services = {" {
+            active = true
+            continue
+        }
+        if !active { continue }
+        if l == "}" || l.starts_with("attractive") || l.starts_with("subdomains") { break }
+        let toks = split_ws(l.clone())
+        if toks.len() < 3u64 { continue }
+        if !is_digits(toks[0].clone()) { continue }
+        let pid = num32(toks[0].clone())
+        let label = toks[toks.len() - 1u64].clone()
+        if label.len() == 0u64 || label == "{" || label == "-" { continue }
+        out.push(JobRow { pid, label })
+    }
+    out
+}
+
+pub fn is_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+/// `/bin/launchctl list`: PID\tStatus\tLabel (`-` pid = loaded, not running).
+pub fn parse_launchctl_list(text: str) -> Vec<JobRow> {
+    let out = Vec.new<JobRow>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 || l.starts_with("PID") { continue }
+        let parts = l.split("\t")
+        if parts.len() < 3u64 { continue }
+        let pid_s = parts[0].trim().clone()
+        let label = parts[2].trim().clone()
+        if label.len() == 0u64 { continue }
+        let pid = if pid_s == "-" { 0u32 } else { num32(pid_s.clone()) }
+        out.push(JobRow { pid, label })
+    }
+    out
+}
+
+/// `/usr/sbin/sysctl -n kern.boottime`: `{ sec = 1797616624, usec = ... } ...`
+pub fn parse_boottime(text: str) -> u64 {
+    let at = try { std.text.find(text.clone(), "sec = ")? } catch { NotFound { .. } => return 0u64 }
+    let rest = text[at + 6u64..].clone()
+    let parts = rest.split(",")
+    num(parts[0].clone())
+}
+
+/// `/usr/bin/mdls -name kMDItemLastUsedDate <paths...>`: one line per path, in order.
+pub fn parse_mdls_dates(text: str) -> Vec<Option<u64>> {
+    let out = Vec.new<Option<u64>>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 { continue }
+        let at = try { std.text.find(l.clone(), " = ")? } catch { NotFound { .. } => continue }
+        let val = l[at + 3u64..].trim().clone()
+        if val.len() == 0 || val.starts_with("(") {
+            out.push(.None)
+            continue
+        }
+        match parse_mdls_date(val.clone()) {
+            .Some(ts) => out.push(.Some(ts)),
+            .None => out.push(.None),
+        }
+    }
+    out
+}
+
+/// `2026-12-23 01:37:43 +0000` -> epoch seconds.
+pub fn parse_mdls_date(v: str) -> Option<u64> {
+    // Only the UTC form `+0000` is accepted; anything else is reported as no date.
+    if !v.ends_with(" +0000") { return .None }
+    let body = v[0u64..v.len() - 6u64].trim().clone()
+    if body.len() != 19u64 { return .None }
+    let rfc = "${body[0u64..10u64].clone()}T${body[11u64..19u64].clone()}Z"
+    let ts: std.Option<std.time.Timestamp> = try { .Some(std.time.parse_rfc3339(rfc.clone())?) } catch {
+        std.Malformed { .. } => std.Option<std.time.Timestamp>.None
+    }
+    match ts {
+        std.Option.Some(t) => {
+            if t.ns <= 0i64 { return .Some(0u64) }
+            .Some((t.ns / 1000000000i64).to_u64())
+        }
+        std.Option.None => .None,
+    }
+}
+
+/// `/usr/bin/git -C <repo> worktree list --porcelain`
+pub fn parse_git_worktrees(text: str) -> Vec<WtEntry> {
+    let out = Vec.new<WtEntry>()
+    let cur = WtEntry {}
+    let have = false
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 {
+            if have { out.push(WtEntry { path: cur.path.clone(), branch: cur.branch.clone(), head: cur.head.clone() }) }
+            cur = WtEntry {}
+            have = false
+            continue
+        }
+        if l.starts_with("worktree ") {
+            cur.path = l[9u64..l.len()].clone()
+            have = true
+        } else if l.starts_with("HEAD ") {
+            cur.head = l[5u64..l.len()].clone()
+        } else if l.starts_with("branch ") {
+            let b = l[7u64..l.len()].trim().clone()
+            if b.starts_with("refs/heads/") { cur.branch = b[11u64..b.len()].clone() } else { cur.branch = b.clone() }
+        } else if l == "detached" {
+            cur.branch = ""
+        }
+    }
+    if have && cur.path.len() > 0u64 {
+        out.push(WtEntry { path: cur.path.clone(), branch: cur.branch.clone(), head: cur.head.clone() })
+    }
+    out
+}
+
+/// `/usr/bin/du -sk -- <path>`: "<kb>\t<path>"
+pub fn parse_du_kb(text: str) -> u64 {
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 { continue }
+        let parts = l.split("\t")
+        return num(parts[0].clone())
+    }
+    0u64
+}
+
+/// Parsed launchd plist fields (see spec §3.3).
+pub struct PlistMeta {
+    label: str = ""
+    keep_alive: bool = false
+    trigger: str = ""
+    logs: str = ""
+    sock_service: str = ""
+    program: str = ""
+    parse_error: bool = false
+    no_label: bool = false
+}
+
+fn cursor_str(c: std.json.Cursor, key: str) -> str {
+    let opt: std.Option<str> = try { c.opt_str(key)? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    match opt {
+        std.Option.Some(v) => v,
+        std.Option.None => "",
+    }
+}
+
+fn cursor_bool(c: std.json.Cursor, key: str) -> bool {
+    let opt: std.Option<bool> = try { c.opt_bool(key)? } catch { std.json.Bad { .. } => std.Option<bool>.None }
+    match opt {
+        std.Option.Some(v) => v,
+        std.Option.None => false,
+    }
+}
+
+fn cursor_u64(c: std.json.Cursor, key: str) -> u64 {
+    let opt: std.Option<u64> = try { c.opt_u64(key)? } catch { std.json.Bad { .. } => std.Option<u64>.None }
+    match opt {
+        std.Option.Some(v) => v,
+        std.Option.None => 0u64,
+    }
+}
+
+fn cursor_has(c: std.json.Cursor, key: str) -> bool {
+    let present = false
+    try {
+        let _ = c.opt_field(key)?
+        present = true
+    } catch {
+        std.json.Bad { .. } => ()
+    }
+    present
+}
+
+/// Parse `plutil -convert json -o - <plist>` output. Never guesses: an empty
+/// dictionary (the Google Keystone placeholder plists) is `no_label`, not a failure.
+pub fn parse_plist_meta(json_text: str) -> PlistMeta {
+    let c = std.json.Cursor.new(std.bytes.of_str(json_text.clone()))
+    let label = cursor_str(c, "Label")
+    if label.len() == 0u64 {
+        return PlistMeta { label: "", no_label: true }
+    }
+    let ka = cursor_bool(c, "KeepAlive") || cursor_has(c, "KeepAlive")
+    let interval = cursor_u64(c, "StartInterval")
+    let trigger = ""
+    if interval > 0u64 {
+        trigger = "StartInterval ${interval}s"
+    } else if cursor_has(c, "StartCalendarInterval") {
+        trigger = "StartCalendarInterval"
+    } else if cursor_has(c, "WatchPaths") {
+        trigger = "WatchPaths"
+    } else if cursor_has(c, "QueueDirectories") {
+        trigger = "QueueDirectories"
+    } else if cursor_has(c, "RunAtLoad") {
+        trigger = "RunAtLoad"
+    } else if cursor_has(c, "Sockets") || cursor_has(c, "SockServiceName") {
+        trigger = "Sockets"
+    }
+    let logs = cursor_str(c, "StandardOutPath")
+    if logs.len() == 0u64 { logs = cursor_str(c, "StandardErrorPath") }
+    let program = cursor_str(c, "Program")
+    let sock_service = cursor_str(c, "SockServiceName")
+    PlistMeta {
+        label,
+        keep_alive: ka,
+        trigger,
+        logs,
+        sock_service,
+        program,
+        parse_error: false,
+        no_label: false,
+    }
+}

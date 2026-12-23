@@ -1,0 +1,76 @@
+/// Tool execution and clock helpers for the Curfew M2 collectors (read-only).
+/// Every helper binary is invoked by absolute path.
+namespace curfew.scan
+
+pub struct ToolOut {
+    ok: bool = false
+    code: u64 = 0
+    stdout: str = ""
+    stderr: str = ""
+    ms: u64 = 0
+}
+
+pub fn run_tool(program: str, args: Vec<str>) -> ToolOut needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => {
+            ok = c == 0u8
+            code = c.to_u64()
+        }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    ToolOut { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone(), ms: out.elapsed_ms }
+}
+
+pub fn now_secs() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    if t.ns <= 0i64 { return 0u64 }
+    (t.ns / 1000000000i64).to_u64()
+}
+
+pub fn stat_secs(st: std.sys.Stat) -> u64 {
+    if st.modified.ns <= 0i64 { 0u64 } else { (st.modified.ns / 1000000000i64).to_u64() }
+}
+
+pub fn trim_slash(p: str) -> str {
+    if p.len() > 1u64 && p.ends_with("/") {
+        return p[0u64..p.len() - 1u64].clone()
+    }
+    p.clone()
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    trim_slash(std.sys.Env.var("HOME") ?? "/Users/unknown")
+}
+
+pub fn temp_root() -> str needs { std.sys.Env } {
+    trim_slash(std.sys.Env.var("TMPDIR") ?? "/tmp")
+}
+
+/// Numeric parse that never fails: returns 0 for a malformed value.
+pub fn num(s: str) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+pub fn num16(s: str) -> u16 {
+    let v = num(s)
+    if v > 65535u64 { 0u16 } else { v.to_u16() }
+}
+
+pub fn num32(s: str) -> u32 {
+    let v = num(s)
+    if v > 4294967295u64 { 0u32 } else { v.to_u32() }
+}
