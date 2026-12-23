@@ -254,20 +254,22 @@ fn mcp_toml_strip_comment(s: str) -> str {
 fn mcp_toml_string(v: str) -> str {
     let t = mcp_toml_strip_comment(v.clone())
     let out = mcp_unquote(t.clone())
-    // basic unescape for \" and \\
+    // basic unescape for \" and \\ — scalar by scalar, never a byte slice
+    // (`out[i..i + 1]` traps on a multi-byte UTF-8 character, KI-101)
     let res = "".clone()
     let esc = false
-    for i in 0..out.len() {
-        let b = out.byte(i)
+    for c in out.chars() {
+        let cc: u32 = c
         if esc {
-            if b == 110u8 { res = "${res}\n".clone() }
-            else if b == 116u8 { res = "${res}\t".clone() }
-            else { res = "${res}${out[i..i + 1u64]}".clone() }
+            if cc == 110u32 { res = "${res}\n".clone() }
+            else if cc == 116u32 { res = "${res}\t".clone() }
+            else { res = "${res}${std.text.from_scalar(cc)}".clone() }
             esc = false
-            continue
+        } else if cc == 92u32 {
+            esc = true
+        } else {
+            res = "${res}${std.text.from_scalar(cc)}".clone()
         }
-        if b == 92u8 { esc = true; continue }
-        res = "${res}${out[i..i + 1u64]}".clone()
     }
     res
 }

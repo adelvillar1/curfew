@@ -356,17 +356,23 @@ fn mcp_redact_command(cmd: str) -> str {
 // ---------------------------------------------------------------- argv / identity / name
 
 fn mcp_tokens(s: str) -> Vec<str> {
+    // Token runs are sliced between ASCII delimiters, never byte-by-byte: a
+    // `s[i..i + 1]` copy traps on a multi-byte UTF-8 character (`utf8_boundary`;
+    // a live process command or config arg with non-ASCII text, KI-101).
     let out = Vec.new<str>()
-    let cur = "".clone()
+    let start = 0u64
+    let have = false
     for i in 0..s.len() {
         let b = s.byte(i)
         if b == 32u8 || b == 9u8 || b == 10u8 || b == 34u8 || b == 39u8 {
-            if cur.len() > 0u64 { out.push(cur.clone()); cur = "".clone() }
-        } else {
-            cur = "${cur}${s[i..i + 1u64]}".clone()
+            if have && i > start { out.push(s[start..i].clone()) }
+            have = false
+        } else if !have {
+            start = i
+            have = true
         }
     }
-    if cur.len() > 0u64 { out.push(cur.clone()) }
+    if have && s.len() > start { out.push(s[start..s.len()].clone()) }
     out
 }
 

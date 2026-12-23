@@ -609,3 +609,35 @@ fn local_assert_known_statuses(doc: curfew.model.McpDoc) {
         if e.status == "App-managed/launchd" { assert e.rule == "mcp.app_managed" }
     }
 }
+
+test "mcp: multi-byte UTF-8 commands and config args never trap (KI-101)" {
+    provide { std.sys.SystemFs } {
+        let none_targets = Vec.new<str>()
+        // live process commands with multi-byte UTF-8 in path and args: the
+        // tokenizer slices between ASCII delimiters, never byte-by-byte
+        assert curfew.model.mcp_match_process("/Users/owner/.local/bin/工具 mcp --name=café".clone(), none_targets.clone()) == "mcp-subcommand".clone()
+        assert curfew.model.mcp_match_process("/opt/日本語/mcp_server.py --x=1".clone(), none_targets.clone()) == "mcp-server-py".clone()
+        assert curfew.model.mcp_match_process("/opt/café/node_modules/tool-mcp.mjs --flag=é".clone(), none_targets.clone()) == "mcp-script".clone()
+        assert curfew.model.mcp_match_process("/bin/café --flag=日本".clone(), none_targets.clone()) == "".clone()
+        // a shell wrapper is never an MCP server, even with multi-byte text
+        assert curfew.model.mcp_match_process("/bin/zsh -c \"café mcp\"".clone(), none_targets.clone()) == "".clone()
+        // identity keeps the multi-byte text whole instead of mangling or trapping
+        let id = curfew.model.mcp_process_identity("/Applications/Café.app/Contents/MacOS/café mcp-servername".clone())
+        assert id == "/Applications/Café.app/Contents/MacOS/café mcp-servername".clone()
+        let id2 = curfew.model.mcp_process_identity("/opt/工具/bin/node /srv/café/server.mjs".clone())
+        assert id2 == "/opt/工具/bin/node".clone()
+
+        // TOML command/args strings with multi-byte UTF-8 (the TOML unescape path)
+        let ex: Option<Vec<str>> = .Some(Vec.new<str>())
+        let toml = "[mcp_servers.uni]\ncommand = \"/opt/工具/bin/node\"\nargs = [\"/srv/café/server.js\", \"--name=日本\", \"mcp\"]\nenabled = true\n".clone()
+        let t = curfew.scan.parse_codex_toml(toml.clone(), "codex".clone(), "/tmp/t".clone(), ex.clone())
+        assert t.len() == 1u64
+        assert t[0].command == "/opt/工具/bin/node".clone()
+        assert t[0].args == ["/srv/café/server.js".clone(), "--name=日本".clone(), "mcp".clone()]
+        // the backslash escapes still decode exactly as before
+        let toml2 = "[mcp_servers.esc]\ncommand = \"node\"\nargs = [\"a\\tb\", \"c\\nd\"]\n".clone()
+        let t2 = curfew.scan.parse_codex_toml(toml2, "codex".clone(), "/tmp/t".clone(), ex)
+        assert t2.len() == 1u64
+        assert t2[0].args[0] == "a\tb".clone() && t2[0].args[1] == "c\nd".clone()
+    }
+}
