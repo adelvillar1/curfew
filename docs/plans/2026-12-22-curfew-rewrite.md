@@ -1254,3 +1254,17 @@ Owner approved amending C1 to host-conditional: **full scan <10 s on a quiet hos
 - Standing open Lows: KI-62 (scroll QA), KI-63 (first-paint), KI-46/47/53/54 and prior Lows; none gating.
 
 **Plan status set back to `completed` (2026-12-23) after filing F1.** No real-machine sweep/uninstall run (read-only discipline held throughout review).
+
+## Post-completion burn-down A — 2026-12-23
+
+Commits: `4b5f8a8` (KI-35), `a4cb105` (KI-36), `ccb149a` (KI-47), `771caaf` (KI-54), `275a7f0` (KI-42); docs/KI/Evidence commit follows. Plan status stays `completed` (maintenance).
+
+- **Verification:** `blood check` ok; `blood test` **111/111** (+6: why_shared, why_appex, store, sanitize ranges, apps; 105 → 111); build ok.
+- **KI-35 live:** `why --file ~/.hermes/logs/gateway.log` → exit 1 (was 4), 3 holders (87719 `osascript [launchd · ai.hermes.gateway]`, 87720, 87724 Hermes), note “3 process(es) hold this path”; single holder Activity Monitor → holders 1.
+- **KI-36 live:** `--app Notes` → 699 only; `--app Tailscale` → 696 only; `--app "Activity Monitor"` → 702; `--app note` folds to 699; fixture `note` → 699+811 exit 4 (genuine ambiguity kept).
+- **KI-47 live (TempDir only):** QA root `/tmp/ki47qa…/bin/codex` (28963) → child tail 28973; witness `--once --store T`: sample1 7 roots/28 tracked/0 orphans, sample2 after root kill 6 roots/27 tracked/**1 orphan**, ledger root exited + child seen; `scan --store T --json` (9.95 s) → `proc:28973 Review proc.candidate_review orphan Observed`, notes witness observed root exited + store override paths, `scan-cache.json` written in T (745 roots); real store mtime unchanged; `why --store T --pid 28973` carries witness note, without store → `proc.candidate_no_evidence`; `sweep --dry-run --fixtures … --store T2` exit 0 no journal; `restore nosuchid --store T3` exit 2.
+- **KI-54 live:** `apps` → 108 installed · 69.2 GB total (bundle 32.8 GB, residue 36.4 GB), 10.23 s; JSON `Count:108 Total:74344636416`; rejects why/sweep flags/positionals exit 4; `--fixtures fixtures` → 6 apps 4.2 GB.
+- **KI-42 live:** hostile fixture pid 2005 command now escapes `\u2028 \u2066 \u2069 \u061c \ufe0f \U000e0041 \u2060 \u0600 \U0001d173`; astral escape bug fixed (`\u0041` → `\U000e0041`); emoji + FE0F now escape (documented).
+- **Deviations:** Holders rows carry six fields; file-target report describes first holder, `--short` lists all; exact extension-record ask honored; `--store` cache directly under DIR (default store cache above `v2/`); `apps` runs full scan (~10 s) because bundle/residue bytes need the disk walk; rescan note names cache path; zero-arg scan wrappers kept so UI untouched.
+- **New KI-64 (Low):** app-state label copy duplicated between `curfew.model.appslist` and `curfew.app/prep.blood` (no drift test).
+- Residual from KI-35: Unix-socket server-vs-accepted-connections split not implemented; KI-42 remains an explicit hidden-char list. Docs updated: README, FUNCTIONAL, TECHNICAL.

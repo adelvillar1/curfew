@@ -65,12 +65,13 @@ this machine was backed up (moved, not deleted) to
 ## CLI quick reference
 
 ```
-curfew scan [--json] [--fixtures DIR] [--fresh]
+curfew scan [--json] [--fixtures DIR] [--fresh] [--store DIR]
 curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]
-           [--short|--tree|--warnings] [--json] [--fixtures DIR]
+           [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]
+curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]
 curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...
            [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]
-           [--summary] [--short|--tree] [--json] [--fixtures DIR]
+           [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]
 curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]
 curfew restore <id> [--json] [--store DIR]
 curfew witness [--interval SECS] [--once] [--json] [--store DIR]
@@ -81,7 +82,14 @@ curfew witness [--interval SECS] [--once] [--json] [--store DIR]
   inside a 120 s TTL is reused from `~/Library/Application Support/Curfew/scan-cache.json`,
   KI-13). Exit 0 complete, 1 incomplete, 4 usage, 5 fixture corpus unreadable.
 - `why` — "why does this exist?": ancestry chain, source, launchd metadata, warnings, file
-  holders. Exit precedence 5 > 4 > 2 > 3 > 1 > 6 > 0 (KI-40).
+  holders. `--file PATH` lists **every** holder (`Holders`: pid, process, command, source,
+  verdict) and is never ambiguous — the report describes the first holder and the exit code
+  is that holder's normal rules (0/1/3/6). `--app NAME` matches case-insensitively and skips
+  `.appex` extension helpers unless the target names one. Exit precedence 5 > 4 > 2 > 3 > 1 > 6 > 0 (KI-40).
+- `apps` — installed apps: name, bundle id, version, last-used label (null → `Never`), bundle
+  /residue/total bytes, state and running/protected flags; `--json` =
+  `{Apps, Count, Total, BundleBytes, ResidueBytes, Errors, Notes}`. Runs the same scan as
+  `curfew scan` (bytes come from the disk walk). Exit 0 complete, 1 incomplete, 4 usage.
 - `all` — filter/group all processes by source, warnings, age, parent, listening; `--summary`,
   `--tree`, `--short`, `--json`. Exit precedence 5 > 4 > 2 > 3 > 1 > 6 > 0.
 - `sweep` — dry-run by default (prints the plan, writes nothing). `--yes` applies with
@@ -97,7 +105,10 @@ curfew witness [--interval SECS] [--once] [--json] [--store DIR]
   `--json` requires `--once`.
 
 `--fixtures DIR` runs against a fixture corpus for tests/goldens. `--store DIR` overrides the
-store root (journal/quarantine/witness) for tests/QA (KI-27). `--env` is intentionally not
+store root (journal/quarantine/witness) for tests/QA (KI-27); on `scan`/`why`/`all`/`apps` it
+also points the witness ledger at `<DIR>/witness` (what `curfew witness --store DIR` writes)
+and the rescan cache at `<DIR>/scan-cache.json`, so a QA TempDir never touches the real store
+(KI-47). `--env` is intentionally not
 supported. `why`/`all`/`witness` reject mutation flags; `scan`/`sweep` reject query flags
 (exit 4).
 

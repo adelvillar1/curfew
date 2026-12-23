@@ -77,9 +77,11 @@ packages/
     disk.blood           protected set, path safety, symlink resolution, verdict precedence,
                          rebuild cost, disk/worktree/session items
     apps.blood           eligibility, residue certainty, last-used label
+    appslist.blood       `curfew apps` rows/doc (AppListRow, AppsDoc, app_state_label)
     totals.blood         compute_totals, reconcile
     report.blood         build_report, report_json
-    why.blood            why target resolution, reports, tree/short rows, why_exit_code
+    why.blood            why target resolution, reports, tree/short rows, why_exit_code,
+                         why_holder_rows (Holders), case-insensitive app matching (KI-36)
     all.blood            all filters, rows, summary groups, forest, exit code, AllDoc* documents
     sanitize.blood       shared output sanitizer (sanitize_text/sanitize_max)
     text.blood           path/text helpers
@@ -96,8 +98,10 @@ packages/
     apps.blood           installed-app discovery + residue map
     join.blood           fact joins (bytes, holders, session attribution)
     witness.blood        witness ledger -> corpus bridge, harness signatures
-    why.blood            collect_why/collect_light (no disk walk), live_file_holders
-    scan.blood           collect() orchestration, phase overlap, notes/timings, incomplete reasons
+    why.blood            collect_why/collect_light (no disk walk), live_file_holders,
+                         collect_why_store/collect_all_store (--store witness dir)
+    scan.blood           collect()/collect_store() orchestration, phase overlap, notes/timings,
+                         incomplete reasons, store override (KI-47)
   curfew.exec/           plan -> journal -> act -> verify -> outcome, restore
     plan.blood           PlanEntry/Plan, default selection, explicit --id/--app planning
     journal.blood        journal.jsonl store paths, load/append/unresolved/balanced
@@ -117,6 +121,7 @@ packages/
     main.blood           arg parsing, verb dispatch, scan/sweep/restore/why/all/witness, __walk
     why.blood            why text/JSON renderers (sanitized)
     all.blood            all text renderers (sanitized)
+    apps.blood           `curfew apps` table renderer (fmt_bytes, render_apps)
     fixtures.blood       --fixtures loader
   curfew.app/            native pkg/ui app (7 views, detail inspectors, previews)
     tokens.blood, prep.blood, widgets.blood, state.blood, draw.blood, views.blood, views2.blood,
@@ -224,6 +229,12 @@ matches. Only certain residue is moved by uninstall.
 groups, the tree forest, exit code and the four `AllDoc*` JSON documents. `descends_from`
 is loop-protected and stops at a recycled parent.
 
+`curfew.model/appslist.blood` builds the `curfew apps` view (`apps_doc`, `AppListRow`,
+`AppsDoc`) from `build_report`'s `AppRecord`s — no new rules: `app_state_label` mirrors the
+Apps view copy (`Running`, `Protected`, `System · protected`, `Package manager`,
+`Never used`, `Installed`), `TotalBytes` is bundle + all residue bytes, and rows are ordered
+by total desc then name (KI-54; the duplicated label map is KI-64).
+
 ## 4. Collectors (`curfew.scan`, read-only)
 
 Every collector invokes the system tools above by absolute path and parses their output in
@@ -292,11 +303,15 @@ pure functions (`parse.blood`).
   applies `Observed` evidence (root exited + surviving child) to the corpus; a process with
   no witness/log evidence stays `Inferred`/`Unknown`; the omp worker daemon stays Review.
   `curfew scan` reads the witness ledger from `~/Library/Application Support/Curfew/v2/witness`
-  via `$HOME` (no `--store` override on `scan`, KI-47; use `HOME=<dir>` or the app's
-  `CURFEW_STORE`).
+  via `$HOME`, or from `<DIR>/witness` with `--store DIR` (`witness_dir_for_scan(home, store)`
+  / `load_witness_in(dir)`; KI-47 resolved). The rescan cache follows the same override:
+  `cache_dir(home, store)` returns the `--store DIR` itself (cache at `<DIR>/scan-cache.json`);
+  with no `--store` it stays `~/Library/Application Support/Curfew`. A scan with `--store`
+  pushes a Note `store override: witness ledger <dir>, rescan cache <path> (--store DIR, KI-47)`.
 - **Light collector for `why`/`all` (`why.blood`)**: `collect_why`/`collect_light` runs ps,
   lsof, launchctl list/print, port facts and app records with **no disk walk** but still runs
-  session/worktree/app discovery (KI-38). `live_file_holders(path)` queries
+  session/worktree/app discovery (KI-38). `collect_why_store(store)` / `collect_all_store(store)`
+  pass the same `--store` witness dir into `collect_facts`. `live_file_holders(path)` queries
   `/usr/sbin/lsof -nP -F pcn -- <path>`.
 
 Incomplete scans: any collector error yields `scan: "incomplete"`, `Errors` and a Notes
@@ -312,8 +327,12 @@ line `incomplete reason: <collector>: ...`; the CLI exit code becomes 1.
     (`id, created, reason, entries[{orig, stored, bytes, kind}]`).
   - `quarantine/<date>/<qid>/restored` marker after a successful restore.
   - Witness lives at `.../v2/witness/{YYYYMMDD.jsonl, ledger.json}` (see §6).
-  `--store DIR` overrides the `v2` root for `sweep`/`restore`/`witness` (test/QA override,
-  KI-27); default is `$HOME/Library/Application Support/Curfew/v2`.
+  `--store DIR` overrides the `v2` root for `sweep`/`restore`/`witness` and (since burn-down A)
+  also redirects what `scan`/`why`/`all`/`apps` read and write: witness ledger at `<DIR>/witness`,
+  rescan cache at `<DIR>/scan-cache.json` (test/QA override, KI-27/KI-47); default is
+  `$HOME/Library/Application Support/Curfew/v2`. Note the asymmetry: the default store keeps the
+  cache one level above the v2 root (`…/Curfew/scan-cache.json`), a `--store DIR` puts both
+  under `DIR`.
 - **Plan (`plan.blood`, pure)**: `PlanEntry` carries id, action (`Reap|Quarantine|Reclaim|Uninstall`),
   exact pid/path target, command, bytes, reversible flag, rule, evidence, reap identity
   (`start_raw`, `cmd_hash`, `uid`), qid and move paths. Default selection = guard-approved
@@ -391,12 +410,13 @@ orphans, pruned_files, ledger, status}`.
 Usage (`packages/curfew.cli/main.blood`):
 
 ```
-curfew scan [--json] [--fixtures DIR] [--fresh]
+curfew scan [--json] [--fixtures DIR] [--fresh] [--store DIR]
 curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]
-           [--short|--tree|--warnings] [--json] [--fixtures DIR]
+           [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]
+curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]
 curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...
            [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]
-           [--summary] [--short|--tree] [--json] [--fixtures DIR]
+           [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]
 curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]
 curfew restore <id> [--json] [--store DIR]
 curfew witness [--interval SECS] [--once] [--json] [--store DIR]
@@ -405,7 +425,10 @@ curfew __walk d:<path>|s:<path> ...     (hidden read-only pool worker, exit 1 on
 
 Flag validation is strict: cross-verb flags, empty values, unknown verbs, `--dry-run --yes`,
 `--short --tree` (for `why`), multiple target kinds per `why` call, etc. exit 4 with usage.
-`scan` cannot start a file or pid query; `why`/`all`/`witness` reject mutation flags.
+`scan` cannot start a file or pid query; `why`/`all`/`apps`/`witness` reject mutation flags.
+`--store DIR` is accepted by `witness`/`sweep`/`restore` and by `scan`/`why`/`all`/`apps`
+(KI-47): the read verbs take the witness ledger from `<DIR>/witness` and put the rescan cache
+at `<DIR>/scan-cache.json`.
 
 ### 7.1 JSON shapes (pinned by goldens)
 
@@ -414,11 +437,22 @@ Flag validation is strict: cross-verb flags, empty values, unknown verbs, `--dry
   ports, items, apps}`; every item carries verdict, action, rule, confidence, evidence.
   Golden: `fixtures/scan.golden.json`. `Version` is `2.0.0-m2` for real scans and
   `2.0.0-m5a2` for `all`/light scans.
-- `why --json` → `{Target, Process, Ancestry, Source, Warnings, Context}`; `--tree` →
+- `why --json` → `{Target, Process, Ancestry, Source, Warnings, Context, Holders}`; `--tree` →
   `{Target, Ancestry, Children}` (nested `{PID, Command, Source, Warnings, Children}`);
   `--short` → list of `{PID, Command, PPID, ParentExited}`; `--warnings` → `{Target, PID,
   Process, Command, Warnings}`. `Context` = `{CWD, Ports, Verdict, Rule, Note, FileHolders,
-  Ambiguous, Notes}`. Goldens: `fixtures/why_contract_{report,tree,short,warnings}.golden`.
+  Ambiguous, Notes}`. `Holders` = `[{PID, Process, Command, Source, SourceName, Verdict}]` —
+  every holder of a `--file` target, `[]` otherwise (additive, KI-35; a shared file is never
+  ambiguous and the exit code is the first holder's normal rule). Goldens:
+  `fixtures/why_contract_{report,tree,short,warnings}.golden` (report golden regenerated for
+  the `Holders` field; `tests/why_tests.blood` pins the shape + round trip).
+- `apps --json` → `{Apps, Count, Total, BundleBytes, ResidueBytes, Errors, Notes}`; rows
+  `AppListRow` `{Name, BundlePath, BundleID, Version, LastUsed, LastUsedLabel, BundleBytes,
+  ResidueBytes, TotalBytes, State, Running, RunningPIDs, Protected, System, PackageManager,
+  Uninstallable}`, ordered by `TotalBytes` desc then name (`apps_doc` in
+  `curfew.model/appslist.blood`; `Total` = Σ row totals; rows built from `build_report`'s
+  `AppRecord`, so no new rules). Golden: `fixtures/apps_contract.golden`. Exit 0 complete /
+  1 incomplete / 4 usage; runs the full `collect_store` scan (bytes need the disk walk).
 - `all --json` → `{CapturedAt, Hostname, Version, BootedAt, Total, Filters,
   Processes:[...16 fields], Errors, Notes}`; `all --short --json` same doc with
   `{PID, Command, PPID, ParentExited}`; `all --summary --json` replaces `Processes` with
@@ -435,11 +469,19 @@ Flag validation is strict: cross-verb flags, empty values, unknown verbs, `--dry
 
 `curfew.model/sanitize.blood` is applied at the CLI boundary for `why` and `all` text and
 JSON (`sanitize_why_report/_tree/_short_rows/_warnings_row`, `all_rows_safe`, `all_doc_*`):
-C0, DEL and invalid UTF-8 become `\xNN`; C1, zero-width, bidi controls/isolates, LS/PS,
-BOM, soft hyphen, ALM, MVS, interlinear become `\uXXXX`; text is capped at 512 bytes with
+C0, DEL and invalid UTF-8 become `\xNN`; hidden code points become `\uXXXX` for BMP and
+`\UXXXXXXXX` for astral code points (a four-digit escape would collide with a real BMP code
+point — fixed with the KI-42 range extension). Covered set (`hidden_cp`): C1 U+0080–009F,
+soft hyphen U+00AD, ALM U+061C, MVS U+180E, BOM U+FEFF, zero-width U+200B–200F, bidi
+U+202A–202E, LS/PS U+2028/2029, word joiner/invisible operators/isolates/deprecated format
+controls U+2060–206F, Arabic/Syriac signs U+0600–0605, U+06DD, U+070F, U+0890–0891, U+08E2,
+interlinear U+FFF9–FFFB, variation selectors U+FE00–FE0F and U+E0100–E01EF, tag characters
+U+E0000–E007F, Kaithi U+110BD/110CD, Egyptian hieroglyph format controls U+13430–1343F,
+shorthand U+1BCA0–1BCA3, musical U+1D173–1D17A. Text is capped at 512 bytes with
 `...` at a character boundary (`SANITIZE_MAX_TEXT`); clean text is byte-identical (the four
-`why` goldens are unchanged). Residuals (explicit hidden-char list, byte budget not column
-width, raw non-ASCII kept) in KI-42. `scan`, `sweep`, `restore` and `witness` path/pid
+`why` goldens are unchanged) — an emoji carrying U+FE0F now prints that selector as
+`\ufe0f`. Residuals (still an explicit list, byte budget not column width,
+raw non-ASCII kept) in KI-42. `scan`, `sweep`, `restore` and `witness` path/pid
 outputs are built from validated paths/pids; environment variables are never read into
 output (KI-39 resolved for `why`/`all`).
 
@@ -524,7 +566,12 @@ No root, no network, no notarization.
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **101 tests** (`picked=101 passed=101 failed=0`) at `5b98265`.
+- `~/.blood/bin/blood test` → **111 tests** (`picked=111 passed=111 failed=0`) after burn-down A
+  (`275a7f0`); 101 at `5b98265`. Added since: +2 `why_tests` (KI-35 shared-file holders,
+  KI-36 case-insensitive/`.appex` matching), +1 `witness_tests` (KI-47 temp-store witness dir +
+  cache paths), +2 `sanitize_tests` (KI-42 new hidden ranges, hostile fixture), +1 `apps_tests`
+  (KI-54 list rows/totals/golden). Files: `fixtures/why_shared/corpus.json`,
+  `fixtures/why_appex/corpus.json`, `fixtures/apps_contract.golden`.
   Breakdown by file (`^test ` count): `all_tests` 14, `collector_tests` 18, `witness_tests` 5,
   `why_tests` 20, `sanitize_tests` 6, `exec_tests` 9, `exec_property_tests` 3,
   `lifecycle_tests` 1, `rules_tests` 8, `disk_tests` 7, `property_tests` 4, `apps_tests` 3,
@@ -548,11 +595,15 @@ No root, no network, no notarization.
 - Known issues: `docs/known-issues.md` (KI-1..KI-56). Open items include the cold-scan host
   timing (KI-6/KI-12), TCC permission-denied leaves lowering totals (KI-7), whole-root
   live-held disk flipping (KI-9), shallow rescan cache (KI-13), UI polling/tick caveats
-  (KI-16/53), `why`/`all` CLI edge semantics and subset surface (KI-35..KI-43), witness
-  root-detection noise and size-cap path (KI-46), no `scan --store` (KI-47), packaging
-  replacement behavior (KI-49/56), doc/rule notes (KI-51..55). KI-50 (High, Blood
+  (KI-16/53), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
+  root-detection noise and size-cap path (KI-46), packaging
+  replacement behavior (KI-49/56), doc/rule notes (KI-51..55), app-state label duplicated
+  between model and app (KI-64). KI-50 (High, Blood
   `std.sys.run_argvs` empty-stdout regression) is fixed in `5b98265`; KI-1, 3, 5, 10, 15,
-  17, 21, 39, 44, 45, 48 and 20's metadata symptom are resolved/updated.
+  17, 21, 39, 44, 45, 48 and 20's metadata symptom are resolved/updated. Burn-down A resolved
+  KI-35 (multi-holder `--file` list), KI-36 (case-insensitive `.appex`-aware `--app`),
+  KI-47 (`--store DIR` on `scan`/`why`/`all`/`apps`), KI-54 (`curfew apps`) and widened the
+  KI-42 sanitizer ranges.
 
 ## 10. Deliberate boundaries
 
