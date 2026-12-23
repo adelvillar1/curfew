@@ -459,6 +459,14 @@ struct WitnessDoc {
     orphans: u64
     @std.Json(rename: "PrunedFiles")
     pruned_files: u64
+    @std.Json(rename: "MemAppended")
+    mem_appended: bool
+    @std.Json(rename: "MemCapped")
+    mem_capped: bool
+    @std.Json(rename: "MemMs")
+    mem_ms: u64
+    @std.Json(rename: "MemErr")
+    mem_err: str
     @std.Json(rename: "Ledger")
     ledger: str
     @std.Json(rename: "Status")
@@ -497,6 +505,7 @@ fn run_witness(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs,
                 ts: now, ok: o.ok, error: o.err.clone(), appended: o.appended, capped: o.capped,
                 file: o.file.clone(), bytes: o.bytes, samples: st.samples, tracked: st.tracked,
                 roots: st.roots, orphans: st.orphans, pruned_files: o.pruned_files,
+                mem_appended: o.mem_appended, mem_capped: o.mem_capped, mem_ms: o.mem_ms, mem_err: o.mem_err.clone(),
                 ledger: "${dir}/ledger.json".clone(), status: st.clone(),
             }
             say("${std.json.encode(doc)}\n")
@@ -958,12 +967,17 @@ fn run_startup(args: Args) -> u8 needs {
 }
 
 /// `curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]`: read-only
-/// memory snapshot (Memory plan, M0 — facts + rules only; no witness samples,
+/// memory snapshot (Memory plan M0 facts/rules + M1 witness memory history;
 /// no restart, no AI, no UI). `--top N` caps Apps and Processes (1..200,
-/// default 10) and is rejected outside 1..200. Exit codes: 0 green with no
-/// flags and no errors, 1 pressure amber/red or any `mem.*` review flag or a
-/// collector error, 2 no processes captured, 4 invalid flags, 5 fixture dir
-/// missing. Nothing is written; `--store` is QA isolation only and stays empty.
+/// default 10) and is rejected outside 1..200. History reads the witness
+/// memory samples in the last 24 h from the store's witness dir (`--store DIR`
+/// = `<DIR>/witness`, else `~/Library/Application Support/Curfew/v2/witness`)
+/// or, with `--fixtures DIR`, from `<DIR>/witness_samples.jsonl` when present;
+/// mem.growing appears only when that history is trend-ready. Exit codes: 0
+/// green with no flags and no errors, 1 pressure amber/red or any `mem.*`
+/// review flag or a collector error, 2 no processes captured, 4 invalid flags,
+/// 5 fixture dir missing. Nothing is written; `--store` is QA isolation only
+/// and stays empty.
 fn run_memory(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
@@ -978,18 +992,29 @@ fn run_memory(args: Args) -> u8 needs {
         return 4u8
     }
     let top = if args.top.len() > 0u64 { curfew.scan.num(args.top.clone()) } else { curfew.memory.DEFAULT_TOP }
-    let cap = if args.use_fixtures {
+    let cap = curfew.memory.MemoryCapture {}
+    let records = Vec.new<curfew.memory.MemoryRecord>()
+    if args.use_fixtures {
         let dir = if args.fixtures.len() > 0u64 { args.fixtures.clone() } else { "fixtures/memory".clone() }
         let present = try { std.sys.Fs.exists(dir.clone())? } catch { std.sys.IoError { .. } => false }
         if !present {
             err("curfew memory: cannot read fixture dir ${dir}\n")
             return 5u8
         }
-        curfew.scan.collect_memory_fixture(dir.clone())
+        cap = curfew.scan.collect_memory_fixture(dir.clone())
+        records = curfew.scan.read_memory_history_fixture(dir.clone())
     } else {
-        curfew.scan.collect_memory(args.store.clone())
+        cap = curfew.scan.collect_memory(args.store.clone())
+        let home = curfew.scan.home_dir()
+        let store = if args.store.len() > 0u64 {
+            curfew.exec.store_at(args.store.clone(), home.clone())
+        } else {
+            curfew.exec.store_of_home(home.clone())
+        }
+        let wdir = curfew.witness.witness_dir(store.root.clone())
+        records = curfew.scan.read_memory_history_dir(wdir.clone(), cap.captured_at)
     }
-    let doc = curfew.memory.memory_doc(cap.clone(), top)
+    let doc = curfew.memory.memory_doc_with_history(cap.clone(), top, records)
     if args.json {
         say("${std.json.encode(doc.clone())}\n")
     } else {

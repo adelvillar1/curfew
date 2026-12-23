@@ -1,0 +1,280 @@
+/// Witness memory sample (Memory plan, M1): one bounded, read-only memory
+/// snapshot per witness tick, appended as a `kind: "memory"` JSONL record to
+/// the same day file as the ancestry sample. The record is built with the
+/// `curfew.memory` rules (app mapping, free %, swap, top 12) and carries no
+/// paths, commands, environment or secrets.
+///
+/// Every external tool is invoked by absolute path with a bounded timeout
+/// (`std.sys.timeout`); no root, no network, no model call, nothing written
+/// outside the witness day file the sampler already owns. Capture cost is
+/// measured and recorded in the record's `capture_ms`.
+namespace curfew.witness
+
+pub const MEM_TOOL_TIMEOUT_NS: u64 = 2000000000u64
+pub const MEM_PLUTIL_TIMEOUT_NS: u64 = 3000000000u64
+pub const MEM_BATCH_WIDTH: u64 = 12u64
+
+struct MemToolOut {
+    ok: bool = false
+    code: u64 = 254u64
+    stdout: str = ""
+    stderr: str = ""
+    ms: u64 = 0
+}
+
+struct MemBounds {
+    status: std.sys.Exit
+    stdout: str
+    stderr: str
+    timed_out: bool
+    elapsed_ms: u64
+}
+
+fn mem_tool_out(program: str, b: MemBounds) -> MemToolOut {
+    let ok = false
+    let code = 254u64
+    match b.status {
+        std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    let se = b.stderr.clone()
+    if b.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+    MemToolOut { ok, code, stdout: b.stdout.clone(), stderr: se, ms: b.elapsed_ms }
+}
+
+/// One tool with a bounded timeout (never a hang); a timeout/spawn failure is
+/// `ok=false` with code 255/254.
+fn mem_run_tool(program: str, args: Vec<str>, timeout_ns: u64) -> MemToolOut needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    mem_tool_out(program.clone(), MemBounds {
+        status: out.status, stdout: out.stdout.clone(), stderr: out.stderr.clone(),
+        timed_out: out.timed_out, elapsed_ms: out.elapsed_ms,
+    })
+}
+
+/// Concurrent bounded batch (`std.sys.run_capture_batch`; KI-50: `run_argvs`
+/// returns empty stdout in Blood 0.0.19).
+fn mem_run_batch(program: str, arg_lists: Vec<Vec<str>>, width: u64, timeout_ns: u64) -> Vec<MemToolOut> needs { std.sys.Process } {
+    let cmds = Vec.new<std.sys.Command>()
+    for args in arg_lists {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, timeout_ns)
+        cmds.push(cmd.clone())
+    }
+    let outs = try { std.sys.run_capture_batch(cmds, width)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.BytesOutput>()
+    }
+    let res = Vec.new<MemToolOut>()
+    for o in outs {
+        let so = try { std.bytes.to_str(o.stdout.clone())? } catch { std.Malformed { .. } => "".clone() }
+        let se = try { std.bytes.to_str(o.stderr.clone())? } catch { std.Malformed { .. } => "".clone() }
+        res.push(mem_tool_out(program.clone(), MemBounds {
+            status: o.status, stdout: so, stderr: se, timed_out: o.timed_out, elapsed_ms: o.elapsed_ms,
+        }))
+    }
+    res
+}
+
+fn mem_next_tok(s: str, pos: u64) -> str {
+    let p = pos
+    loop {
+        if p >= s.len() { break }
+        let b = s.byte(p)
+        if b != 32u8 && b != 9u8 { break }
+        p += 1u64
+    }
+    let start = p
+    loop {
+        if p >= s.len() { break }
+        let b = s.byte(p)
+        if b == 32u8 || b == 9u8 { break }
+        p += 1u64
+    }
+    s[start..p].clone()
+}
+
+fn mem_skip_ws(s: str, pos: u64) -> u64 {
+    let p = pos
+    loop {
+        if p >= s.len() { break }
+        let b = s.byte(p)
+        if b != 32u8 && b != 9u8 { break }
+        p += 1u64
+    }
+    p
+}
+
+/// Parsed cursor: returns (token, next position) for whitespace-delimited ps
+/// columns; `mem_rest` returns the trimmed remainder.
+fn mem_take(s: str, pos: u64) -> (str, u64) {
+    let p = mem_skip_ws(s.clone(), pos)
+    let start = p
+    let q = p
+    loop {
+        if q >= s.len() { break }
+        let b = s.byte(q)
+        if b == 32u8 || b == 9u8 { break }
+        q += 1u64
+    }
+    (s[start..q].clone(), q)
+}
+
+fn mem_rest(s: str, pos: u64) -> str {
+    let p = mem_skip_ws(s.clone(), pos)
+    if p >= s.len() { return "".clone() }
+    s[p..s.len()].trim().clone()
+}
+
+/// Same columns as the M0 memory collector:
+/// `pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command= -ww`.
+/// Only the fields the memory record needs are filled (pid, ppid, uid, rss
+/// bytes, age, command, exe, zombie/app_owned). A line whose first token is
+/// not a positive numeric pid is skipped.
+pub fn mem_ps_parse(text: str, now: u64) -> Vec<curfew.model.ProcFact> {
+    let out = Vec.new<curfew.model.ProcFact>()
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.len() == 0u64 { continue }
+        let (pid_s, p1) = mem_take(l.clone(), 0u64)
+        let (ppid_s, p2) = mem_take(l.clone(), p1)
+        let (uid_s, p3) = mem_take(l.clone(), p2)
+        let (rss_s, p4) = mem_take(l.clone(), p3)
+        let (etime_s, p5) = mem_take(l.clone(), p4)
+        let (_time_s, p6) = mem_take(l.clone(), p5)
+        let (stat_s, p7) = mem_take(l.clone(), p6)
+        let (tty_s, p8) = mem_take(l.clone(), p7)
+        let (_sess_s, p9) = mem_take(l.clone(), p8)
+        let command = mem_rest(l.clone(), p9)
+        let pid = num(pid_s.clone())
+        if pid == 0u64 || command.len() == 0u64 { continue }
+        let age = etime_secs(etime_s.clone())
+        let first = curfew.model.first_token(command.clone())
+        let exe = if first.starts_with("/") { first.clone() } else { "".clone() }
+        let stat = stat_s.trim().clone()
+        let zombie = stat.contains("Z") || stat.contains("T")
+        let tty = if tty_s.trim() == "??" { "".clone() } else { tty_s.trim().clone() }
+        out.push(curfew.model.ProcFact {
+            pid: num32(pid_s),
+            ppid: num32(ppid_s),
+            uid: num32(uid_s),
+            rss_bytes: num(rss_s) * 1024u64,
+            command,
+            exe: exe.clone(),
+            start_time: if now > age { now - age } else { 0u64 },
+            age_secs: age,
+            zombie_or_stopped: zombie,
+            app_owned: command.contains(".app/Contents/") || exe.contains(".app/Contents/"),
+            tty,
+        })
+    }
+    out
+}
+
+/// Raw tool texts for the witness memory capture (tests can fill this instead
+/// of running tools).
+pub struct MemTexts {
+    memsize: str = ""
+    pagesize: str = ""
+    swapusage: str = ""
+    memory_pressure: str = ""
+    vm_stat: str = ""
+    ps: str = ""
+}
+
+/// Assemble a `MemoryCapture` from raw texts using the `curfew.memory` parsers
+/// — the same rules as the M0 scan collector.
+pub fn mem_capture_from_texts(now: u64, texts: MemTexts, apps_meta: Vec<curfew.memory.MemAppMeta>) -> curfew.memory.MemoryCapture {
+    let cap = curfew.memory.MemoryCapture {}
+    cap.captured_at = now
+    cap.total_ram = num(texts.memsize.clone())
+    cap.page_size = num(texts.pagesize.clone())
+    let sw = curfew.memory.parse_swapusage(texts.swapusage.clone())
+    cap.swap_ok = sw.ok
+    if sw.ok {
+        cap.swap_used = sw.used
+        cap.swap_total = sw.total
+        cap.swap_free = sw.free
+    }
+    cap.mp_free_pct = curfew.memory.parse_memory_pressure(texts.memory_pressure.clone())
+    let vm = curfew.memory.parse_vm_stat(texts.vm_stat.clone())
+    cap.vm_ok = vm.ok
+    if vm.ok {
+        cap.vm_free_pages = vm.free
+        cap.vm_active_pages = vm.active
+        cap.vm_inactive_pages = vm.inactive
+        cap.vm_wired_pages = vm.wired
+        cap.vm_compressor_pages = vm.compressor
+        cap.vm_purgeable_pages = vm.purgeable
+        cap.vm_speculative_pages = vm.speculative
+    }
+    if cap.page_size == 0u64 && vm.page_size > 0u64 { cap.page_size = vm.page_size }
+    cap.procs = mem_ps_parse(texts.ps.clone(), now)
+    for m in apps_meta { cap.apps_meta.push(m.clone()) }
+    cap
+}
+
+fn mem_bundle_roots(procs: Vec<curfew.model.ProcFact>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in procs {
+        let r = curfew.memory.mem_proc_app_path(p.clone())
+        if r.len() > 0u64 && !out.contains(r.clone()) { out.push(r.clone()) }
+    }
+    out
+}
+
+/// One bounded live memory snapshot for the witness tick. Uses `/usr/sbin/sysctl`
+/// hw.memsize/hw.pagesize/vm.swapusage, `/usr/bin/memory_pressure -Q`,
+/// `/usr/bin/vm_stat` (only when memory_pressure failed), `/bin/ps` with RSS
+/// and one bounded `/usr/bin/plutil` batch on the running bundle Info.plist.
+/// No launchctl (the record has no services), no root, no network, no model.
+pub fn collect_memory_record(now: u64) -> curfew.memory.MemoryRecord needs { std.sys.Process, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let texts = MemTexts {}
+    let mem = mem_run_tool("/usr/sbin/sysctl", ["-n".clone(), "hw.memsize".clone()], MEM_TOOL_TIMEOUT_NS)
+    if mem.ok { texts.memsize = mem.stdout.clone() }
+    let pg = mem_run_tool("/usr/sbin/sysctl", ["-n".clone(), "hw.pagesize".clone()], MEM_TOOL_TIMEOUT_NS)
+    if pg.ok { texts.pagesize = pg.stdout.clone() }
+    let sw = mem_run_tool("/usr/sbin/sysctl", ["-n".clone(), "vm.swapusage".clone()], MEM_TOOL_TIMEOUT_NS)
+    if sw.ok { texts.swapusage = sw.stdout.clone() }
+    let mp = mem_run_tool("/usr/bin/memory_pressure", ["-Q".clone()], MEM_TOOL_TIMEOUT_NS)
+    if mp.ok {
+        texts.memory_pressure = mp.stdout.clone()
+    } else {
+        let vm = mem_run_tool("/usr/bin/vm_stat", [], MEM_TOOL_TIMEOUT_NS)
+        if vm.ok { texts.vm_stat = vm.stdout.clone() }
+    }
+    let psout = mem_run_tool("/bin/ps", ["-axo".clone(), "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=".clone(), "-ww".clone()], MEM_TOOL_TIMEOUT_NS)
+    if psout.ok { texts.ps = psout.stdout.clone() }
+
+    let metas = Vec.new<curfew.memory.MemAppMeta>()
+    let roots = mem_bundle_roots(mem_ps_parse(texts.ps.clone(), now))
+    if roots.len() > 0u64 {
+        let arg_lists = Vec.new<Vec<str>>()
+        for r in roots.clone() {
+            arg_lists.push(["-convert".clone(), "json".clone(), "-o".clone(), "-".clone(), "${r}/Contents/Info.plist".clone()])
+        }
+        let outs = mem_run_batch("/usr/bin/plutil", arg_lists, MEM_BATCH_WIDTH, MEM_PLUTIL_TIMEOUT_NS)
+        for i in 0..roots.len() {
+            if i >= outs.len() { break }
+            let o = outs[i].clone()
+            if !o.ok { continue }
+            let (nm, bid, ver) = curfew.memory.mem_info_fields(o.stdout.clone())
+            metas.push(curfew.memory.MemAppMeta {
+                bundle_path: roots[i].clone(), name: nm.clone(), bundle_id: bid.clone(), version: ver.clone(),
+            })
+        }
+    }
+    let cap = mem_capture_from_texts(now, texts, metas)
+    let ms = timer.elapsed_ms()
+    curfew.memory.mem_record(cap, curfew.memory.MEM_RECORD_TOP, ms)
+}

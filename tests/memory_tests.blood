@@ -79,7 +79,7 @@ test "memory fixture: golden, pressure amber, flags, mapping, no history, caveat
         assert got == std.sys.Fs.read_text("fixtures/memory_contract.golden")?.trim()
         for k in ["\"CapturedAt\":1797940800", "\"Hostname\":\"curfew-fixture-mac\"", "\"Version\":\"2.0.0-memory-m0\"",
                   "\"TotalRam\":17179869184", "\"PageSize\":16384", "\"Top\":10", "\"Pressure\":{", "\"Swap\":{",
-                  "\"Vm\":{", "\"Apps\":[", "\"Processes\":[", "\"Services\":[", "\"History\":{\"Available\":false,\"Samples\":0",
+                  "\"Vm\":{", "\"Apps\":[", "\"Processes\":[", "\"Services\":[", "\"History\":{\"Available\":false,\"Ready\":false,\"Samples\":0,\"WindowSecs\":86400,\"SpanSecs\":0,\"LatestAgeSecs\":0,",
                   "\"Totals\":{", "\"Errors\":[]", "\"Notes\":["] {
             assert got.contains(k.clone())
         }
@@ -114,9 +114,10 @@ test "memory fixture: golden, pressure amber, flags, mapping, no history, caveat
         assert doc.totals.rss == sum
         assert doc.apps.len() == 4u64 && doc.processes.len() == 10u64 && doc.services.len() == 4u64
 
-        // no history, no fabricated growth
-        assert !doc.history.available && doc.history.samples == 0u64
-        assert doc.history.note.contains("M1") && doc.history.note.contains("curfew witness")
+        // no history: unavailable, not ready, no fabricated growth
+        assert !doc.history.available && !doc.history.ready && doc.history.samples == 0u64
+        assert doc.history.window_secs == 86400u64 && doc.history.span_secs == 0u64 && doc.history.latest_age_secs == 0u64
+        assert doc.history.note.contains("no history") && doc.history.note.contains("curfew witness")
         for a in doc.apps.clone() { assert !a.flags.contains("mem.growing".clone()) }
 
         // notes: summed-RSS caveat visible, no proxy note (memory_pressure answered), no errors
@@ -797,3 +798,468 @@ test "property: memory aggregation reconciles with the process table and the cap
     // deterministic: the same facts always produce byte-identical JSON
     assert std.json.encode(doc.clone()) == std.json.encode(curfew.memory.memory_doc(cap, top))
 }
+
+// ---- M1: witness memory history / trend / mem.growing ----
+
+fn mm_happ(bundle: str, name: str, mb: u64) -> curfew.memory.MemHistoryApp {
+    curfew.memory.MemHistoryApp { bundle: bundle.clone(), name: name.clone(), rss: mb * 1048576u64, procs: 1u64, oldest: 60u64 }
+}
+
+fn mm_vec_apps(arr: [curfew.memory.MemHistoryApp]) -> Vec<curfew.memory.MemHistoryApp> {
+    let v = Vec.new<curfew.memory.MemHistoryApp>()
+    for a in arr { v.push(a.clone()) }
+    v
+}
+
+fn mm_vec_recs(arr: [curfew.memory.MemoryRecord]) -> Vec<curfew.memory.MemoryRecord> {
+    let v = Vec.new<curfew.memory.MemoryRecord>()
+    for r in arr { v.push(r.clone()) }
+    v
+}
+
+fn mm_rec(ts: u64, apps: [curfew.memory.MemHistoryApp]) -> curfew.memory.MemoryRecord {
+    curfew.memory.MemoryRecord {
+        kind: "memory".clone(), ts, free_pct: .Some(54u64), swap_used: 10u64, swap_total: 100u64,
+        apps: mm_vec_apps(apps), procs: [], capture_ms: 1u64,
+    }
+}
+
+fn mm_hist(recs: [curfew.memory.MemoryRecord], current: curfew.memory.MemoryRecord, now: u64) -> curfew.memory.MemHistoryState {
+    curfew.memory.mem_history(mm_vec_recs(recs), current, now)
+}
+
+fn mm_doc_hist_cap(cap: curfew.memory.MemoryCapture, recs: [curfew.memory.MemoryRecord]) -> curfew.memory.MemoryDoc {
+    curfew.memory.memory_doc_with_history(cap, 10u64, mm_vec_recs(recs))
+}
+
+fn mm_histfile(name: str) -> Vec<curfew.memory.MemoryRecord> needs { std.sys.Fs } {
+    curfew.scan.read_memory_history_file("fixtures/memory/history/${name}.jsonl".clone())
+}
+
+fn mm_doc_hist(recs: Vec<curfew.memory.MemoryRecord>) -> curfew.memory.MemoryDoc needs { std.sys.Fs } {
+    let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+    curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, recs)
+}
+
+fn mm_has_growing(doc: curfew.memory.MemoryDoc, name: str) -> bool {
+    match mm_app(doc.clone(), name) {
+        .Some(a) => a.flags.contains("mem.growing".clone()),
+        .None => false,
+    }
+}
+
+test "memory history fixtures: no history, two samples, short span, ready growth, below threshold, old ignored, missing app, duplicate newest" {
+    provide { std.sys.SystemFs } {
+        // no history: absent fixture file reads as empty; unavailable, not ready
+        assert curfew.scan.read_memory_history_file("fixtures/memory/history/does_not_exist.jsonl".clone()).len() == 0u64
+        let no_hist = mm_doc_hist(Vec.new<curfew.memory.MemoryRecord>())
+        assert !no_hist.history.available && !no_hist.history.ready && no_hist.history.samples == 0u64
+        assert no_hist.history.note == curfew.memory.HISTORY_NOTE
+        assert !mm_has_growing(no_hist, "Aurora".clone())
+
+        // ready + growing: 3 samples over 2 h, Aurora +40% and +335 MB -> flag
+        let ready = mm_doc_hist(mm_histfile("ready_growing".clone()))
+        assert ready.history.available && ready.history.ready && ready.history.samples == 3u64
+        assert ready.history.window_secs == 86400u64 && ready.history.span_secs == 7200u64
+        assert ready.history.latest_age_secs == 600u64
+        assert ready.history.note.contains("history ready: 4 observations over 7200 s")
+        assert ready.history.note.contains("top 12 apps and top 12 processes")
+        match mm_app(ready.clone(), "Aurora".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_restart_candidate".clone(), "mem.growing".clone()],
+            .None => assert false
+        }
+        match mm_app(ready.clone(), "Hermes Agent".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_watch".clone()],
+            .None => assert false
+        }
+        match mm_app(ready.clone(), "Beacon".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_watch".clone()],
+            .None => assert false
+        }
+        assert ready.totals.flagged == 8u64
+        assert curfew.memory.memory_exit_code(ready) == 1u8
+        let enc = std.json.encode(mm_doc_hist(mm_histfile("ready_growing".clone())))
+        assert enc == std.sys.Fs.read_text("fixtures/memory_history_contract.golden")?.trim()
+        assert enc.contains("\"History\":{\"Available\":true,\"Ready\":true,\"Samples\":3,\"WindowSecs\":86400,\"SpanSecs\":7200,\"LatestAgeSecs\":600,")
+        assert enc.contains("\"mem.growing\"")
+
+        // below threshold: ready, but Aurora +24.4% (<25%) with +220 MB and Beacon +37.5% with +150 MB (<200 MB)
+        let below = mm_doc_hist(mm_histfile("below_threshold".clone()))
+        assert below.history.ready && below.history.samples == 3u64
+        assert !mm_has_growing(below.clone(), "Aurora".clone())
+        assert !mm_has_growing(below.clone(), "Beacon".clone())
+        match mm_app(below.clone(), "Aurora".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_restart_candidate".clone()],
+            .None => assert false
+        }
+        match mm_app(below.clone(), "Beacon".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_watch".clone()],
+            .None => assert false
+        }
+
+        // missing app in the oldest sample: Aurora grows; Beacon (in middle, absent oldest) is not evaluated
+        let miss = mm_doc_hist(mm_histfile("missing_app".clone()))
+        assert miss.history.ready
+        assert mm_has_growing(miss.clone(), "Aurora".clone())
+        assert !mm_has_growing(miss.clone(), "Beacon".clone())
+        match mm_app(miss.clone(), "Beacon".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_watch".clone()],
+            .None => assert false
+        }
+
+        // 2 samples: 3 observations but span 1200 s < 1800 s -> not ready, no growth
+        let two = mm_doc_hist(mm_histfile("two_samples".clone()))
+        assert two.history.available && !two.history.ready && two.history.samples == 2u64
+        assert two.history.span_secs == 1200u64 && two.history.latest_age_secs == 600u64
+        assert two.history.note.contains("history not ready") && two.history.note.contains("span 1200 s < 1800 s")
+        assert two.history.note.contains("top 12 apps")
+        assert !mm_has_growing(two.clone(), "Aurora".clone())
+
+        // 3 samples spanning 1500 s (<30 min) -> not ready
+        let short = mm_doc_hist(mm_histfile("three_short".clone()))
+        assert short.history.available && !short.history.ready && short.history.samples == 3u64
+        assert short.history.span_secs == 1500u64
+        assert short.history.note.contains("span 1500 s < 1800 s")
+        assert !mm_has_growing(short.clone(), "Aurora".clone())
+
+        // one sample: 2 observations (<3) even with span 3600 s -> not ready
+        let one = mm_doc_hist(mm_histfile("one_sample".clone()))
+        assert one.history.available && !one.history.ready && one.history.samples == 1u64
+        assert one.history.span_secs == 3600u64
+        assert one.history.note.contains("need >= 3 observations")
+        assert !mm_has_growing(one.clone(), "Aurora".clone())
+
+        // samples older than 24 h are ignored (only the recent one counts)
+        let old = mm_doc_hist(mm_histfile("old_ignored".clone()))
+        assert old.history.available && !old.history.ready && old.history.samples == 1u64
+        assert old.history.span_secs == 3600u64 && old.history.latest_age_secs == 3600u64
+        assert !mm_has_growing(old.clone(), "Aurora".clone())
+
+        // duplicate newest sample within 5 s of the current snapshot merges: 2 observations, not ready
+        let dup = mm_doc_hist(mm_histfile("duplicate_newest".clone()))
+        assert dup.history.available && !dup.history.ready && dup.history.samples == 2u64
+        assert dup.history.span_secs == 3600u64 && dup.history.latest_age_secs == 2u64
+        assert dup.history.note.contains("1 sample(s) within 5 s of the current snapshot merged")
+        assert !mm_has_growing(dup.clone(), "Aurora".clone())
+        assert !mm_has_growing(dup.clone(), "Beacon".clone())
+    }
+}
+
+test "memory history fixture loader: witness_samples.jsonl is read from a --fixtures dir when present, absent = no history" {
+    provide { std.sys.Host } {
+        // default fixture dir has no witness_samples.jsonl -> no history
+        assert curfew.scan.read_memory_history_fixture("fixtures/memory".clone()).len() == 0u64
+        // a fixture dir carrying witness_samples.jsonl (as the CLI --fixtures path does) reads its memory records
+        let td = std.r#test.TempDir.with_prefix("m1-histfix")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let text = std.sys.Fs.read_text("fixtures/memory/history/ready_growing.jsonl")?
+        plant("${td.path()}/witness_samples.jsonl", text.clone())
+        let recs = curfew.scan.read_memory_history_fixture(td.path().clone())
+        assert recs.len() == 3u64 && recs[0].ts == 1797933600u64 && recs[2].ts == 1797940200u64
+        // the fixture CLI path (collector fixture + history) yields Ready + mem.growing
+        let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+        let doc = curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, recs)
+        assert doc.history.ready && doc.apps[0].flags.contains("mem.growing".clone())
+    }
+}
+
+test "memory history rules: parse skips ancestry, 24h window, 5s dedupe, 3 observations over 30 min, bundle/name matching, growth boundaries" {
+    let now = 200000u64
+    // parse: ancestry WSample-like lines, other kinds and garbage are skipped
+    let anc = "{\"ts\":100,\"procs\":[{\"pid\":1,\"ppid\":0,\"uid\":0,\"start\":\"s\",\"cmd\":\"/bin/x\",\"cwd\":\"\",\"root\":\"\",\"root_pid\":0,\"root_start\":\"\",\"depth\":0}],\"labels\":[],\"ports\":[],\"notes\":\"\"}"
+    let good = "{\"kind\":\"memory\",\"ts\":100,\"free_pct\":54,\"swap_used\":1,\"swap_total\":2,\"apps\":[{\"bundle\":\"b\",\"name\":\"N\",\"rss\":5,\"procs\":1,\"oldest\":3}],\"procs\":[{\"pid\":9,\"rss\":7}],\"capture_ms\":4}"
+    let other = "{\"kind\":\"other\",\"ts\":101,\"apps\":[],\"procs\":[]}"
+    let parsed = curfew.memory.parse_memory_records("${anc}\n\nnot json\n${good}\n${other}\n".clone())
+    assert parsed.len() == 1u64 && parsed[0].ts == 100u64 && parsed[0].kind == "memory"
+    assert parsed[0].free_pct == .Some(54u64) && parsed[0].apps[0].name == "N"
+    assert parsed[0].procs[0].pid == 9u32 && parsed[0].capture_ms == 4u64
+
+    // window: exactly 24 h old is included; 24 h + 1 s and future/zero timestamps are not
+    let cur0 = mm_rec(now, [mm_happ("b", "N", 100)])
+    let w_in = mm_hist([mm_rec(now - 86400u64, [mm_happ("b", "N", 10)])], cur0.clone(), now)
+    assert w_in.info.available && w_in.info.samples == 1u64 && w_in.observations.len() == 2u64
+    let w_out = mm_hist([mm_rec(now - 86401u64, [mm_happ("b", "N", 10)])], cur0.clone(), now)
+    assert !w_out.info.available && w_out.info.samples == 0u64 && w_out.info.span_secs == 0u64
+    assert mm_hist([mm_rec(now + 1u64, [mm_happ("b", "N", 10)])], cur0.clone(), now).info.samples == 0u64
+    assert mm_hist([mm_rec(0u64, [mm_happ("b", "N", 10)])], cur0.clone(), now).info.samples == 0u64
+
+    // dedupe: 5 s apart merges (newest value wins); 6 s apart keeps both
+    let five = mm_hist([
+        mm_rec(now - 100u64, [mm_happ("b", "N", 10)]),
+        mm_rec(now - 95u64, [mm_happ("b", "N", 20)]),
+    ], cur0.clone(), now)
+    assert five.info.samples == 2u64 && five.observations.len() == 2u64
+    assert five.observations[0].apps[0].rss == 20u64 * 1048576u64
+    assert five.info.merged == 1u64
+    let six = mm_hist([
+        mm_rec(now - 100u64, [mm_happ("b", "N", 10)]),
+        mm_rec(now - 94u64, [mm_happ("b", "N", 20)]),
+    ], cur0.clone(), now)
+    assert six.info.samples == 2u64 && six.observations.len() == 3u64 && six.info.merged == 0u64
+
+    // readiness boundary: 2 ledger samples + current = 3 observations; span exactly 1800 s is ready
+    let r_ok = mm_hist([
+        mm_rec(now - 1800u64, [mm_happ("b", "N", 10)]),
+        mm_rec(now - 900u64, [mm_happ("b", "N", 10)]),
+    ], cur0.clone(), now)
+    assert r_ok.info.ready && r_ok.info.span_secs == 1800u64 && r_ok.observations.len() == 3u64
+    let r_short = mm_hist([
+        mm_rec(now - 1799u64, [mm_happ("b", "N", 10)]),
+        mm_rec(now - 900u64, [mm_happ("b", "N", 10)]),
+    ], cur0.clone(), now)
+    assert !r_short.info.ready && r_short.info.span_secs == 1799u64
+    let r_two = mm_hist([mm_rec(now - 5000u64, [mm_happ("b", "N", 10)])], cur0.clone(), now)
+    assert !r_two.info.ready && r_two.observations.len() == 2u64
+
+    // current sample within 5 s of the newest ledger sample replaces it (one observation)
+    let fresh = mm_hist([
+        mm_rec(now - 1802u64, [mm_happ("b", "N", 10)]),
+        mm_rec(now - 3u64, [mm_happ("b", "N", 10)]),
+    ], cur0.clone(), now)
+    assert fresh.info.samples == 2u64 && fresh.observations.len() == 2u64 && !fresh.info.ready
+    assert fresh.observations[fresh.observations.len() - 1u64].ts == now
+
+    // oldest-app match: bundle id first, name only when the sampled bundle is empty or current has none
+    let oldest_apps = mm_vec_apps([mm_happ("com.a", "Alpha", 10), mm_happ("", "Ghost", 20), mm_happ("com.other", "Same", 30)])
+    match curfew.memory.mem_find_oldest_app(oldest_apps.clone(), "com.a".clone(), "Ignored".clone()) {
+        .Some(a) => assert a.bundle == "com.a",
+        .None => assert false
+    }
+    match curfew.memory.mem_find_oldest_app(oldest_apps.clone(), "com.missing".clone(), "Ghost".clone()) {
+        .Some(a) => assert a.name == "Ghost" && a.rss == 20u64 * 1048576u64,
+        .None => assert false
+    }
+    // a conflicting non-empty bundle id never matches by name
+    assert curfew.memory.mem_find_oldest_app(oldest_apps.clone(), "com.missing".clone(), "Same".clone()) is std.Option.None
+    // current app with no bundle id matches by name
+    match curfew.memory.mem_find_oldest_app(oldest_apps.clone(), "".clone(), "Alpha".clone()) {
+        .Some(a) => assert a.bundle == "com.a",
+        .None => assert false
+    }
+    assert curfew.memory.mem_find_oldest_app(oldest_apps.clone(), "".clone(), "Nope".clone()) is std.Option.None
+    assert curfew.memory.mem_find_oldest_app(oldest_apps, "com.missing".clone(), "Nope".clone()) is std.Option.None
+
+    // growing boundaries: >= +25% AND >= +200 MiB (209,715,200 B)
+    let mib = 1048576u64
+    assert curfew.memory.APP_GROW_BYTES == 209715200u64
+    // 800 MB -> 1000 MB is exactly +25% and +200 MiB -> growing
+    assert curfew.memory.mem_growing_app(1000u64 * mib, 800u64 * mib)
+    // 800 MB -> 1000 MB - 1 byte: below the 25% ratio (also below 200 MiB? delta is 209,715,199) -> not
+    assert !curfew.memory.mem_growing_app(1000u64 * mib - 1u64, 800u64 * mib)
+    // 500 MB -> 800 MB: +60% but only +300 MiB? delta 300 MiB >= 200 -> growing
+    assert curfew.memory.mem_growing_app(800u64 * mib, 500u64 * mib)
+    // 900 MB -> 1100 MB: +200 MiB exact but only +22.2% -> not growing
+    assert !curfew.memory.mem_growing_app(1100u64 * mib, 900u64 * mib)
+    // 100 MB -> 125 MB: +25% exact but only +25 MiB -> not growing
+    assert !curfew.memory.mem_growing_app(125u64 * mib, 100u64 * mib)
+    // no oldest value or shrinking/equal is never growing
+    assert !curfew.memory.mem_growing_app(900u64 * mib, 0u64)
+    assert !curfew.memory.mem_growing_app(500u64 * mib, 500u64 * mib)
+    assert !curfew.memory.mem_growing_app(400u64 * mib, 500u64 * mib)
+}
+
+test "memory record: bounded top 12 apps and processes, same aggregation rules, sanitized, no paths or commands" {
+    provide { std.sys.SystemFs } {
+        let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+        let rec = curfew.memory.mem_record(cap.clone(), curfew.memory.MEM_RECORD_TOP, 42u64)
+        assert rec.kind == "memory" && rec.ts == 1797940800u64 && rec.capture_ms == 42u64
+        assert rec.free_pct == .Some(54u64)
+        assert rec.swap_used == 1417873981u64 && rec.swap_total == 2147483648u64
+        // 4 apps, same order and values as the document aggregation
+        assert rec.apps.len() == 4u64
+        assert rec.apps[0].bundle == "com.example.aurora" && rec.apps[0].name == "Aurora"
+        assert rec.apps[0].rss == 1174405120u64 && rec.apps[0].procs == 2u64 && rec.apps[0].oldest == 94200u64
+        assert rec.apps[1].name == "Hermes Agent" && rec.apps[2].name == "Beacon" && rec.apps[3].name == "Tiny"
+        let doc = curfew.memory.memory_doc(cap.clone(), curfew.memory.DEFAULT_TOP)
+        for i in 0..rec.apps.len() {
+            assert rec.apps[i].name == doc.apps[i].name && rec.apps[i].bundle == doc.apps[i].bundle_id
+            assert rec.apps[i].rss == doc.apps[i].rss && rec.apps[i].procs == doc.apps[i].procs && rec.apps[i].oldest == doc.apps[i].oldest_secs
+        }
+        // top 12 of 13 processes by RSS desc, pid asc; the smallest pid 1 is dropped
+        assert rec.procs.len() == 12u64
+        assert rec.procs[0].pid == 3100u32 && rec.procs[0].rss == 1126400000u64
+        assert rec.procs[1].pid == 2100u32 && rec.procs[2].pid == 3200u32 && rec.procs[3].pid == 2101u32
+        assert rec.procs[4].pid == 2400u32 && rec.procs[5].pid == 2300u32
+        // tie at 204800 KB: pid asc -> 2301 then 2401
+        assert rec.procs[6].pid == 2301u32 && rec.procs[7].pid == 2401u32
+        assert rec.procs[11].pid == 500u32
+        let enc = std.json.encode(rec.clone())
+        assert enc.contains("\"kind\":\"memory\"")
+        assert !enc.contains("/Applications") && !enc.contains("/Users") && !enc.contains("command")
+        assert !enc.contains("API_KEY") && !enc.contains("PATH=")
+
+        // synthetic: 20 apps / 20 procs, dirty names -> top 12 each, sanitized and capped
+        let total = 17179869184u64
+        let procs = Vec.new<curfew.model.ProcFact>()
+        let metas = Vec.new<curfew.memory.MemAppMeta>()
+        let esc = std.text.from_scalar(27u32)
+        let xs = "x".repeat(120u64)
+        let long_name = "App ${esc}[31m${xs}"
+        for i in 0..20u64 {
+            let pid = (4000u64 + i).to_u32()
+            let rss_bytes = (1000u64 + i * 100u64) * 1048576u64
+            let path = "/Applications/A${i}.app"
+            let nm = if i == 19u64 { long_name.clone() } else { "A${i}".clone() }
+            metas.push(curfew.memory.MemAppMeta { bundle_path: path.clone(), name: nm.clone(), bundle_id: "com.example.a${i}".clone(), version: "1".clone() })
+            procs.push(mm_proc_of(pid, rss_bytes, "${path}/Contents/MacOS/a${i}".clone()))
+        }
+        let big = curfew.memory.MemoryCapture {
+            captured_at: 777u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+            swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .Some(55u64), vm_ok: true,
+            procs, apps_meta: metas,
+        }
+        let r2 = curfew.memory.mem_record(big, curfew.memory.MEM_RECORD_TOP, 9u64)
+        assert r2.apps.len() == 12u64 && r2.procs.len() == 12u64
+        // highest RSS app first (i=19), name sanitized (no ESC, capped) and no path
+        assert r2.apps[0].bundle == "com.example.a19" && r2.apps[0].rss == (1000u64 + 19u64 * 100u64) * 1024u64 * 1024u64
+        assert !r2.apps[0].name.contains(esc) && r2.apps[0].name.len() <= 70u64
+        // processes top 12 of 20: i=19..8 (descending pid/RSS)
+        assert r2.procs[0].pid == 4019u32 && r2.procs[11].pid == 4008u32
+        let e2 = std.json.encode(r2.clone())
+        assert !e2.contains("/Applications") && !e2.contains("/Users") && !e2.contains(esc)
+        // top=0 yields no rows, never a crash
+        let r0 = curfew.memory.mem_record(big, 0u64, 0u64)
+        assert r0.apps.len() == 0u64 && r0.procs.len() == 0u64
+    }
+}
+
+test "memory history flag: mem.growing only when ready and matched; growth promotes to candidate and flips the exit code" {
+    provide { std.sys.SystemFs } {
+        let total = 17179869184u64
+        let now = 100000u64
+        // one app, 300 MB: under every absolute/percent watch threshold -> no flag without history
+        let cap = curfew.memory.MemoryCapture {
+            captured_at: now, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+            swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(55u64), vm_ok: true,
+            procs: [mm_proc_of(50u32, 300u64 * 1048576u64, "/Applications/Slow.app/Contents/MacOS/slow".clone())],
+            apps_meta: [curfew.memory.MemAppMeta {
+                bundle_path: "/Applications/Slow.app".clone(), name: "Slow".clone(),
+                bundle_id: "com.example.slow".clone(), version: "1".clone(),
+            }],
+        }
+        let plain = curfew.memory.memory_doc(cap.clone(), 10u64)
+        assert plain.pressure.state == "green" && plain.apps[0].flags.len() == 0u64
+        assert curfew.memory.memory_exit_code(plain.clone()) == 0u8
+
+        // ready history with Slow at 60 MB oldest: 300 MB now is +400% and +240 MB -> growing
+        let grow_recs = [
+            mm_rec(now - 1800u64, [mm_happ("com.example.slow", "Slow", 60)]),
+            mm_rec(now - 1000u64, [mm_happ("com.example.slow", "Slow", 100)]),
+            mm_rec(now - 400u64, [mm_happ("com.example.slow", "Slow", 150)]),
+        ]
+        let grown = mm_doc_hist_cap(cap.clone(), grow_recs)
+        assert grown.history.ready && grown.history.samples == 3u64 && grown.history.span_secs == 1800u64
+        assert grown.apps[0].flags == ["mem.app_restart_candidate".clone(), "mem.growing".clone()]
+        assert grown.totals.flagged == 1u64
+        assert curfew.memory.memory_exit_code(grown) == 1u8
+
+        // ready history but Slow only +3% -> no growing, still no flag, exit 0
+        let flat_recs = [
+            mm_rec(now - 1800u64, [mm_happ("com.example.slow", "Slow", 290)]),
+            mm_rec(now - 1000u64, [mm_happ("com.example.slow", "Slow", 295)]),
+            mm_rec(now - 400u64, [mm_happ("com.example.slow", "Slow", 298)]),
+        ]
+        let flat = mm_doc_hist_cap(cap.clone(), flat_recs)
+        assert flat.history.ready && flat.apps[0].flags.len() == 0u64 && curfew.memory.memory_exit_code(flat) == 0u8
+
+        // not ready (span < 30 min) with the same low oldest value: no growing, no fabrication
+        let short_recs = [
+            mm_rec(now - 1000u64, [mm_happ("com.example.slow", "Slow", 60)]),
+            mm_rec(now - 500u64, [mm_happ("com.example.slow", "Slow", 100)]),
+        ]
+        let short = mm_doc_hist_cap(cap.clone(), short_recs)
+        assert !short.history.ready && short.apps[0].flags.len() == 0u64
+
+        // match by name when the sampled app has no bundle id (metadata-missing sample)
+        let name_recs = [
+            mm_rec(now - 1800u64, [mm_happ("", "Slow", 60)]),
+            mm_rec(now - 900u64, [mm_happ("", "Slow", 100)]),
+        ]
+        let by_name = mm_doc_hist_cap(cap.clone(), name_recs)
+        assert by_name.history.ready && by_name.apps[0].flags.contains("mem.growing".clone())
+
+        // conflicting bundle id with the same name never matches
+        let other_recs = [
+            mm_rec(now - 1800u64, [mm_happ("com.other.slow", "Slow", 60)]),
+            mm_rec(now - 900u64, [mm_happ("com.other.slow", "Slow", 100)]),
+        ]
+        let other = mm_doc_hist_cap(cap.clone(), other_recs)
+        assert other.history.ready && other.apps[0].flags.len() == 0u64
+    }
+}
+
+test "property: mem.growing in the doc implies ready history and the 25% / 200 MiB delta" (seed: u64, mut random: std.Tape) {
+    let now = 500000u64
+    let oldest_mb = 100u64 + random.pick(1200u64)
+    let n: u64 = random.pick(4) + 1u64
+    let recs = Vec.new<curfew.memory.MemoryRecord>()
+    for i in 0..n {
+        let ts = now - 7200u64 + i * 600u64
+        recs.push(mm_rec(ts, [mm_happ("com.p", "P", oldest_mb)]))
+    }
+    let cur_mb = 100u64 + random.pick(2000u64)
+    let rec_cap = curfew.memory.MemoryCapture {
+        captured_at: now, hostname: "h".clone(), total_ram: 17179869184u64, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(55u64), vm_ok: true,
+        procs: [mm_proc_of(77u32, cur_mb * 1048576u64, "/Applications/P.app/Contents/MacOS/p".clone())],
+        apps_meta: [curfew.memory.MemAppMeta {
+            bundle_path: "/Applications/P.app".clone(), name: "P".clone(),
+            bundle_id: "com.p".clone(), version: "1".clone(),
+        }],
+    }
+    let doc = curfew.memory.memory_doc_with_history(rec_cap.clone(), 10u64, recs.clone())
+    let has = doc.apps[0].flags.contains("mem.growing".clone())
+    if has {
+        assert doc.history.ready
+        let oldest = oldest_mb * 1048576u64
+        let cur = cur_mb * 1048576u64
+        assert cur >= oldest + curfew.memory.APP_GROW_BYTES
+        assert cur * 100u64 >= oldest * 125u64
+        assert doc.apps[0].flags.contains("mem.app_restart_candidate".clone())
+    }
+    if !doc.history.ready {
+        assert !has
+    }
+    // ready exactly when >= 3 observations (n+1) and oldest->now span >= 1800
+    if n >= 2u64 && 1800u64 >= 1800u64 {
+        assert doc.history.ready
+    }
+    // deterministic doc
+    assert std.json.encode(doc.clone()) == std.json.encode(curfew.memory.memory_doc_with_history(rec_cap, 10u64, recs))
+}
+
+test "memory safety M1: history reader read-only, witness memory bounded and no network/root/secret" {
+    provide { std.sys.SystemFs } {
+        let mem_src = std.sys.Fs.read_text("packages/curfew.memory/memory.blood")?
+        let parse_src = std.sys.Fs.read_text("packages/curfew.memory/parse.blood")?
+        let wmem_src = std.sys.Fs.read_text("packages/curfew.witness/mem.blood")?
+        let hist_src = std.sys.Fs.read_text("packages/curfew.scan/mem_history.blood")?
+        let sampler_src = std.sys.Fs.read_text("packages/curfew.witness/sampler.blood")?
+        // pure model + parsers: no process, no network, no model call, no writes
+        for src in [mem_src.clone(), parse_src.clone()] {
+            assert !src.contains("std.sys.Process") && !src.contains("std.sys.command")
+            assert !src.contains("http://") && !src.contains("https://") && !src.contains("std.net")
+            assert !src.contains("openai") && !src.contains("OPENCODE") && !src.contains("api_key")
+            assert !src.contains("write_atomic") && !src.contains("make_dir")
+        }
+        // witness memory sampler: bounded absolute tools, no shell, no root, no network, no model, no secrets
+        for tool in ["mem_run_tool(\"/usr/sbin/sysctl\"", "mem_run_tool(\"/usr/bin/memory_pressure\"", "mem_run_tool(\"/usr/bin/vm_stat\"", "mem_run_tool(\"/bin/ps\"", "mem_run_batch(\"/usr/bin/plutil\""] {
+            assert wmem_src.contains(tool.clone())
+        }
+        assert wmem_src.contains("std.sys.timeout") && wmem_src.contains("run_capture_batch")
+        assert !wmem_src.contains("std.sys.run_argvs") && !wmem_src.contains("std.sys.run_batch")
+        assert !wmem_src.contains("sudo") && !wmem_src.contains("osascript") && !wmem_src.contains("kickstart")
+        assert !wmem_src.contains("http://") && !wmem_src.contains("https://") && !wmem_src.contains("std.net")
+        assert !wmem_src.contains("openai") && !wmem_src.contains("OPENCODE") && !wmem_src.contains("API_KEY")
+        assert !wmem_src.contains("Env.var") && !wmem_src.contains("HOME")
+        assert !wmem_src.contains("write_atomic") && !wmem_src.contains("write_text") && !wmem_src.contains("journal")
+        assert !wmem_src.contains("sh -c") && !wmem_src.contains("/bin/sh")
+        // history reader: reads only, never runs a process or writes
+        assert !hist_src.contains("std.sys.Process") && !hist_src.contains("write_atomic") && !hist_src.contains("make_dir")
+        assert !hist_src.contains("Fs.remove") && !hist_src.contains("write_text") && !hist_src.contains("run_tool")
+        assert !hist_src.contains("http://") && !hist_src.contains("https://") && !hist_src.contains("std.net")
+        // sampler writes only through append_line and records kind "memory"
+        assert sampler_src.contains("collect_memory_record(now)") && sampler_src.contains("append_line(dir.clone(), now, mline)")
+    }
+}
+

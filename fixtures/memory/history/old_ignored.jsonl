@@ -1,0 +1,3 @@
+{"kind":"memory","ts":1797850800,"free_pct":54,"swap_used":1417873981,"swap_total":2147483648,"apps":[{"bundle":"com.example.aurora","name":"Aurora","rss":104857600,"procs":2,"oldest":3600}],"procs":[],"capture_ms":77}
+{"kind":"memory","ts":1797854399,"free_pct":54,"swap_used":1417873981,"swap_total":2147483648,"apps":[{"bundle":"com.example.aurora","name":"Aurora","rss":209715200,"procs":2,"oldest":3600}],"procs":[],"capture_ms":70}
+{"kind":"memory","ts":1797937200,"free_pct":54,"swap_used":1417873981,"swap_total":2147483648,"apps":[{"bundle":"com.example.aurora","name":"Aurora","rss":838860800,"procs":2,"oldest":3600},{"bundle":"com.example.beacon","name":"Beacon","rss":545259520,"procs":2,"oldest":3600}],"procs":[],"capture_ms":72}

@@ -1,0 +1,63 @@
+/// Read witness memory samples (M1) from a witness directory or a fixture
+/// file. Read-only: lists day files inside the 24 h window (`YYYYMMDD.jsonl`),
+/// parses the `kind: "memory"` lines and never writes. Missing directory or
+/// unreadable file = no records, never an error.
+namespace curfew.scan
+
+fn mem_key_before(a: str, b: str) -> bool {
+    if a.len() < 8u64 || b.len() < 8u64 { return false }
+    for i in 0..8u64 {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y { return true }
+        if x > y { return false }
+    }
+    false
+}
+
+/// Records from the witness day files in `<dir>` whose day is inside the
+/// window ending at `now`. `now > 0`; a directory that does not exist yields
+/// an empty list.
+pub fn read_memory_history_dir(dir: str, now: u64) -> Vec<curfew.memory.MemoryRecord> needs { std.sys.Fs } {
+    let out = Vec.new<curfew.memory.MemoryRecord>()
+    let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => return out }
+    let cutoff_ts = if now > curfew.memory.HISTORY_WINDOW_SECS { now - curfew.memory.HISTORY_WINDOW_SECS } else { 0u64 }
+    let cutoff_key = curfew.witness.date_key(cutoff_ts)
+    for e in entries {
+        let name = e.name.clone()
+        if !curfew.witness.is_day_file(name.clone()) { continue }
+        let key = name[0u64..8u64].clone()
+        if mem_key_before(key, cutoff_key.clone()) { continue }
+        let path = "${dir}/${name}".clone()
+        let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+            std.sys.IoError { .. } => "".clone()
+            std.Malformed { .. } => "".clone()
+        }
+        for r in curfew.memory.parse_memory_records(text) { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Records from a fixture file `<dir>/witness_samples.jsonl` (tests/goldens);
+/// missing file = empty list.
+pub fn read_memory_history_fixture(dir: str) -> Vec<curfew.memory.MemoryRecord> needs { std.sys.Fs } {
+    let path = "${dir}/witness_samples.jsonl".clone()
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return Vec.new<curfew.memory.MemoryRecord>() }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+    curfew.memory.parse_memory_records(text)
+}
+
+/// Records from an explicit JSONL file path.
+pub fn read_memory_history_file(path: str) -> Vec<curfew.memory.MemoryRecord> needs { std.sys.Fs } {
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return Vec.new<curfew.memory.MemoryRecord>() }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+    curfew.memory.parse_memory_records(text)
+}

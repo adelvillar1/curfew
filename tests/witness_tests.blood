@@ -410,3 +410,147 @@ test "witness: real spawned session root + child, root killed -> orphan candidat
         std.time.sleep(std.time.millis(150i64))
     }
 }
+
+// ---- M1: witness memory records, retention, history read ----
+
+test "witness memory: one bounded kind=memory record per tick, distinguishable from ancestry, sanitized" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m1-wmem")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = "${td.path()}/witness"
+        let home = "${td.path()}/home"
+        let now = curfew.witness.now_secs()
+        let o = curfew.witness.run_once_at(dir.clone(), now, home.clone())
+        assert o.ok && o.appended && o.mem_appended && !o.mem_capped && o.mem_err == ""
+        let file = "${dir}/${curfew.witness.day_file_name(now)}".clone()
+        let text = std.sys.Fs.read_text(file.clone())?
+        let lines = text.lines()
+        let n_lines = 0u64
+        let n_kind = 0u64
+        for l in lines.clone() {
+            let t = l.trim()
+            if t.len() == 0u64 { continue }
+            n_lines += 1u64
+            if t.contains("\"kind\":\"memory\"") { n_kind += 1u64 }
+        }
+        assert n_lines == 2u64 && n_kind == 1u64
+        let recs = curfew.memory.parse_memory_records(text.clone())
+        assert recs.len() == 1u64
+        let rec = recs[0].clone()
+        assert rec.kind == "memory" && rec.ts == now
+        assert rec.apps.len() <= curfew.memory.MEM_RECORD_TOP && rec.procs.len() <= curfew.memory.MEM_RECORD_TOP
+        assert rec.apps.len() > 0u64 && rec.procs.len() > 0u64
+        // top procs sorted RSS desc
+        for i in 1..rec.procs.len() { assert rec.procs[i - 1u64].rss >= rec.procs[i].rss }
+        let enc = std.json.encode(rec.clone())
+        assert !enc.contains("/Applications") && !enc.contains("/Users")
+        assert !enc.contains("command") && !enc.contains("API_KEY") && !enc.contains("PATH=")
+        assert !enc.contains("OPENCODE_GO_API_KEY") && !enc.contains("SECRET")
+        // ancestry line decodes as a WSample and is not a memory record
+        let wtext = std.sys.Fs.read_text(file.clone())?
+        let wsample_ok = false
+        for l in wtext.lines() {
+            let t = l.trim()
+            if t.len() == 0u64 || t.contains("\"kind\"") { continue }
+            let w: Option<curfew.witness.WSample> = try { .Some(std.json.decode<curfew.witness.WSample>(t.clone())?) } catch { std.json.Bad { .. } => .None }
+            match w {
+                .Some(s) => if s.ts == now { wsample_ok = true },
+                .None => ()
+            }
+        }
+        assert wsample_ok
+
+        // second tick: one more memory record, ts moves
+        let o2 = curfew.witness.run_once_at(dir.clone(), now + 1u64, home.clone())
+        assert o2.ok && o2.appended && o2.mem_appended
+        let recs2 = curfew.memory.parse_memory_records(std.sys.Fs.read_text(file.clone())?)
+        assert recs2.len() == 2u64
+        let max_ts = 0u64
+        for r in recs2.clone() { if r.ts > max_ts { max_ts = r.ts } }
+        assert max_ts == now + 1u64
+        // the history reader reads both from the witness dir
+        let read_back = curfew.scan.read_memory_history_dir(dir.clone(), now + 2u64)
+        assert read_back.len() == 2u64
+        // missing dir reads as empty, never an error
+        assert curfew.scan.read_memory_history_dir("${td.path()}/nope".clone(), now).len() == 0u64
+
+        // e2e: live current snapshot + the samples just written -> History available, not ready, no growing
+        let lcap = curfew.scan.collect_memory("".clone())
+        let lrecs = curfew.scan.read_memory_history_dir(dir.clone(), lcap.captured_at)
+        let ldoc = curfew.memory.memory_doc_with_history(lcap.clone(), curfew.memory.DEFAULT_TOP, lrecs)
+        assert ldoc.history.available && ldoc.history.samples >= 1u64 && !ldoc.history.ready
+        assert ldoc.history.latest_age_secs <= 300u64
+        for a in ldoc.apps.clone() { assert !a.flags.contains("mem.growing".clone()) }
+        // the store stays inside the TempDir; no real store path was touched by these tests
+        assert dir.starts_with(td.path().clone())
+    }
+}
+
+test "witness memory: fixture texts use the same rules as the M0 collector; day-file cap and 7-day prune bound the store" {
+    provide { std.sys.Host } {
+        // the witness memory parser builds the same capture/record from the fixture texts
+        let now = 1797940800u64
+        let texts = curfew.witness.MemTexts {
+            memsize: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "memsize.txt".clone()),
+            pagesize: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "pagesize.txt".clone()),
+            swapusage: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "swapusage.txt".clone()),
+            memory_pressure: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "memory_pressure.txt".clone()),
+            vm_stat: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "vm_stat.txt".clone()),
+            ps: curfew.scan.mem_fixture_text("fixtures/memory".clone(), "ps.txt".clone()),
+        }
+        let meta = Vec.new<curfew.memory.MemAppMeta>()
+        for line in curfew.scan.mem_fixture_text("fixtures/memory".clone(), "apps.txt".clone()).lines() {
+            let parts = line.trim().clone().split("\t")
+            if parts.len() >= 4u64 {
+                meta.push(curfew.memory.MemAppMeta {
+                    bundle_path: parts[0].trim().clone(), name: parts[1].trim().clone(),
+                    bundle_id: parts[2].trim().clone(), version: parts[3].trim().clone(),
+                })
+            }
+        }
+        let wcap = curfew.witness.mem_capture_from_texts(now, texts, meta)
+        let scap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+        assert wcap.total_ram == scap.total_ram && wcap.page_size == scap.page_size
+        assert wcap.swap_used == scap.swap_used && wcap.swap_total == scap.swap_total
+        assert wcap.mp_free_pct == scap.mp_free_pct && wcap.vm_free_pages == scap.vm_free_pages
+        assert wcap.procs.len() == scap.procs.len() && wcap.procs.len() == 13u64
+        let wrec = curfew.memory.mem_record(wcap, curfew.memory.MEM_RECORD_TOP, 5u64)
+        let srec = curfew.memory.mem_record(scap, curfew.memory.MEM_RECORD_TOP, 5u64)
+        assert std.json.encode(wrec.clone()) == std.json.encode(srec.clone())
+        assert wrec.apps[0].name == "Aurora" && wrec.procs[0].pid == 3100u32
+
+        // 7-day prune removes day files (with memory lines) outside the window
+        let td = std.r#test.TempDir.with_prefix("m1-wmem-cap")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = "${td.path()}/witness"
+        plant("${dir}/20261201.jsonl", "{\"kind\":\"memory\",\"ts\":1,\"apps\":[],\"procs\":[]}\n")
+        let recent_key = curfew.witness.date_key(now)
+        plant("${dir}/${recent_key}.jsonl", "{\"kind\":\"memory\",\"ts\":${now},\"apps\":[],\"procs\":[]}\n")
+        assert curfew.witness.prune_files(dir.clone(), now) == 1u64
+        assert !std.sys.Fs.exists("${dir}/20261201.jsonl".clone())?
+        assert std.sys.Fs.exists("${dir}/${recent_key}.jsonl".clone())?
+
+        // day file at the 8 MiB cap: no ancestry append, no memory capture, file stays bounded
+        let now2 = curfew.witness.now_secs()
+        let capped_file = "${dir}/${curfew.witness.day_file_name(now2)}".clone()
+        let big = "a".repeat(curfew.witness.FILE_MAX_BYTES)
+        std.sys.Fs.write_atomic(capped_file.clone(), std.bytes.of_str(big.clone()))?
+        let o = curfew.witness.run_once_at(dir.clone(), now2, "${td.path()}/home".clone())
+        assert o.ok && !o.appended && o.capped && !o.mem_appended && o.mem_capped
+        let sz = std.sys.Fs.lstat(capped_file.clone())?
+        assert sz.len == curfew.witness.FILE_MAX_BYTES
+
+        // store-layout fixture: day file of ready samples is read with the 24 h cutoff; an older day is skipped
+        let dir2 = "${td.path()}/witness-fixture"
+        let ready_text = std.sys.Fs.read_text("fixtures/memory/history/ready_growing.jsonl")?
+        plant("${dir2}/20261222.jsonl", ready_text.clone())
+        let old_text = "{\"kind\":\"memory\",\"ts\":1797800000,\"free_pct\":54,\"swap_used\":1,\"swap_total\":2,\"apps\":[{\"bundle\":\"com.example.aurora\",\"name\":\"Aurora\",\"rss\":1,\"procs\":1,\"oldest\":1}],\"procs\":[],\"capture_ms\":1}\n"
+        plant("${dir2}/20261220.jsonl", old_text.clone())
+        let recs = curfew.scan.read_memory_history_dir(dir2.clone(), 1797940800u64)
+        assert recs.len() == 3u64
+        let doc = curfew.memory.memory_doc_with_history(scap.clone(), curfew.memory.DEFAULT_TOP, recs)
+        assert doc.history.ready && doc.history.samples == 3u64 && doc.history.span_secs == 7200u64
+        let aurora = doc.apps[0].clone()
+        assert aurora.name == "Aurora" && aurora.flags.contains("mem.growing".clone())
+    }
+}

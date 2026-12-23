@@ -470,12 +470,19 @@ pub struct SampleOut {
     file: str = ""
     bytes: u64 = 0
     pruned_files: u64 = 0
+    /// M1 witness memory record (same day file, `kind: "memory"`).
+    mem_appended: bool = false
+    mem_capped: bool = false
+    mem_ms: u64 = 0
+    mem_err: str = ""
     sample: WSample = WSample {}
     ledger: WLedger = WLedger {}
 }
 
 /// One full witness tick: capture, append JSONL, step the ledger, prune the
-/// rolling window, write ledger.json atomically.
+/// rolling window, write ledger.json atomically. The same tick appends one
+/// bounded memory record (`kind: "memory"`, top 12 apps/procs, capture_ms) to
+/// the same day file with the same 8 MiB/day cap and 7-day pruning.
 pub fn run_once_at(dir: str, now: u64, home: str) -> SampleOut needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let dummy = ""
     let _ = dummy
@@ -486,6 +493,21 @@ pub fn run_once_at(dir: str, now: u64, home: str) -> SampleOut needs { std.sys.F
     }
     let line = "${std.json.encode(cap.sample.clone())}\n"
     let ap = append_line(dir.clone(), now, line)
+    let mem_appended = false
+    let mem_capped = ap.capped
+    let mem_ms = 0u64
+    let mem_err = "".clone()
+    let bytes = ap.bytes
+    if ap.appended {
+        let rec = curfew.witness.collect_memory_record(now)
+        mem_ms = rec.capture_ms
+        let mline = "${std.json.encode(rec.clone())}\n"
+        let mout = append_line(dir.clone(), now, mline)
+        mem_appended = mout.appended
+        mem_capped = mout.capped
+        bytes = mout.bytes
+        if !mout.ok { mem_err = mout.err.clone() }
+    }
     let stepped = step(prev.clone(), cap.sample.clone(), ap.appended)
     stepped.capped = prev.capped || ap.capped
     let ledger = prune_ledger(stepped, now)
@@ -493,8 +515,8 @@ pub fn run_once_at(dir: str, now: u64, home: str) -> SampleOut needs { std.sys.F
     let pruned = prune_files(dir.clone(), now)
     let err = if !ap.ok { ap.err.clone() } else if !wrote { "cannot write witness ledger.json".clone() } else { "".clone() }
     SampleOut {
-        ok: ap.ok && wrote, err, appended: ap.appended, capped: ledger.capped, file: ap.file, bytes: ap.bytes,
-        pruned_files: pruned, sample: cap.sample, ledger,
+        ok: ap.ok && wrote, err, appended: ap.appended, capped: ledger.capped, file: ap.file, bytes,
+        pruned_files: pruned, mem_appended, mem_capped, mem_ms, mem_err, sample: cap.sample, ledger,
     }
 }
 
@@ -512,7 +534,16 @@ pub fn describe_tick(o: SampleOut, st: WStatus) -> str {
     } else {
         "not appended".clone()
     }
-    "witness: sample ${o.sample.ts} · ${st.tracked} tracked · ${st.roots} root(s) · ${st.orphans} orphan candidate(s) · ${st.samples} sample(s) · ${what}\n".clone()
+    let mem = if o.mem_appended {
+        " · memory record appended (${o.mem_ms} ms)".clone()
+    } else if o.mem_err != "" {
+        " · memory record failed: ${o.mem_err}".clone()
+    } else if o.mem_capped {
+        " · memory record capped".clone()
+    } else {
+        "".clone()
+    }
+    "witness: sample ${o.sample.ts} · ${st.tracked} tracked · ${st.roots} root(s) · ${st.orphans} orphan candidate(s) · ${st.samples} sample(s) · ${what}${mem}\n".clone()
 }
 
 fn say(s: str) needs { std.sys.Stdio } {

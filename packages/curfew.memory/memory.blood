@@ -54,13 +54,26 @@ pub const FLAG_PROC_HIGH: str = "mem.proc_high"
 pub const FLAG_PROC_WATCH: str = "mem.proc_watch"
 pub const FLAG_SERVICE_HIGH: str = "mem.service_high"
 
+// ---- history / trend (M1) ----
+/// Rolling window the history reads from the witness memory samples: 24 h.
+pub const HISTORY_WINDOW_SECS: u64 = 86400u64
+/// Two observations closer than this are the same snapshot (a sample written
+/// by the witness seconds before the current capture is merged, never counted
+/// twice).
+pub const HISTORY_DEDUPE_SECS: u64 = 5u64
+/// Top apps / top processes kept in each witness memory sample record.
+pub const MEM_RECORD_TOP: u64 = 12u64
+/// Record discriminator in the witness day files (`kind`).
+pub const MEM_RECORD_KIND: str = "memory"
+pub const HISTORY_TRUNC_NOTE: str = "witness memory samples keep the top 12 apps and top 12 processes by RSS; an app absent from the oldest sample is not evaluated for mem.growing"
+
 // ---- document constants ----
 pub const VERSION: str = "2.0.0-memory-m0"
 pub const DEFAULT_TOP: u64 = 10u64
 pub const MAX_TOP: u64 = 200u64
 pub const RSS_CAVEAT: str = "rss: summed RSS; shared pages counted per process — app totals are not physical memory"
 pub const FREE_PROXY_NOTE: str = "free %: memory_pressure -Q unavailable — derived from vm_stat proxy (free + inactive + speculative + purgeable pages)"
-pub const HISTORY_NOTE: str = "no history: witness memory samples arrive in M1 (mem.growing needs ≥3 samples over ≥30 min); run `curfew witness` for trends"
+pub const HISTORY_NOTE: str = "no history: no witness memory samples in the last 86400 s (mem.growing needs >= 3 observations over >= 1800 s); run `curfew witness` for trends"
 pub const SWAP_UNIT_NOTE: str = "swap: bytes parsed from `sysctl -n vm.swapusage` (M/G/K suffixes are 1024-based; `.` or `,` decimal separator tolerated)"
 pub const PROTECTED_NOTE: str = "protected: Hermes and Curfew rows are shown (never hidden) and are protected metadata only — no restart is executed in M0"
 pub const FLAGS_NOTE: str = "flags are review labels only: no automatic action"
@@ -242,10 +255,51 @@ pub struct MemoryServiceRow {
 pub struct HistoryDoc {
     @std.Json(rename: "Available")
     available: bool = false
+    @std.Json(rename: "Ready")
+    ready: bool = false
     @std.Json(rename: "Samples")
     samples: u64 = 0
+    @std.Json(rename: "WindowSecs")
+    window_secs: u64 = 0
+    @std.Json(rename: "SpanSecs")
+    span_secs: u64 = 0
+    @std.Json(rename: "LatestAgeSecs")
+    latest_age_secs: u64 = 0
     @std.Json(rename: "Note")
     note: str = ""
+}
+
+// ---- witness memory sample record (M1, JSONL in the witness day files) ----
+
+@derive(Eq, std.Json)
+pub struct MemHistoryApp {
+    bundle: str = ""
+    name: str = ""
+    rss: u64 = 0
+    procs: u64 = 0
+    oldest: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct MemHistoryProc {
+    pid: u32 = 0
+    rss: u64 = 0
+}
+
+/// One witness memory sample: `kind: "memory"` distinguishes it from the
+/// ancestry `WSample` lines in the same day file. Bounded: top 12 apps and top
+/// 12 processes by summed RSS; no paths, commands, environment or secrets.
+/// `capture_ms` records the bounded collection cost.
+@derive(Eq, std.Json)
+pub struct MemoryRecord {
+    kind: str = ""
+    ts: u64 = 0
+    free_pct: Option<u64> = .None
+    swap_used: u64 = 0
+    swap_total: u64 = 0
+    apps: Vec<MemHistoryApp> = []
+    procs: Vec<MemHistoryProc> = []
+    capture_ms: u64 = 0
 }
 
 @derive(std.Json)
@@ -472,6 +526,151 @@ pub fn mem_growing(samples: Vec<MemSample>) -> bool {
     delta * 100u64 >= first.rss * APP_GROW_PCT
 }
 
+/// `mem.growing` for one app across two observations: current total must be at
+/// least 25% above the oldest and at least 200 MiB (200 * 1024 * 1024 =
+/// 209,715,200 B) above it. Exact integer math; an app with no oldest RSS is
+/// never growing.
+pub fn mem_growing_app(current_rss: u64, oldest_rss: u64) -> bool {
+    if oldest_rss == 0u64 || current_rss <= oldest_rss { return false }
+    let delta = current_rss - oldest_rss
+    if delta < APP_GROW_BYTES { return false }
+    current_rss * 100u64 >= oldest_rss * (100u64 + APP_GROW_PCT)
+}
+
+/// Oldest-observation app match: by non-empty bundle id first; when the
+/// current app has no bundle id (or the sampled app had none) by non-empty
+/// name. A conflicting non-empty bundle id never matches by name. Absent = no
+/// growth evaluation for that app (sample truncation).
+pub fn mem_find_oldest_app(apps: Vec<MemHistoryApp>, bundle_id: str, name: str) -> Option<MemHistoryApp> {
+    if bundle_id != "" {
+        for a in apps.clone() {
+            if a.bundle != "" && a.bundle == bundle_id { return .Some(a.clone()) }
+        }
+        for a in apps.clone() {
+            if a.bundle == "" && name != "" && a.name == name { return .Some(a.clone()) }
+        }
+        return .None
+    }
+    if name != "" {
+        for a in apps {
+            if a.name == name { return .Some(a.clone()) }
+        }
+    }
+    .None
+}
+
+/// Parse the JSONL text of a witness day file / fixture: only records whose
+/// `kind` is `"memory"` (ancestry samples and garbage lines are skipped).
+pub fn parse_memory_records(text: str) -> Vec<MemoryRecord> {
+    let out = Vec.new<MemoryRecord>()
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.len() == 0u64 || !l.contains("\"kind\"") { continue }
+        let rec: Option<MemoryRecord> = try { .Some(std.json.decode<MemoryRecord>(l.clone())?) } catch {
+            std.json.Bad { .. } => .None
+        }
+        match rec {
+            .Some(r) => if r.kind == MEM_RECORD_KIND { out.push(r) },
+            .None => ()
+        }
+    }
+    out
+}
+
+/// Trend state: the 24 h window, the ≥3 observations / ≥30 min readiness and
+/// the deduped observation list (oldest first, current snapshot last).
+pub struct MemHistory {
+    available: bool = false
+    ready: bool = false
+    samples: u64 = 0
+    window_secs: u64 = HISTORY_WINDOW_SECS
+    span_secs: u64 = 0
+    latest_age_secs: u64 = 0
+    merged: u64 = 0
+    note: str = ""
+}
+
+pub struct MemHistoryState {
+    info: MemHistory = MemHistory {}
+    observations: Vec<MemoryRecord> = []
+}
+
+/// Observations = ledger memory samples within the window plus the current
+/// snapshot. Samples within HISTORY_DEDUPE_SECS of a neighbour (in particular
+/// the current snapshot) are the same snapshot and merge, newest value wins,
+/// so one freshly-written sample can never supply three observations.
+pub fn mem_observations(records: Vec<MemoryRecord>, current: MemoryRecord, now: u64) -> Vec<MemoryRecord> {
+    let filtered = Vec.new<MemoryRecord>()
+    for r in records {
+        if r.ts == 0u64 || r.ts > now { continue }
+        if now - r.ts > HISTORY_WINDOW_SECS { continue }
+        filtered.push(r.clone())
+    }
+    filtered.sort_by(|a: MemoryRecord, b: MemoryRecord| -> std.Ordering { a.ts.cmp(b.ts) })
+    let out = Vec.new<MemoryRecord>()
+    for r in filtered {
+        if out.len() > 0u64 && r.ts - out[out.len() - 1u64].ts <= HISTORY_DEDUPE_SECS {
+            out[out.len() - 1u64] = r.clone()
+        } else {
+            out.push(r.clone())
+        }
+    }
+    if out.len() > 0u64 && current.ts >= out[out.len() - 1u64].ts && current.ts - out[out.len() - 1u64].ts <= HISTORY_DEDUPE_SECS {
+        out[out.len() - 1u64] = current.clone()
+    } else {
+        out.push(current.clone())
+    }
+    out
+}
+
+pub fn mem_history(records: Vec<MemoryRecord>, current: MemoryRecord, now: u64) -> MemHistoryState {
+    let raw = Vec.new<MemoryRecord>()
+    let latest_ts = 0u64
+    for r in records.clone() {
+        if r.ts == 0u64 || r.ts > now { continue }
+        if now - r.ts > HISTORY_WINDOW_SECS { continue }
+        raw.push(r.clone())
+        if r.ts > latest_ts || latest_ts == 0u64 { latest_ts = r.ts }
+    }
+    let samples = raw.len()
+    let obs = mem_observations(records, current, now)
+    let span = if obs.len() > 0u64 { obs[obs.len() - 1u64].ts - obs[0].ts } else { 0u64 }
+    let total_in = samples + 1u64
+    let merged = if total_in > obs.len() { total_in - obs.len() } else { 0u64 }
+    let available = samples > 0u64
+    let ready = available && obs.len() >= APP_GROW_SAMPLES && span >= APP_GROW_WINDOW_SECS
+    let latest_age = if samples > 0u64 && now >= latest_ts { now - latest_ts } else { 0u64 }
+    let note = HISTORY_NOTE.clone()
+    if samples > 0u64 {
+        let body = if ready {
+            "history ready: ${obs.len()} observations over ${span} s".clone()
+        } else if obs.len() < APP_GROW_SAMPLES {
+            "history not ready: ${obs.len()} observation(s) — need >= ${APP_GROW_SAMPLES} observations over >= ${APP_GROW_WINDOW_SECS} s".clone()
+        } else {
+            "history not ready: span ${span} s < ${APP_GROW_WINDOW_SECS} s (need >= ${APP_GROW_SAMPLES} observations over >= ${APP_GROW_WINDOW_SECS} s)".clone()
+        }
+        if merged > 0u64 {
+            body = "${body}; ${merged} sample(s) within ${HISTORY_DEDUPE_SECS} s of the current snapshot merged".clone()
+        }
+        body = "${body}; ${HISTORY_TRUNC_NOTE}".clone()
+        note = body
+    }
+    let info = MemHistory {
+        available, ready, samples, window_secs: HISTORY_WINDOW_SECS, span_secs: span,
+        latest_age_secs: latest_age, merged, note: note.clone(),
+    }
+    MemHistoryState { info, observations: obs }
+}
+
+pub fn mem_samples_within(records: Vec<MemoryRecord>, now: u64) -> u64 {
+    let n = 0u64
+    for r in records {
+        if r.ts == 0u64 || r.ts > now { continue }
+        if now - r.ts <= HISTORY_WINDOW_SECS { n += 1u64 }
+    }
+    n
+}
+
 /// App flags, highest first: restart candidate (>= 1 GB or >= 8% RAM or
 /// growing), else watch (>= 500 MB or >= 4% RAM), else none.
 pub fn mem_app_flags(rss: u64, total_ram: u64, growing: bool) -> Vec<str> {
@@ -574,12 +773,130 @@ fn app_restart_target(bundle_id: str) -> Option<str> {
     .Some("app:${bundle_id}".clone())
 }
 
+struct AggResult {
+    aggs: Vec<AppAgg> = []
+    meta_missing: Vec<str> = []
+}
+
+/// Per-app aggregation (helpers and nested bundles resolve to the outer app):
+/// summed RSS, process count, oldest age, largest process and PIDs. Shared by
+/// `memory_doc` and the witness `mem_record` so both count the same way.
+fn aggregate_apps(cap: MemoryCapture) -> AggResult {
+    let aggs = Vec.new<AppAgg>()
+    let meta_missing = Vec.new<str>()
+    for p in cap.procs.clone() {
+        let bpath = mem_proc_app_path(p.clone())
+        if bpath.len() == 0u64 { continue }
+        let meta_opt = find_meta(cap.apps_meta.clone(), bpath.clone())
+        match app_index(aggs.clone(), bpath.clone()) {
+            .Some(i) => {
+                aggs[i].rss += p.rss_bytes
+                aggs[i].procs += 1u64
+                if p.age_secs > aggs[i].oldest_secs { aggs[i].oldest_secs = p.age_secs }
+                if p.rss_bytes > aggs[i].largest_rss || (p.rss_bytes == aggs[i].largest_rss && p.pid < aggs[i].largest_pid) {
+                    aggs[i].largest_rss = p.rss_bytes
+                    aggs[i].largest_pid = p.pid
+                    aggs[i].largest_name = mem_proc_name(p.clone())
+                }
+                let a2 = aggs[i].clone()
+                add_pid(mut a2, p.pid, p.rss_bytes)
+                aggs[i] = a2.clone()
+            }
+            .None => {
+                let m = match meta_opt.clone() { .Some(v) => v.clone(), .None => MemAppMeta {} }
+                let have_meta = meta_opt is std.Option.Some(_)
+                let nm = if m.name.len() > 0u64 { m.name.clone() } else { mem_bundle_name_of(bpath.clone()) }
+                let prot = mem_is_protected_bundle(bpath.clone(), m.bundle_id.clone(), nm.clone())
+                if !have_meta { meta_missing.push(bpath.clone()) }
+                let a = AppAgg {
+                    path: bpath.clone(),
+                    name: nm.clone(),
+                    bundle_id: m.bundle_id.clone(),
+                    version: m.version.clone(),
+                    rss: p.rss_bytes,
+                    procs: 1u64,
+                    oldest_secs: p.age_secs,
+                    largest_pid: p.pid,
+                    largest_name: mem_proc_name(p.clone()),
+                    largest_rss: p.rss_bytes,
+                    protected: prot,
+                }
+                add_pid(mut a, p.pid, p.rss_bytes)
+                aggs.push(a)
+            }
+        }
+    }
+    AggResult { aggs, meta_missing }
+}
+
+fn agg_index_of(aggs: Vec<AppAgg>, path: str) -> Option<u64> {
+    for i in 0..aggs.len() {
+        if aggs[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// Bounded witness memory record from a capture: top `top` apps by summed RSS
+/// and top `top` processes by RSS (pid + rss only), free % by `mem_free_pct`,
+/// names/bundle ids sanitized (no paths, commands or environment). `ts` is the
+/// capture time and `capture_ms` the measured collection cost.
+pub fn mem_record(cap: MemoryCapture, top: u64, capture_ms: u64) -> MemoryRecord {
+    let agg = aggregate_apps(cap.clone())
+    let aggs = Vec.new<AppAgg>()
+    for a in agg.aggs { aggs.push(a.clone()) }
+    aggs.sort_by(|a: AppAgg, b: AppAgg| -> std.Ordering {
+        b.rss.cmp(a.rss).then(std.text.cmp(a.name.clone(), b.name.clone())).then(std.text.cmp(a.path.clone(), b.path.clone()))
+    })
+    let cap_n = if top > MAX_TOP { MAX_TOP } else { top }
+    let apps = Vec.new<MemHistoryApp>()
+    for a in aggs {
+        if apps.len() >= cap_n { break }
+        apps.push(MemHistoryApp {
+            bundle: curfew.model.sanitize_max(a.bundle_id.clone(), 64u64),
+            name: curfew.model.sanitize_max(a.name.clone(), 64u64),
+            rss: a.rss,
+            procs: a.procs,
+            oldest: a.oldest_secs,
+        })
+    }
+    let procs_sorted = Vec.new<curfew.model.ProcFact>()
+    for p in cap.procs.clone() { procs_sorted.push(p.clone()) }
+    procs_sorted.sort_by(|a: curfew.model.ProcFact, b: curfew.model.ProcFact| -> std.Ordering {
+        b.rss_bytes.cmp(a.rss_bytes).then(a.pid.cmp(b.pid))
+    })
+    let procs = Vec.new<MemHistoryProc>()
+    for p in procs_sorted {
+        if procs.len() >= cap_n { break }
+        procs.push(MemHistoryProc { pid: p.pid, rss: p.rss_bytes })
+    }
+    let free_pct = mem_free_pct(cap.clone()).0
+    MemoryRecord {
+        kind: MEM_RECORD_KIND.clone(),
+        ts: cap.captured_at,
+        free_pct,
+        swap_used: cap.swap_used,
+        swap_total: cap.swap_total,
+        apps,
+        procs,
+        capture_ms,
+    }
+}
+
 // ---- the document ----
 
-/// Build the `curfew memory --json` document from measured facts. `top` caps
-/// the Apps and Processes rows (Services are listed whole); Totals always cover
-/// every captured process.
+/// Build the `curfew memory --json` document from measured facts with no
+/// history (M0 callers): same as `memory_doc_with_history` with no records.
 pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
+    memory_doc_with_history(cap, top, Vec.new<MemoryRecord>())
+}
+
+/// Build the `curfew memory --json` document from measured facts and witness
+/// memory records (M1). `top` caps the Apps and Processes rows (Services are
+/// listed whole); Totals always cover every captured process. When the history
+/// is trend-ready, an app present in the oldest observation and growing
+/// ≥25% and ≥200 MiB gains `mem.growing` (and `mem.app_restart_candidate`);
+/// otherwise no growth flag is fabricated.
+pub fn memory_doc_with_history(cap: MemoryCapture, top: u64, records: Vec<MemoryRecord>) -> MemoryDoc {
     let total = cap.total_ram
     let page = cap.page_size
     let pr = mem_pressure(cap.clone())
@@ -593,61 +910,36 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
         purgeable: cap.vm_purgeable_pages * page,
     }
 
+    // ---- history state (window, dedupe, readiness, oldest observation) ----
+    let cur_rec = mem_record(cap.clone(), MEM_RECORD_TOP, 0u64)
+    let hist_state = mem_history(records, cur_rec, cap.captured_at)
+    let hist = hist_state.info.clone()
+    let oldest_apps = if hist.ready && hist_state.observations.len() > 0u64 {
+        hist_state.observations[0].apps.clone()
+    } else {
+        Vec.new<MemHistoryApp>()
+    }
+
     // ---- per-app aggregation + process rows ----
-    let aggs = Vec.new<AppAgg>()
+    let agg = aggregate_apps(cap.clone())
+    let aggs = agg.aggs.clone()
+    let meta_missing = agg.meta_missing.clone()
     let proc_rows = Vec.new<MemoryProcRow>()
     let total_rss = 0u64
-    let meta_missing = Vec.new<str>()
     for p in cap.procs.clone() {
         total_rss += p.rss_bytes
         let bpath = mem_proc_app_path(p.clone())
-        let meta_opt = find_meta(cap.apps_meta.clone(), bpath.clone())
         let agg_name = "".clone()
         let agg_bid = "".clone()
         let agg_prot = false
         if bpath.len() > 0u64 {
-            match app_index(aggs.clone(), bpath.clone()) {
+            match agg_index_of(aggs.clone(), bpath.clone()) {
                 .Some(i) => {
-                    aggs[i].rss += p.rss_bytes
-                    aggs[i].procs += 1u64
-                    if p.age_secs > aggs[i].oldest_secs { aggs[i].oldest_secs = p.age_secs }
-                    if p.rss_bytes > aggs[i].largest_rss || (p.rss_bytes == aggs[i].largest_rss && p.pid < aggs[i].largest_pid) {
-                        aggs[i].largest_rss = p.rss_bytes
-                        aggs[i].largest_pid = p.pid
-                        aggs[i].largest_name = mem_proc_name(p.clone())
-                    }
-                    let a2 = aggs[i].clone()
-                    add_pid(mut a2, p.pid, p.rss_bytes)
-                    aggs[i] = a2.clone()
                     agg_name = aggs[i].name.clone()
                     agg_bid = aggs[i].bundle_id.clone()
                     agg_prot = aggs[i].protected
                 }
-                .None => {
-                    let m = match meta_opt.clone() { .Some(v) => v.clone(), .None => MemAppMeta {} }
-                    let have_meta = meta_opt is std.Option.Some(_)
-                    let nm = if m.name.len() > 0u64 { m.name.clone() } else { mem_bundle_name_of(bpath.clone()) }
-                    let prot = mem_is_protected_bundle(bpath.clone(), m.bundle_id.clone(), nm.clone())
-                    if !have_meta { meta_missing.push(bpath.clone()) }
-                    let a = AppAgg {
-                        path: bpath.clone(),
-                        name: nm.clone(),
-                        bundle_id: m.bundle_id.clone(),
-                        version: m.version.clone(),
-                        rss: p.rss_bytes,
-                        procs: 1u64,
-                        oldest_secs: p.age_secs,
-                        largest_pid: p.pid,
-                        largest_name: mem_proc_name(p.clone()),
-                        largest_rss: p.rss_bytes,
-                        protected: prot,
-                    }
-                    add_pid(mut a, p.pid, p.rss_bytes)
-                    aggs.push(a)
-                    agg_name = nm.clone()
-                    agg_bid = m.bundle_id.clone()
-                    agg_prot = prot
-                }
+                .None => ()
             }
         }
         let kind = if bpath.len() > 0u64 { "app".clone() } else { "none".clone() }
@@ -670,9 +962,15 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
         })
     }
 
-    // ---- app rows (growing is unavailable without history: empty samples) ----
+    // ---- app rows (mem.growing only from a ready history + oldest match) ----
     let app_rows = Vec.new<MemoryAppRow>()
     for a in aggs.clone() {
+        let growing = if hist.ready {
+            match mem_find_oldest_app(oldest_apps.clone(), a.bundle_id.clone(), a.name.clone()) {
+                .Some(old) => mem_growing_app(a.rss, old.rss),
+                .None => false,
+            }
+        } else { false }
         app_rows.push(MemoryAppRow {
             name: a.name.clone(),
             bundle_id: a.bundle_id.clone(),
@@ -686,7 +984,7 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
             largest_pid: a.largest_pid,
             largest_rss: a.largest_rss,
             pids: top_pids(a.pids.clone(), a.pid_rss.clone()),
-            flags: mem_app_flags(a.rss, total, mem_growing(Vec.new<MemSample>())),
+            flags: mem_app_flags(a.rss, total, growing),
             restart_kind: "app".clone(),
             restart_target: app_restart_target(a.bundle_id.clone()),
             protected: a.protected,
@@ -801,7 +1099,15 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
         apps: apps_top,
         processes: procs_top,
         services: svcs_top,
-        history: HistoryDoc { available: false, samples: 0u64, note: HISTORY_NOTE.clone() },
+        history: HistoryDoc {
+            available: hist.available,
+            ready: hist.ready,
+            samples: hist.samples,
+            window_secs: hist.window_secs,
+            span_secs: hist.span_secs,
+            latest_age_secs: hist.latest_age_secs,
+            note: hist.note.clone(),
+        },
         totals,
         errors,
         notes,

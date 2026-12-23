@@ -1,0 +1,2 @@
+{"kind":"memory","ts":1797939600,"free_pct":54,"swap_used":1417873981,"swap_total":2147483648,"apps":[{"bundle":"com.example.aurora","name":"Aurora","rss":838860800,"procs":2,"oldest":3600}],"procs":[],"capture_ms":77}
+{"kind":"memory","ts":1797940200,"free_pct":54,"swap_used":1417873981,"swap_total":2147483648,"apps":[{"bundle":"com.example.aurora","name":"Aurora","rss":891289600,"procs":2,"oldest":3600}],"procs":[],"capture_ms":70}

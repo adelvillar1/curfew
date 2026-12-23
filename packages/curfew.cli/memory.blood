@@ -71,7 +71,8 @@ pub fn render_memory(doc: curfew.memory.MemoryDoc) -> Vec<str> {
         out.push("  ${s.label} · pid ${s.pid} · ${fmt_bytes(s.rss)} · ${flags_txt(s.flags.clone())} · ${restart_txt(s.restart_kind.clone(), s.restart_target.clone())}${prot}".clone())
     }
     let hist = if doc.history.available {
-        "available · ${doc.history.samples} samples".clone()
+        let ready = if doc.history.ready { "ready".clone() } else { "not ready".clone() };
+        "available · ${doc.history.samples} sample(s) in ${doc.history.window_secs}s window · ${ready} · span ${doc.history.span_secs}s · latest ${doc.history.latest_age_secs}s old · ${doc.history.note}".clone()
     } else {
         doc.history.note.clone()
     }
