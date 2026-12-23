@@ -1081,3 +1081,80 @@ pub fn mcp_exit_code(doc: McpDoc) -> u8 {
     if doc.counts.review > 0u64 || doc.errors.len() > 0u64 { return 1u8 }
     0u8
 }
+
+// ---------------------------------------------------------------- MCP view filters (N4)
+// The MCP view's chips and local search are pure predicates over the N2 server
+// entries so they are unit-tested without the UI. Chip keys:
+//   all · running · in_use · review · configured_idle · disabled
+// `review` is the model's Review flag (Broken / Orphaned / Disabled);
+// `configured_idle` is the Configured idle status only (never "unused").
+// Search is an ASCII-folded substring over name/command/args/URL/status/owner/
+// harness chips/config paths/notes. No secrets are present in these fields.
+
+pub fn mcp_view_filter_ok(e: McpServerEntry, filter: str) -> bool {
+    if filter == "" || filter == "all" { return true }
+    if filter == "running" { return e.running }
+    if filter == "in_use" { return e.status == MV_IN_USE }
+    if filter == "review" { return e.review }
+    if filter == "configured_idle" { return e.status == MV_CONFIGURED_IDLE }
+    if filter == "disabled" { return e.status == MV_DISABLED }
+    false
+}
+
+pub fn mcp_view_query_ok(e: McpServerEntry, query: str) -> bool {
+    let q = fold_ascii(query.trim())
+    if q.len() == 0u64 { return true }
+    let hay = fold_ascii("${e.name} ${e.command} ${e.url} ${e.status} ${e.rule} ${e.owner} ${e.install_source} ${e.transport} ${e.warning}".clone())
+    if hay.contains(q.clone()) { return true }
+    for a in e.args.clone() { if fold_ascii(a.clone()).contains(q.clone()) { return true } }
+    for u in e.used_by.clone() {
+        if fold_ascii("${u.harness} ${u.source} ${u.detail}".clone()).contains(q.clone()) { return true }
+    }
+    for r in e.config_refs.clone() {
+        if fold_ascii("${r.harness} ${r.path} ${r.name}".clone()).contains(q.clone()) { return true }
+    }
+    for n in e.notes.clone() { if fold_ascii(n.clone()).contains(q.clone()) { return true } }
+    false
+}
+
+pub fn mcp_view_matches(e: McpServerEntry, filter: str, query: str) -> bool {
+    mcp_view_filter_ok(e.clone(), filter) && mcp_view_query_ok(e, query)
+}
+
+/// Indices into `doc.servers` matching the chip + local search, in inventory order.
+pub fn mcp_view_indices(doc: McpDoc, filter: str, query: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..doc.servers.len() {
+        if mcp_view_matches(doc.servers[i].clone(), filter.clone(), query.clone()) { out.push(i) }
+    }
+    out
+}
+
+/// Config harnesses referencing this server, unique and sorted (the `--from`
+/// choices for a shared server; observed-only harnesses such as DSH are not
+/// editable and are excluded here).
+pub fn mcp_view_cfg_harnesses(e: McpServerEntry) -> Vec<str> {
+    let raw = Vec.new<str>()
+    for r in e.config_refs.clone() { raw.push(r.harness.clone()) }
+    let out = Vec.new<str>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= raw.len() { break }
+        let best = 0u64
+        let have = false
+        for i in 0..raw.len() {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else if std.text.cmp(raw[i].clone(), raw[best].clone()) is .Less {
+                best = i
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        if !out.contains(raw[best].clone()) { out.push(raw[best].clone()) }
+        continue(n + 1u64)
+    }
+    out
+}

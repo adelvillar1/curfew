@@ -1,0 +1,371 @@
+/// N4 view-layer data tests (no UI): Startup/MCP view filters + local search over the
+/// N0/N2 fixture documents, Startup fixture preview from an inventory item (same guards
+/// and commands as N1 startup_plan, no tool calls, no journal), and the MCP QA-home
+/// capture path (fixture configs seeded in TempDir, relocated ps fixture, N2 live
+/// config readers, N3 uninstall preview) with no host facts and no store writes.
+namespace curfew.tests
+
+fn sv4_doc() -> curfew.model.StartupDoc needs { std.sys.Fs } {
+    curfew.model.startup_doc(curfew.scan.collect_startup_fixture("fixtures/startup".clone()), "all".clone())
+}
+
+fn sv4_item(doc: curfew.model.StartupDoc, label: str) -> Option<curfew.model.StartupItem> {
+    for it in doc.items {
+        if it.label == label { return .Some(it.clone()) }
+    }
+    .None
+}
+
+fn sv4_need(doc: curfew.model.StartupDoc, label: str) -> curfew.model.StartupItem fails { MissingItem } {
+    match sv4_item(doc, label.clone()) {
+        .Some(it) => it,
+        .None => fail MissingItem {},
+    }
+}
+
+fn sv4_count(doc: curfew.model.StartupDoc, filter: str, query: str) -> u64 {
+    curfew.model.startup_view_indices(doc, filter.clone(), query.clone()).len()
+}
+
+fn mc4_doc() -> curfew.model.McpDoc needs { std.sys.Fs } {
+    curfew.model.mcp_doc(curfew.scan.collect_mcp_fixture("fixtures/mcp".clone()), "all".clone())
+}
+
+fn mc4_entry(doc: curfew.model.McpDoc, name: str) -> curfew.model.McpServerEntry fails { MissingItem } {
+    for e in doc.servers {
+        if e.name == name { return e.clone() }
+    }
+    fail MissingItem {}
+}
+
+fn mc4_count(doc: curfew.model.McpDoc, filter: str, query: str) -> u64 {
+    curfew.model.mcp_view_indices(doc, filter.clone(), query.clone()).len()
+}
+
+fn sv4_replace_all(s: str, needle: str, repl: str) -> str {
+    if needle.len() == 0u64 { return s.clone() }
+    let out = ""
+    let pos = 0u64
+    loop {
+        if pos > s.len() { break }
+        match std.text.find_sub_in(s, pos, s.len(), needle) {
+            .Some(at) => {
+                out = "${out}${s[pos..at]}${repl}"
+                pos = at + needle.len()
+            }
+            .None => {
+                out = "${out}${s[pos..s.len()]}"
+                break
+            }
+        }
+    }
+    out
+}
+
+fn sv4_read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path.clone())?
+}
+
+/// Seed a TempDir home from fixtures/mcp with `/Users/owner` rewritten to the temp
+/// home: harness configs at their canonical paths, existence placeholders for every
+/// fixture exists.txt path, and the install dirs (placeholders). The fixture ps text
+/// is relocated the same way by the caller.
+fn sv4_seed_qa_home(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let home = "${base}/home".clone()
+    let cfg = "fixtures/mcp/config".clone()
+    let hermes = sv4_replace_all(sv4_read("${cfg}/hermes/config.yaml".clone())?, "/Users/owner".clone(), home.clone())
+    plant("${home}/.hermes/config.yaml".clone(), hermes)
+    let codex = sv4_replace_all(sv4_read("${cfg}/codex/config.toml".clone())?, "/Users/owner".clone(), home.clone())
+    plant("${home}/.codex/config.toml".clone(), codex)
+    let oc = sv4_replace_all(sv4_read("${cfg}/opencode/opencode.json".clone())?, "/Users/owner".clone(), home.clone())
+    plant("${home}/.config/opencode/opencode.json".clone(), oc)
+    let claude = sv4_replace_all(sv4_read("${cfg}/claude/claude.json".clone())?, "/Users/owner".clone(), home.clone())
+    plant("${home}/.claude.json".clone(), claude)
+    let cset = sv4_read("${cfg}/claude/settings.json".clone())?
+    plant("${home}/.claude/settings.json".clone(), cset)
+    let exists = sv4_read("fixtures/mcp/exists.txt".clone())?
+    for line in exists.lines() {
+        let p = sv4_replace_all(line.trim().clone(), "/Users/owner".clone(), home.clone())
+        if p.starts_with("${home}/") { plant(p.clone(), "#!/bin/sh\n".clone()) }
+    }
+    plant("${home}/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli".clone(), "#!/bin/sh\n".clone())
+    plant("${home}/.local/share/wordcraft-cli/0.18.1/wordcraft-cli".clone(), "#!/bin/sh\n".clone())
+    plant("${home}/.local/share/deckcraft-cli/0.18.1/deckcraft-cli".clone(), "#!/bin/sh\n".clone())
+    plant("${home}/.local/share/gridcraft-cli/0.19.1/gridcraft-cli".clone(), "#!/bin/sh\n".clone())
+    home
+}
+
+// ---- Startup view filters ----
+
+test "startup view: chip filters over the fixture inventory are exact and disjoint by predicate" {
+    provide { std.sys.Host } {
+        let doc = sv4_doc()
+        assert doc.items.len() == 41u64
+        assert sv4_count(doc.clone(), "all".clone(), "".clone()) == 41u64
+        assert sv4_count(doc.clone(), "login".clone(), "".clone()) == 8u64
+        assert sv4_count(doc.clone(), "user".clone(), "".clone()) == 23u64
+        assert sv4_count(doc.clone(), "system".clone(), "".clone()) == 6u64
+        assert sv4_count(doc.clone(), "running".clone(), "".clone()) == 4u64
+        assert sv4_count(doc.clone(), "review".clone(), "".clone()) == 8u64
+        assert sv4_count(doc.clone(), "disabled".clone(), "".clone()) == 4u64
+        // The review chip is exactly Retired app / Restart loop / Orphaned (model Review flag).
+        let rev = curfew.model.startup_view_indices(doc.clone(), "review".clone(), "".clone())
+        for i in rev.clone() {
+            let it = doc.items[i]
+            assert it.review
+            assert it.verdict == "Retired app" || it.verdict == "Restart loop" || it.verdict == "Orphaned"
+        }        // Unknown filter string never matches all (fail closed).
+        assert sv4_count(doc.clone(), "bogus".clone(), "".clone()) == 0u64
+        // Disabled chip: both plist-flag and launchctl-disabled rows.
+        let dis = curfew.model.startup_view_indices(doc.clone(), "disabled".clone(), "".clone())
+        let seen_flag = false
+        let seen_lc = false
+        for i in dis.clone() {
+            if doc.items[i].label == "local.disabled-agent" { seen_flag = true }
+            if doc.items[i].label == "local.launchctl-disabled" { seen_lc = true }
+        }
+        assert seen_flag && seen_lc
+        // System-wide rows are all Admin required and inspect-only in the fixture.
+        for i in curfew.model.startup_view_indices(doc.clone(), "system".clone(), "".clone()) {
+            assert doc.items[i].scope == "system"
+            assert doc.items[i].verdict == "Admin required" && doc.items[i].inspect_only
+        }
+    }
+}
+
+test "startup view: local search is ASCII-folded substring over measured item fields" {
+    provide { std.sys.Host } {
+        let doc = sv4_doc()
+        let hits = curfew.model.startup_view_indices(doc.clone(), "all".clone(), "CURFEW".clone())
+        assert hits.len() >= 2u64
+        let has_legacy = false
+        let has_self = false
+        for i in hits {
+            if doc.items[i].label == "com.adelvillar1.curfew-menubar" { has_legacy = true }
+            if doc.items[i].label == "dev.curfew.self" { has_self = true }
+        }
+        assert has_legacy && has_self
+        let rh = curfew.model.startup_view_indices(doc.clone(), "all".clone(), "restart-head".clone())
+        assert rh.len() == 1u64
+        let ri = rh[0]
+        assert doc.items[ri].label == "com.dsh.restart-head-once"
+        // Search combines with the chip (AND): the fixture restart-head-once is in Review.
+        assert sv4_count(doc.clone(), "review".clone(), "restart-head".clone()) == 1u64
+        assert sv4_count(doc.clone(), "running".clone(), "restart-head".clone()) == 0u64
+        assert sv4_count(doc.clone(), "all".clone(), "zzz-no-such".clone()) == 0u64
+        // Search matches plist/owner fields too (hermes bundles).
+        assert sv4_count(doc.clone(), "all".clone(), "nousresearch".clone()) == 2u64
+    }
+}
+
+// ---- Startup fixture preview (N1 plan shape, pure) ----
+
+test "startup fixture preview: legacy Curfew disable is allowed with exact warning and command, no tool call" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n4-sv-prev")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = curfew.exec.store_at("${td.path()}/store".clone(), "/Users/owner".clone())
+        let doc = sv4_doc()
+        let legacy = sv4_need(doc.clone(), "com.adelvillar1.curfew-menubar".clone())?
+        let d = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, legacy.clone())
+        assert !d.refused
+        assert d.action == "Disable" && d.mode == "dry-run"
+        assert d.label == "com.adelvillar1.curfew-menubar"
+        assert d.verdict == "Retired app" && d.rule == "startup.retired_app"
+        assert d.warning.contains("legacy 0.2.1 label")
+        assert d.commands.len() == 2u64
+        assert d.commands[0] == "/bin/launchctl disable gui/501/com.adelvillar1.curfew-menubar"
+        assert d.commands[1] == "/bin/launchctl bootout gui/501/com.adelvillar1.curfew-menubar"
+        assert d.reversible && d.reversible_by == "curfew startup enable com.adelvillar1.curfew-menubar"
+        assert d.notes.len() > 0u64 && d.notes[d.notes.len() - 1u64].contains("fixture preview")
+        assert curfew.exec.startup_action_exit_code(d.clone()) == 0u8
+        // Preview writes nothing: the store directory does not exist after planning.
+        let wrote = try { std.sys.Fs.exists(store.root.clone())? } catch { std.sys.IoError { .. } => false }
+        assert !wrote
+        // Enable / quarantine previews: legacy is loaded, so enable is just `enable`
+        // (bootstrap skipped note); an unloaded disabled agent gets enable + bootstrap.
+        let en = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Enable, legacy.clone())
+        assert !en.refused && en.commands.len() == 1u64
+        assert en.commands[0] == "/bin/launchctl enable gui/501/com.adelvillar1.curfew-menubar"
+        let en_note = false
+        for n in en.notes { if n.contains("bootstrap skipped") { en_note = true } }
+        assert en_note
+        let dis_item = sv4_need(doc.clone(), "local.disabled-agent".clone())?
+        let en2 = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Enable, dis_item.clone())
+        assert !en2.refused && en2.commands.len() == 2u64
+        assert en2.commands[0] == "/bin/launchctl enable gui/501/local.disabled-agent"
+        assert en2.commands[1] == "/bin/launchctl bootstrap gui/501 /Users/owner/Library/LaunchAgents/local.disabled-agent.plist"
+        let q = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, legacy.clone())
+        assert !q.refused && q.reversible
+        assert q.notes[q.notes.len() - 1u64].contains("fixture preview")
+        let warned = false
+        for w in q.warnings { if w.contains("restore returns") { warned = true } }
+        assert warned
+    }
+}
+
+test "startup fixture preview: guards mirror N1 (hermes, apple, curfew self, admin, unregistered, uid 0, login)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n4-sv-guards")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = curfew.exec.store_at("${td.path()}/store".clone(), "/Users/owner".clone())
+        let doc = sv4_doc()
+        let hermes = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "ai.hermes.gateway".clone())?)
+        assert hermes.refused && hermes.refusal == "refused:protected-hermes" && curfew.exec.startup_action_exit_code(hermes) == 4u8
+        let apple = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "com.apple.some-agent".clone())?)
+        assert apple.refused && apple.refusal == "refused:protected-apple"
+        let self_item = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "dev.curfew.self".clone())?)
+        assert self_item.refused && self_item.refusal == "refused:protected-curfew-self"
+        let admin = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "com.microsoft.OneDriveStandaloneUpdater".clone())?)
+        assert admin.refused && admin.refusal == "refused:admin-required" && admin.commands.len() == 0u64
+        let unreg = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "com.example.mystery".clone())?)
+        assert unreg.refused && unreg.refusal == "refused:unregistered" && curfew.exec.startup_action_exit_code(unreg) == 6u8
+        // Unregistered Hermes label is protected-hermes (prefix guard precedes unregistered).
+        let unreg_h = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "application.com.nousresearch.hermes-bundled.111.222".clone())?)
+        assert unreg_h.refused && unreg_h.refusal == "refused:protected-hermes"
+        let uid0 = curfew.exec.startup_preview_from_item(store.clone(), 0u32, curfew.exec.StartupAct.Disable, sv4_need(doc.clone(), "local.agent-config-backup".clone())?)
+        assert uid0.refused && uid0.refusal == "refused:root-not-allowed"
+        // Login item removal: exact System Events delete command + non-reversible warning.
+        let li = sv4_need(doc.clone(), "Otter".clone())?
+        let lr = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, li.clone())
+        assert !lr.refused && lr.action == "LoginRemove"
+        assert lr.commands.len() == 1u64 && lr.commands[0].contains("delete login item \"Otter\"")
+        assert !lr.reversible
+        let warned = false
+        for w in lr.warnings { if w.contains("not auto-reversible") { warned = true } }
+        assert warned
+        // Login-remove on an agent item refuses; disable on a login item refuses.
+        let wrong1 = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, sv4_need(doc.clone(), "local.agent-config-backup".clone())?)
+        assert wrong1.refused && wrong1.refusal == "refused:wrong-kind"
+        let wrong2 = curfew.exec.startup_preview_from_item(store.clone(), 501u32, curfew.exec.StartupAct.Disable, li.clone())
+        assert wrong2.refused && wrong2.refusal == "refused:wrong-kind"
+        // The preview never creates the store or a journal.
+        let wrote = try { std.sys.Fs.exists(store.root.clone())? } catch { std.sys.IoError { .. } => false }
+        assert !wrote
+    }
+}
+
+// ---- MCP view filters ----
+
+test "mcp view: chip filters over the fixture inventory are exact" {
+    provide { std.sys.Host } {
+        let doc = mc4_doc()
+        assert doc.servers.len() == 18u64
+        assert mc4_count(doc.clone(), "all".clone(), "".clone()) == 18u64
+        assert mc4_count(doc.clone(), "running".clone(), "".clone()) == 13u64
+        assert mc4_count(doc.clone(), "in_use".clone(), "".clone()) == 10u64
+        assert mc4_count(doc.clone(), "review".clone(), "".clone()) == 3u64
+        assert mc4_count(doc.clone(), "configured_idle".clone(), "".clone()) == 2u64
+        assert mc4_count(doc.clone(), "disabled".clone(), "".clone()) == 1u64
+        assert mc4_count(doc.clone(), "bogus".clone(), "".clone()) == 0u64
+        // Review = Disabled / Orphaned / Broken only; Configured idle is never review or unused.
+        let rev = curfew.model.mcp_view_indices(doc.clone(), "review".clone(), "".clone())
+        for i in rev.clone() {
+            let st = doc.servers[i].status.clone()
+            assert st == "Disabled" || st == "Orphaned" || st == "Broken"
+        }
+        let idle = curfew.model.mcp_view_indices(doc.clone(), "configured_idle".clone(), "".clone())
+        for i in idle.clone() { assert doc.servers[i].status == "Configured idle" && !doc.servers[i].review }
+        // Shared config harness list (the `--from` choices) excludes observed-only DSH.
+        let pdf = mc4_entry(doc.clone(), "pdfcraft".clone())?
+        let hs = curfew.model.mcp_view_cfg_harnesses(pdf.clone())
+        assert hs.len() == 1u64 && hs[0] == "hermes"
+        let wwjd = mc4_entry(doc.clone(), "wwjd".clone())?
+        let wh = curfew.model.mcp_view_cfg_harnesses(wwjd)
+        assert wh.len() == 1u64 && wh[0] == "hermes"
+        let only_obs = mc4_entry(doc.clone(), "blend1".clone())?
+        assert curfew.model.mcp_view_cfg_harnesses(only_obs).len() == 0u64
+    }
+}
+
+test "mcp view: local search matches server, harness chip, status and config, and combines with chips" {
+    provide { std.sys.Host } {
+        let doc = mc4_doc()
+        let pdf = curfew.model.mcp_view_indices(doc.clone(), "all".clone(), "PDFCRAFT".clone())
+        assert pdf.len() == 1u64
+        let pi = pdf[0]
+        assert doc.servers[pi].name == "pdfcraft"
+        let dsh = curfew.model.mcp_view_indices(doc.clone(), "all".clone(), "dsh".clone())
+        assert dsh.len() >= 5u64
+        for i in dsh { assert curfew.model.mcp_view_query_ok(doc.servers[i].clone(), "dsh".clone()) }
+        let remote = mc4_count(doc.clone(), "all".clone(), "tinyfish".clone())
+        assert remote == 1u64
+        let rev = curfew.model.mcp_view_indices(doc.clone(), "review".clone(), "loop".clone())
+        assert rev.len() == 1u64
+        let ri = rev[0]
+        assert doc.servers[ri].status == "Orphaned"
+        assert mc4_count(doc.clone(), "running".clone(), "loop".clone()) == 1u64
+        assert mc4_count(doc.clone(), "in_use".clone(), "loop".clone()) == 0u64
+        assert mc4_count(doc.clone(), "all".clone(), "zzz-no-such".clone()) == 0u64
+    }
+}
+
+// ---- MCP QA home: fixture configs in TempDir, N2 readers, N3 preview ----
+
+test "mcp QA fixture home: TempDir home gives the fixture counts and a real N3 uninstall preview" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n4-mcp-home")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let home = sv4_seed_qa_home(base.clone())?
+        let ps = sv4_replace_all(sv4_read("fixtures/mcp/ps.txt".clone())?, "/Users/owner".clone(), home.clone())
+        let lc = sv4_read("fixtures/mcp/launchctl_list.txt".clone())?
+        let exists_raw = sv4_read("fixtures/mcp/exists.txt".clone())?
+        let exists = Vec.new<str>()
+        for line in exists_raw.lines() { exists.push(sv4_replace_all(line.trim().clone(), "/Users/owner".clone(), home.clone())) }
+        let cap = curfew.scan.collect_mcp_fixture_home(home.clone(), exists.clone(), home.clone(), 501u32, 1797940800u64, "curfew-fixture-mac".clone(), ps.clone(), lc.clone())
+        let doc = curfew.model.mcp_doc(cap.clone(), "all".clone())
+        let fix = mc4_doc()
+        assert doc.servers.len() == fix.servers.len()
+        assert doc.counts.running == fix.counts.running
+        assert doc.counts.running_servers == fix.counts.running_servers
+        assert doc.counts.harnesses == fix.counts.harnesses
+        assert doc.counts.config_entries == fix.counts.config_entries
+        assert doc.counts.shared == fix.counts.shared
+        assert doc.counts.review == fix.counts.review
+        assert doc.counts.in_use == fix.counts.in_use
+        assert doc.counts.configured_idle == fix.counts.configured_idle
+        assert doc.counts.remote_idle == fix.counts.remote_idle
+        assert doc.counts.disabled == fix.counts.disabled
+        assert doc.counts.orphaned == fix.counts.orphaned
+        assert doc.counts.broken == fix.counts.broken
+        let pdf = mc4_entry(doc.clone(), "pdfcraft".clone())?
+        assert pdf.status == "In use" && pdf.shared && pdf.running
+        assert pdf.install_source == "user-local (~/.local/share/pdfcraft-cli)"
+        // Every QA path stays under the TempDir home (no host path is read or shown).
+        for c in cap.configs.clone() { assert c.config_path.starts_with(home.clone()) }
+        for p in cap.procs.clone() { assert !p.command.contains("/Users/alejandrodelvillar") }
+        // N3 preview for pdfcraft from hermes: exact backup, one pid, shared warning, no store write.
+        let store = curfew.exec.store_at("${base}/store".clone(), home.clone())
+        let req = curfew.exec.McpUninstallReq { server: "pdfcraft".clone(), from: ["hermes".clone()], all: false, stop: false, quarantine_install: false }
+        let plan = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), req)
+        assert !plan.refused && plan.ok
+        assert plan.harnesses.len() == 1u64 && plan.harnesses[0] == "hermes"
+        assert plan.backups.len() == 1u64 && plan.backups[0].path == "${home}/.hermes/config.yaml"
+        assert plan.pids.len() == 1u64 && plan.pids[0] == 87750u32
+        let shared_warn = false
+        for w in plan.warnings.clone() { if w.contains("shared by dsh, hermes") { shared_warn = true } }
+        assert shared_warn
+        let dsh_note = false
+        for n in plan.notes.clone() { if n.contains("dsh also runs this server") { dsh_note = true } }
+        assert dsh_note
+        assert plan.install_dir == "${home}/.local/share/pdfcraft-cli/0.22.0"
+        assert !plan.install_quarantine
+        let wrote = try { std.sys.Fs.exists(store.root.clone())? } catch { std.sys.IoError { .. } => false }
+        assert !wrote
+        // Shared server without a selector refuses (same N3 guard).
+        let no_sel = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), curfew.exec.McpUninstallReq { server: "pdfcraft".clone(), from: Vec.new<str>(), all: false, stop: false, quarantine_install: false })
+        assert no_sel.refused && no_sel.refusal == "refused:select-harness"
+        // Observed-only server refuses config-readonly; orphan previews stop-only when --stop is given.
+        let obs = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), curfew.exec.McpUninstallReq { server: "blend1".clone(), from: ["dsh".clone()], all: false, stop: false, quarantine_install: false })
+        assert obs.refused && obs.refusal == "refused:config-readonly"
+        let orphan = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), curfew.exec.McpUninstallReq { server: "loop".clone(), from: Vec.new<str>(), all: false, stop: true, quarantine_install: false })
+        assert !orphan.refused && orphan.ok && orphan.pids.len() == 1u64 && orphan.pids[0] == 9000u32 && orphan.qid == ""
+        // App-managed server refuses (never signals launchd/app-owned processes).
+        let bridge = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), curfew.exec.McpUninstallReq { server: "bridge".clone(), from: Vec.new<str>(), all: true, stop: false, quarantine_install: false })
+        assert bridge.refused && bridge.refusal == "refused:app-managed"
+        // Still nothing written by any preview.
+        let wrote2 = try { std.sys.Fs.exists(store.root.clone())? } catch { std.sys.IoError { .. } => false }
+        assert !wrote2
+    }
+}

@@ -1222,6 +1222,145 @@ pub fn startup_plan(ctx: curfew.model.ScanContext, store: Store, uid: u32, act: 
     doc
 }
 
+/// Fixture/QA preview from one N0 inventory item (N4): the same pure guards
+/// (root / label / Apple / Hermes / Curfew self / unregistered / /Library admin
+/// / login-item name) and the same plan builder as `startup_plan`, but it reads
+/// no plist, spawns no launchctl/osascript and never writes a journal. Live
+/// mode never calls this: the app calls `startup_plan` / `startup_apply`.
+pub fn startup_preview_from_item(store: Store, uid: u32, act: StartupAct, item: curfew.model.StartupItem) -> StartupActionDoc {
+    let st = TargetState {}
+    let note = "fixture preview: computed from the inventory item with the same guards and commands as startup_plan (no launchctl/System Events call); apply is not part of this preview".clone()
+    if uid == 0u32 {
+        let doc = refused_doc(act, item.label.clone(), st.clone(), store.clone(), "refused:root-not-allowed".clone(), "Curfew never runs as root (uid 0 refused)".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if act is StartupAct.LoginRemove {
+        if item.kind != "login_item" {
+            let doc = refused_doc(act, item.label.clone(), st.clone(), store.clone(), "refused:wrong-kind".clone(), "login-remove applies to a login item only".clone())
+            doc.notes.push(note)
+            return doc
+        }
+        let name = if item.name.len() > 0u64 { item.name.clone() } else { item.label.clone() }
+        st.kind = "login_item".clone()
+        st.scope = "login".clone()
+        st.is_login = true
+        st.name = name.clone()
+        st.label = name.clone()
+        if !valid_login_name(name.clone()) {
+            let doc = refused_doc(act, name.clone(), st.clone(), store.clone(), "refused:invalid-login-name".clone(), "login item name must be non-empty, <=255 bytes, with no control chars, quotes or backslashes".clone())
+            doc.notes.push(note)
+            return doc
+        }
+        if contains_ci(name.clone(), "hermes".clone()) || contains_ci(item.owner_app.clone(), "hermes".clone())
+            || item.owner_app.contains("/.hermes/") || item.owner.contains("hermes") {
+            let doc = refused_doc(act, name.clone(), st.clone(), store.clone(), "refused:protected-hermes".clone(), "Hermes-owned login item is protected; never modified".clone())
+            doc.notes.push(note)
+            return doc
+        }
+        if name.starts_with("com.apple.") || item.owner_app.starts_with("/System/") {
+            let doc = refused_doc(act, name.clone(), st.clone(), store.clone(), "refused:protected-apple".clone(), "Apple login item is protected".clone())
+            doc.notes.push(note)
+            return doc
+        }
+        if name == "Curfew" || name.starts_with("dev.curfew.") || item.owner_app.contains("/Curfew.app") {
+            let doc = refused_doc(act, name.clone(), st.clone(), store.clone(), "refused:protected-curfew-self".clone(), "Curfew v2 self login item is protected".clone())
+            doc.notes.push(note)
+            return doc
+        }
+        st.found = true
+        st.program = item.program.clone()
+        st.owner = item.owner.clone()
+        st.owner_app = item.owner_app.clone()
+        st.loaded = true
+        st.running = false
+        st.pid = .None
+        st.rss_bytes = 0u64
+        st.verdict = item.verdict.clone()
+        st.rule = item.rule.clone()
+        st.warning = item.warning.clone()
+        st.state = item.state.clone()
+        for n in item.notes.clone() { push_unique_str(mut st.notes, n.clone()) }
+        if item.warning.len() > 0u64 { push_unique_str(mut st.warnings, item.warning.clone()) }
+        push_unique_str(mut st.notes, "login item (System Events list)".clone())
+        let doc = startup_build_plan_doc(act, name.clone(), st.clone(), uid, store.clone(), "".clone(), "".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    let target = if item.label.len() > 0u64 { item.label.clone() } else { item.name.clone() }
+    st.kind = "agent".clone()
+    st.scope = if item.scope.len() > 0u64 { item.scope.clone() } else { "user".clone() }
+    st.label = target.clone()
+    st.name = if item.name.len() > 0u64 { item.name.clone() } else { target.clone() }
+    if !valid_label(target.clone()) {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:invalid-label".clone(), "label must be 1-255 chars of [A-Za-z0-9._-]".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    let target_low = contains_ci(target.clone(), "hermes".clone())
+    if target.starts_with("com.apple.") || target.starts_with("application.com.apple.") {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:protected-apple".clone(), "Apple job is protected".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if target.starts_with("ai.hermes.") || target.starts_with("com.nousresearch.hermes") || target.starts_with("application.com.nousresearch.hermes") || target_low {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:protected-hermes".clone(), "Hermes-owned job is protected; never modified".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if target.starts_with("dev.curfew.") || target == "dev.curfew.app" {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:protected-curfew-self".clone(), "Curfew v2 self job is protected".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if item.kind == "unregistered" {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:unregistered".clone(), "loaded launchd label with no plist in scanned dirs — inspect only".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if item.scope == "system" {
+        let reason = if item.plist_path.len() > 0u64 { "/Library job (${item.plist_path}) is Admin required; Curfew never uses root".clone() } else { "/Library job is Admin required; Curfew never uses root".clone() }
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:admin-required".clone(), reason)
+        doc.notes.push(note)
+        return doc
+    }
+    if item.kind != "agent" {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:wrong-kind".clone(), "${item.kind} items are not changed by startup ${startup_act_verb(act.clone())}".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    if item.verdict == curfew.model.SV_PROTECTED {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:protected".clone(), "Protected startup item is never modified (${item.rule})".clone())
+        doc.notes.push(note)
+        return doc
+    }
+    st.found = true
+    st.plist_path = item.plist_path.clone()
+    st.program = item.program.clone()
+    st.args_raw = item.args.clone()
+    st.args_display = item.args.clone()
+    st.loaded = item.loaded
+    st.running = item.running
+    st.pid = item.pid.clone()
+    st.rss_bytes = item.rss_bytes
+    st.runs = item.runs.clone()
+    st.last_exit = item.last_exit.clone()
+    st.disabled = item.disabled
+    st.plist_disabled_flag = false
+    st.run_at_load = std.text.find_sub_in(item.trigger.clone(), 0u64, item.trigger.len(), "RunAtLoad") is .Some(_)
+    st.verdict = item.verdict.clone()
+    st.rule = item.rule.clone()
+    st.warning = item.warning.clone()
+    st.owner = item.owner.clone()
+    st.owner_app = item.owner_app.clone()
+    st.state = item.state.clone()
+    for n in item.notes.clone() { push_unique_str(mut st.notes, n.clone()) }
+    if item.warning.len() > 0u64 { push_unique_str(mut st.warnings, item.warning.clone()) }
+    let doc = startup_build_plan_doc(act, target.clone(), st.clone(), uid, store.clone(), "".clone(), "".clone())
+    doc.notes.push(note)
+    doc
+}
+
 // ---- apply (journal intent -> act -> verify -> journal outcome) ----
 
 fn append_intent(store: Store, seq: u64, entry_id: str, action: str, plan_json: str) -> AppendRes needs { std.sys.Fs, std.sys.Clock } {

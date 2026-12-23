@@ -838,3 +838,46 @@ pub fn startup_exit_code(doc: StartupDoc, login_denied: bool) -> u8 {
     if unregistered > 0u64 { return 6u8 }
     0u8
 }
+
+// ---------------------------------------------------------------- Startup view filters (N4)
+// The Startup view's chips and local search are pure predicates over the N0
+// inventory items so they are unit-tested without the UI. Chip keys:
+//   all · login · user · system · running · review · disabled
+// `review` is the model's Review flag (Retired app / Restart loop / Orphaned);
+// `disabled` is the Disabled flag (plist or launchctl). Search is an
+// ASCII-folded substring over the item's measured fields (no guess).
+
+pub fn startup_view_filter_ok(it: StartupItem, filter: str) -> bool {
+    if filter == "" || filter == "all" { return true }
+    if filter == "login" { return it.kind == "login_item" }
+    if filter == "user" { return it.scope == "user" && it.kind == "agent" }
+    if filter == "system" { return it.scope == "system" }
+    if filter == "running" { return it.running }
+    if filter == "review" { return it.review }
+    if filter == "disabled" { return it.disabled || it.verdict == SV_DISABLED }
+    false
+}
+
+pub fn startup_view_query_ok(it: StartupItem, query: str) -> bool {
+    let q = fold_ascii(query.trim())
+    if q.len() == 0u64 { return true }
+    let hay = fold_ascii("${it.label} ${it.name} ${it.plist_path} ${it.program} ${it.owner} ${it.owner_app} ${it.kind} ${it.scope} ${it.state} ${it.verdict} ${it.rule} ${it.trigger}".clone())
+    if hay.contains(q.clone()) { return true }
+    for a in it.args.clone() {
+        if fold_ascii(a.clone()).contains(q.clone()) { return true }
+    }
+    false
+}
+
+pub fn startup_view_matches(it: StartupItem, filter: str, query: str) -> bool {
+    startup_view_filter_ok(it.clone(), filter) && startup_view_query_ok(it, query)
+}
+
+/// Indices into `doc.items` matching the chip + local search, in inventory order.
+pub fn startup_view_indices(doc: StartupDoc, filter: str, query: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..doc.items.len() {
+        if startup_view_matches(doc.items[i].clone(), filter.clone(), query.clone()) { out.push(i) }
+    }
+    out
+}

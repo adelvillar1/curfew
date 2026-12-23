@@ -546,8 +546,13 @@ fn mcp_json_part(text: str, harness: str, path: str, root_key: str, present: boo
 }
 
 fn mcp_configs_live(home: str, pwd: str) -> McpConfigLoad needs { std.sys.Fs } {
+    mcp_configs_live_with_exists(home, pwd, .None)
+}
+
+/// Same N2 readers over the canonical `$HOME` config paths; `exists` replaces
+/// filesystem existence checks when supplied (fixture-style determinism for QA).
+fn mcp_configs_live_with_exists(home: str, pwd: str, exists: Option<Vec<str>>) -> McpConfigLoad needs { std.sys.Fs } {
     let load = McpConfigLoad {}
-    let exists: Option<Vec<str>> = .None
 
     // Hermes YAML
     let hermes_path = "${home}/.hermes/config.yaml".clone()
@@ -929,6 +934,21 @@ pub fn collect_mcp_inputs(home: str, pwd: str, uid: u32, captured_at: u64, hostn
         configs: load.configs.clone(), notes: load.notes.clone(), errors: load.errors.clone(),
     }
     inp.notes.push("capture: explicit inputs (no subprocesses, no host facts)".clone())
+    assemble_mcp(inp)
+}
+
+/// QA fixture-home capture (N4): reads the harness configs under an explicit
+/// `home` (a TempDir seeded from fixtures/mcp) with the same N2 readers, while
+/// command/script existence is decided against the supplied `exists_lines`
+/// (relocated fixture exists.txt) instead of the host filesystem. No
+/// subprocesses, no host paths, nothing written.
+pub fn collect_mcp_fixture_home(home: str, exists_lines: Vec<str>, pwd: str, uid: u32, captured_at: u64, hostname: str, ps_text: str, launchctl_list: str) -> curfew.model.McpCapture needs { std.sys.Fs } {
+    let load = mcp_configs_live_with_exists(home.clone(), pwd.clone(), .Some(exists_lines.clone()))
+    let inp = McpInput {
+        home: home.clone(), uid, captured_at, hostname: hostname.clone(), ps_text: ps_text.clone(), launchctl_list: launchctl_list.clone(),
+        configs: load.configs.clone(), notes: load.notes.clone(), errors: load.errors.clone(),
+    }
+    inp.notes.push("capture: QA fixture home ${home} (seeded from fixtures, explicit exists list, no subprocesses, no host facts)".clone())
     assemble_mcp(inp)
 }
 
