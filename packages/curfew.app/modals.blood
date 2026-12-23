@@ -536,6 +536,15 @@ fn restart_modal_title(s: State) -> str {
 }
 
 fn restart_modal_meta(s: State, d: curfew.exec.RestartActionDoc) -> str {
+    if s.restart_ask_block.len() > 0u64 || d.action == "" {
+        // Blocked / not planned yet: name the blocked target, never claim a plan.
+        if s.restart_ask_kind == "service" {
+            let lbl = if s.restart_ask_label.len() > 0u64 { s.restart_ask_label.clone() } else { s.restart_ask_target.clone() }
+            return "launchd user service · ${lbl}".clone()
+        }
+        if s.restart_ask_name.len() > 0u64 { return "app · ${s.restart_ask_name} · ${s.restart_ask_target}".clone() }
+        return "app · ${s.restart_ask_target}".clone()
+    }
     if s.restart_ask_kind == "service" {
         let label = if d.label.len() > 0u64 { d.label.clone() } else { s.restart_ask_label.clone() }
         let domain = if d.domain.len() > 0u64 { d.domain.clone() } else { "gui/<uid>/${label}".clone() }
@@ -543,7 +552,7 @@ fn restart_modal_meta(s: State, d: curfew.exec.RestartActionDoc) -> str {
         return "launchd user service · ${domain}".clone()
     }
     if d.app.len() > 0u64 && d.count > 0u64 {
-        return "app · ${d.bundle_id} · ${numer(d.count, "process")} · ${fmt_bytes(d.rss)} · oldest ${d.oldest_secs}s".clone()
+        return "app · ${d.bundle_id} · ${numer(d.count, "proc")} · ${fmt_bytes(d.rss)} · oldest ${d.oldest_secs}s".clone()
     }
     if d.bundle_id.len() > 0u64 { return "app · ${d.bundle_id}".clone() }
     "${s.restart_ask_target} · planning the preview…".clone()
@@ -590,7 +599,7 @@ fn restart_outcome_text(d: curfew.exec.RestartActionDoc, p: Pal, sk: Skins, char
 }
 
 fn restart_body_rows(s: State, d: curfew.exec.RestartActionDoc, chars: u64) -> u64 {
-    if s.restart_ask_block.len() > 0u64 { return wrap_rows("Protected — ${restart_block_word(s.restart_ask_block.clone())}: ${restart_block_reason(s.restart_ask_block.clone())}", chars, 99u64) + 2u64 }
+    if s.restart_ask_block.len() > 0u64 { return wrap_rows("Protected — ${restart_block_reason(s.restart_ask_block.clone())}", chars, 99u64) + 2u64 }
     let planning = s.restart_planning || (d.action == "" && !s.restart_busy && !s.restart_done)
     if planning { return 1u64 }
     if d.refused { return wrap_rows("Refused — ${d.refusal}: ${d.reason}", chars, 99u64) + 2u64 }
@@ -602,7 +611,7 @@ fn restart_body_rows(s: State, d: curfew.exec.RestartActionDoc, chars: u64) -> u
     let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
     for i in 0..capn { rows = rows + wrap_rows("note: ${d.notes[i]}", chars, 3u64) }
     rows = rows + wrap_rows("Not reversible — ${d.reversible_by}", chars, 2u64)
-    rows = rows + wrap_rows(restart_guard_text(), chars, 2u64)
+    rows = rows + wrap_rows(restart_guard_text(), chars, 3u64)
     if s.memory_from_fixture { rows = rows + 1u64 }
     if s.restart_done { rows = rows + 8u64 }
     rows
@@ -650,7 +659,7 @@ pub fn restart_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                     v.scroll("rbody", ui.Box { w: .Fill, h: .Hug, max_h: body_cap, gap: 6.0 }) { mut v =>
                         if blocked {
                             let code = s.restart_ask_block.clone()
-                            info_box(mut v, p, "rprot", "Protected — ${restart_block_word(code.clone())}: ${restart_block_reason(code.clone())}", chars, true)
+                            info_box(mut v, p, "rprot", "Protected — ${restart_block_reason(code.clone())}", chars, true)
                             v.text("rprot2", "No restart action is offered for this target: Curfew never restarts Hermes, itself, system apps or system services. Nothing is changed.", sk.tiny_muted)
                         } else if planning {
                             v.text("rplan", "Planning the exact preview through the restart planner…", sk.small_muted)
@@ -683,7 +692,7 @@ pub fn restart_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                                 v.text("rcmdmore", "… and ${cm}", sk.tiny_muted)
                             }
                             wrap_emit(mut v, "rrev", "Not reversible — ${d.reversible_by}", chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, p.amber))
-                            wrap_emit(mut v, "rguard", restart_guard_text(), chars, 2u64, sk.mono_tiny)
+                            wrap_emit(mut v, "rguard", restart_guard_text(), chars, 3u64, sk.mono_tiny)
                             let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
                             for i in 0..capn { wrap_emit(mut v, "rn${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
                             if d.notes.len() > capn {

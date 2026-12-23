@@ -525,7 +525,7 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
                 } else { "".clone() },
                 .None => if rkind == "service" { curfew.exec.restart_service_ui_block(svc_label.clone(), true, pr.pid) } else { "".clone() },
             }
-            let src_txt = if pr.app.len() > 0u64 { pr.app.clone() } else if svc_label.len() > 0u64 { "launchd · ${svc_label}" } else { "standalone process".clone() }
+            let src_txt = if pr.app.len() > 0u64 { pr.app.clone() } else if svc_label.len() > 0u64 { "launchd".clone() } else { "standalone process".clone() }
             v.grid("prow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
                 v.on_click(msg(.PickMemProc, i))
                 v.text_box("c0", "${pr.pid}", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))

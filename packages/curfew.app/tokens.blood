@@ -266,7 +266,7 @@ pub fn restart_block_word(code: str) -> str {
 /// Longer, human reason for a restart refusal code (same source of truth as the
 /// exec guard; the modal shows the exec doc's own reason line when it has one).
 pub fn restart_block_reason(code: str) -> str {
-    if code == "refused:protected-hermes" { return "Hermes runtime is protected — Curfew never restarts the Hermes app or its gateway service".clone() }
+    if code == "refused:protected-hermes" { return "Curfew never restarts Hermes (the app or its gateway service)".clone() }
     if code == "refused:protected-curfew-self" { return "Curfew never restarts itself".clone() }
     if code == "refused:protected-system" { return "Apple system apps under /System are never restarted".clone() }
     if code == "refused:protected-apple" { return "Finder, Dock, WindowServer, SystemUIServer, Control Center and com.apple.* apps are never restarted".clone() }
