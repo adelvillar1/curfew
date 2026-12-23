@@ -75,12 +75,12 @@ All rules live in `packages/curfew.model` (pure, no I/O); no model decides anyth
 - **Ports**: owner process → Keep; PID-1 listener with exactly one claiming launchd job →
   socket job; two or more claims → stays `launchd` (ambiguous); loaded-not-running job →
   dead job; no owner → unowned.
-- **Disk precedence**: protected → live-held → temp-scratch >48 h no owner (`ClearNow`
+- **Disk precedence**: protected → write-intent live-held (held paths carved Keep; read-only advisory) → temp-scratch >48 h no owner (`ClearNow`
   beats `Regenerable`; boundary at 48 h stays `Keep`) → regenerable → disposable → build
   stale/warm → worktree dirty/clean → session history/live/Hermes (0 bytes, never counted
   or swept) → unlabeled cache → keep. Protected set: `~/.hermes/**`, Curfew store, `/System`,
   `/usr`, app bundles, `.git`, current session cwd (real directory under `$HOME` only),
-  `~/.ssh`, live-held, symlink escapes.
+  `~/.ssh`, write-held subtrees, symlink escapes.
 - **Apps**: `Normal` only when not running, not `/System/`, not a package manager, not
   protected; null Spotlight date renders `Never`; only bundle-id (`certain`) residue is
   moved; name-only residue is noted and left in place.
@@ -145,7 +145,7 @@ or Homebrew-managed apps, or running apps; remote-access changes; network/TLS/mo
 calls; model-driven or automatic actions; notarization/distribution; cross-platform
 support; menubar item. Known limitations and open issues are tracked as KI entries in
 `docs/known-issues.md` — notably the cold-scan time on the owner's host (KI-6/KI-12),
-shallow rescan cache (KI-13), whole-root live-held disk (KI-9), thin session attribution
+shallow rescan cache (KI-13), whole-root live-held fallback residual (KI-9 resolved, KI-66), thin session attribution
 without witness (KI-11), QA-only env overrides (KI-31) and `scan --store` absence (KI-47).
 
 ## Links

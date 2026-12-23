@@ -193,7 +193,7 @@ running → `port.dead_job`; no owner → `port.unowned`; owner missing → `por
 
 ### 3.5 Disk precedence and path safety
 
-`disk_item` precedence: protected set → live-held → temp-scratch precedence (temp root,
+`disk_item` precedence: protected set → write-intent live-held → temp-scratch precedence (temp root,
 older than 48 h, no owner ⇒ `ClearNow` beats `Regenerable`; exactly 48 h stays Keep) →
 regenerable → disposable → build stale/warm → worktree dirty/clean → session
 history/live/Hermes(0 bytes) → unlabeled cache → keep. Rules emitted:
@@ -203,10 +203,23 @@ history/live/Hermes(0 bytes) → unlabeled cache → keep. Rules emitted:
 `disk.protected:<reason>` (`hermes-protected`, `curfew-store`, `system`, `usr`,
 `app-bundle`, `git`, `current-session-cwd`, `ssh`, `live-held`).
 
+Live-held (KI-9, burn-down C) is **write-intent, subtree-scoped**: one lsof pass runs
+`-nP -F pcfan` and parses the `a` access mode per name (`w`/`u`, or a missing/unknown mode
+fail-safe, is a write holder; `r` and blank mapped/cwd/txt are read-only advisory only and
+never change a verdict, selection or totals). The collector carves existing write-held
+paths out of the root as `Keep / disk.protected:live-held` rows (`<id>:held:<n>`, bytes
+measured by the walker, holder pids and path in the note) and subtracts those bytes from
+the root; the root item stays `Regenerable`/`ClearNow`, carries `evidence.held_paths`, and
+safe-delete (`remove_tree_keeping`) removes siblings while preserving every held path.
+Quarantine/uninstall planning refuses an item with `held_paths`; apply re-checks. Roots
+with >16 write-held paths, a held path equal to the root, or unscoped write intent (no
+existing path) keep the whole-root safe fallback (KI-66). Read-only holders are named in
+the evidence note (`held open read by pid … (advisory, not write intent)`).
+
 Protected refusals: `~/.hermes/**` (owner ruling: never counted or swept), the Curfew store
 (`~/Library/Application Support/Curfew`), `/System`, `/usr`, app bundles, `.git`, current
 session cwd (only when it is a real directory under `$HOME` — `protects_cwd`, KI-15),
-`~/.ssh`, live-held roots. Path safety (`path_is_safe`, `is_selectable`) refuses relative
+`~/.ssh`, and write-held subtrees/rows. Path safety (`path_is_safe`, `is_selectable`) refuses relative
 paths, `..`, protected paths, and symlink escapes (resolved through `SymlinkFact`). Every
 `Regenerable`/`Review` disk row carries its rule and a rebuild/restore cost
 (`rebuild_cost`). `totals.reconcile` proves the four byte buckets and counts match the items.
@@ -550,10 +563,10 @@ longest labels (`System · protected`, `Package manager`) stay on one line (KI-2
 Clock labels: `fmt_hm`/`fmt_day` (`tokens.blood`) render **UTC** deliberately — `std.time`
 exposes UTC civil time only and no `localtime_r` FFI binding is declared; timestamps are
 therefore timezone-stable across hosts/scans. Local-time conversion is recorded in KI-18.
-The Disk inspector has no "held open by" line: disk items do carry `evidence.file_holders`,
-but any held disk item is `disk.protected:live-held` → verdict Keep → excluded from the
-Digest buckets/`disk_rows`, so no selectable Disk row has holders (Processes inspector
-lists file holders; KI-18).
+The Disk inspector shows holder pids and held paths from `evidence.note`/`evidence.file_holders`:
+a carved root row stays in the Digest with `evidence.held_paths` and a note naming the
+write holder and preserved subtree; carved held rows are `Keep / disk.protected:live-held`
+and read-only holders are advisory text in the note (KI-9).
 
 ### 8.1 Packaging (`scripts/package-app.sh`)
 
@@ -610,7 +623,7 @@ No root, no network, no notarization.
   `~/Library/Application Support/Curfew/scan-cache.json` (KI-13).
 - Known issues: `docs/known-issues.md` (KI-1..KI-56). Open items include the cold-scan host
   timing (KI-6/KI-12), TCC permission-denied leaves lowering totals (KI-7), whole-root
-  live-held disk flipping (KI-9), shallow rescan cache (KI-13), UI polling/tick caveats
+  live-held disk fallback (KI-9 resolved, KI-66 residual), shallow rescan cache (KI-13), UI polling/tick caveats
   (KI-16/53), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
   root-detection noise and size-cap path (KI-46), packaging
   replacement behavior (KI-49/56), doc/rule notes (KI-51..55), app-state label duplicated
@@ -628,6 +641,6 @@ No root, no network, no notarization.
   `--env` dump, no process actions beyond reaping a guard-approved orphan.
 - Never touches `~/.hermes/**`, the Curfew store (except its own journal/quarantine/cache/
   witness files), `/System`, `/usr`, `.git`, app bundles other than an eligible uninstall,
-  the current session cwd subtree, `~/.ssh`, or live-held roots.
+  the current session cwd subtree, `~/.ssh`, or write-held subtrees (read-only holders are advisory).
 - Out of scope (plan): quiet-mode stopping, menubar item, notarization/distribution,
   model-driven actions, witr's multi-OS/container/root scope.
