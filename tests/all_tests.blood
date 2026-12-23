@@ -1,0 +1,389 @@
+/// M5a2 `curfew all`: filter AND/OR, listening/source/since/parent/warnings,
+/// summary reconciliation, tree nesting, summary+tree, JSON goldens, exit matrix.
+namespace curfew.tests
+
+fn all_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load_file("fixtures/why/corpus.json")?
+}
+
+fn sources_of(names: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for n in names { out.push(n.clone()) }
+    out
+}
+
+fn pids_of(rows: Vec<curfew.model.AllProcessRow>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for r in rows { out.push(r.pid) }
+    out
+}
+
+fn row_of(rows: Vec<curfew.model.AllProcessRow>, pid: u32) -> Option<curfew.model.AllProcessRow> {
+    for r in rows {
+        if r.pid == pid { return .Some(r.clone()) }
+    }
+    .None
+}
+
+fn all_since(dur_secs: u64, epoch: u64, raw: str) -> curfew.model.AllFilters {
+    curfew.model.AllFilters { since_raw: raw.clone(), since_secs: dur_secs, since_epoch: epoch }
+}
+
+// ---- filters: same filter OR, different filters AND ----
+
+test "all filters: repeatable --source is OR within the filter, different filters AND" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let both = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {
+            sources: sources_of(["shell".clone(), "ssh".clone()]),
+        })
+        assert pids_of(both.clone()) == [920u32, 921u32, 1000u32, 1001u32, 1002u32, 1004u32]
+        assert both.len() == 6u64
+
+        // same filter OR minus a second filter AND: --source ssh --source shell --warnings
+        let ssh_only = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {
+            sources: sources_of(["ssh".clone()]),
+        })
+        assert pids_of(ssh_only.clone()) == [920u32, 921u32]
+        let ssh_warned = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {
+            sources: sources_of(["ssh".clone()]), warnings_only: true,
+        })
+        assert pids_of(ssh_warned) == [920u32]
+
+        // source init + warnings: every init process carries no_supervisor
+        let init_warned = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {
+            sources: sources_of(["init".clone()]), warnings_only: true,
+        })
+        assert pids_of(init_warned.clone()) == [900u32, 1003u32, 1010u32, 1020u32, 1030u32]
+
+        // listening AND source shell: only the node server holds a port
+        let listen_shell = curfew.model.all_rows(c, curfew.model.AllFilters {
+            sources: sources_of(["shell".clone()]), listening: true,
+        })
+        assert pids_of(listen_shell) == [1001u32]
+    }
+}
+
+test "all filters: --listening keeps processes holding a listening port" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let rows = curfew.model.all_rows(c, curfew.model.AllFilters { listening: true })
+        // pid 1 owns the two socket-job port facts, pid 1001 the plain listener
+        assert pids_of(rows.clone()) == [1u32, 1001u32]
+        let row = row_of(rows, 1001u32)
+        match row {
+            .Some(r) => assert r.ports == [4242u16],
+            .None => assert false
+        }
+    }
+}
+
+test "all filters: --since duration is age, epoch is start time, bad values are refused" {
+    provide { std.sys.SystemFs } {
+        let h1 = curfew.model.parse_since("1h".clone())
+        assert h1.ok && !h1.epoch && h1.value == 3600u64
+        assert curfew.model.parse_since("30s".clone()).value == 30u64
+        assert curfew.model.parse_since("5m".clone()).value == 300u64
+        assert curfew.model.parse_since("2d".clone()).value == 172800u64
+        assert curfew.model.parse_since("1w".clone()).value == 604800u64
+        let ep = curfew.model.parse_since("1797940800".clone())
+        assert ep.ok && ep.epoch && ep.value == 1797940800u64
+        // empty / zero / unknown unit / negative / bare word are invalid, never match-all
+        assert !curfew.model.parse_since("".clone()).ok
+        assert !curfew.model.parse_since("   ".clone()).ok
+        assert !curfew.model.parse_since("0".clone()).ok
+        assert !curfew.model.parse_since("0s".clone()).ok
+        assert !curfew.model.parse_since("5x".clone()).ok
+        assert !curfew.model.parse_since("-5m".clone()).ok
+        assert !curfew.model.parse_since("soon".clone()).ok
+
+        let c = all_fixture()?
+        // age <= 3600: 901 (100 s), 1003 (2000 s), 1004 (3000 s)
+        let recent = curfew.model.all_rows(c.clone(), all_since(3600u64, 0u64, "1h".clone()))
+        assert pids_of(recent) == [901u32, 1003u32, 1004u32]
+        // start_time >= 205: 1020 (210), 1030 (220)
+        let since_t = curfew.model.all_rows(c, all_since(0u64, 205u64, "205".clone()))
+        assert pids_of(since_t) == [1020u32, 1030u32]
+    }
+}
+
+test "all filters: --parent matches descendants directly and through others" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let direct = Vec.new<u32>()
+        direct.push(1001u32)
+        // 1001 -> 1002 -> 1004 (grandchild through 1002)
+        let kids = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: direct.clone() })
+        assert pids_of(kids) == [1002u32, 1004u32]
+
+        let root = Vec.new<u32>()
+        root.push(1000u32)
+        let tree = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: root })
+        assert pids_of(tree) == [1001u32, 1002u32, 1004u32]
+
+        // repeatable --parent is OR: two roots in one filter
+        let two = Vec.new<u32>()
+        two.push(900u32)
+        two.push(1030u32)
+        let both = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: two })
+        assert pids_of(both) == [901u32]
+
+        // the parents themselves never match as their own children
+        let selfp = Vec.new<u32>()
+        selfp.push(1030u32)
+        assert curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: selfp }).len() == 0u64
+        // no such pid: no matches (never match-all)
+        let none = Vec.new<u32>()
+        none.push(999999u32)
+        assert curfew.model.all_rows(c, curfew.model.AllFilters { parents: none }).len() == 0u64
+    }
+}
+
+test "all filters: --warnings keeps only processes with review reasons" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let all = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {})
+        let warned = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { warnings_only: true })
+        let expect = 0u64
+        for r in all.clone() { if r.warnings.len() > 0u64 { expect += 1u64 } }
+        assert warned.len() == expect
+        assert expect == 9u64
+        for r in warned.clone() { assert r.warnings.len() > 0u64 }
+        // warnings never change the verdict or the rule
+        for r in all { assert r.verdict != "" && r.rule != "" }
+    }
+}
+
+// ---- rows, summary, tree ----
+
+test "all rows: PID order, source, warnings, verdict and rule" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let rows = curfew.model.all_rows(c, curfew.model.AllFilters {})
+        assert rows.len() == 18u64
+        assert pids_of(rows.clone()) == [1u32, 900u32, 901u32, 910u32, 920u32, 921u32, 930u32, 931u32, 940u32, 941u32, 1000u32, 1001u32, 1002u32, 1003u32, 1004u32, 1010u32, 1020u32, 1030u32]
+
+        match row_of(rows.clone(), 910u32) {
+            .Some(r) => {
+                assert r.source == "launchd" && r.source_name == "dev.owner.sync"
+                assert r.warnings == ["name_mismatch".clone()]
+                assert r.verdict == "Keep" && r.rule == "proc.launchd_service"
+            }
+            .None => assert false
+        }
+        match row_of(rows.clone(), 1010u32) {
+            .Some(r) => {
+                assert r.source == "init"
+                assert r.warnings == ["no_supervisor".clone()]
+                assert r.verdict == "ClearNow" && r.rule == "proc.orphan_clear"
+            }
+            .None => assert false
+        }
+        match row_of(rows.clone(), 1001u32) {
+            .Some(r) => assert r.verdict == "Keep" && r.rule == "proc.session_owned" && r.ports == [4242u16],
+            .None => assert false
+        }
+        // --short view carries PPID and ParentExited
+        let short = curfew.model.all_short_rows(rows.clone())
+        assert short.len() == 18u64
+        assert short[0].pid == 1u32 && short[0].ppid is std.Option.Some(0u32)
+        assert !short[0].parent_exited
+    }
+}
+
+test "all summary: counts, PIDs, warning PIDs and commands reconcile with the rows" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let rows = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {})
+        let groups = curfew.model.all_summary(rows.clone())
+        let sum = 0u64
+        let all_pids = Vec.new<u32>()
+        let warn_pids = Vec.new<u32>()
+        for g in groups.clone() {
+            sum += g.count
+            assert g.count == g.pids.len()
+            assert g.count > 0u64 && g.commands.len() > 0u64
+            for p in g.pids.clone() {
+                assert !all_pids.contains(p)
+                all_pids.push(p)
+            }
+            for p in g.warning_pids.clone() {
+                assert g.pids.contains(p) && !warn_pids.contains(p)
+                warn_pids.push(p)
+            }
+        }
+        assert sum == rows.len()
+        assert all_pids.len() == rows.len()
+        let expect_warn = 0u64
+        for r in rows.clone() { if r.warnings.len() > 0u64 { expect_warn += 1u64 } }
+        assert warn_pids.len() == expect_warn
+        // largest group first; the init group holds the five adopted processes
+        assert groups[0].kind == "init" && groups[0].name == "init" && groups[0].count == 5u64
+        assert groups[0].pids == [900u32, 1003u32, 1010u32, 1020u32, 1030u32]
+        assert groups[0].commands == ["Calc".clone(), "root-helper".clone(), "second-tool".clone(), "syslogd".clone(), "tail".clone()]
+        let shell_n = 0u64
+        for g in groups.clone() { if g.kind == "shell" { shell_n += 1u64 } }
+        assert shell_n == 1u64
+    }
+}
+
+test "all tree: forest roots are matched processes whose parent is not matched" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let rows = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {})
+        let forest = curfew.model.all_forest(rows.clone())
+        // single root (pid 1) holds the whole fixture tree
+        assert forest.len() == 1u64
+        assert forest[0].pid == 1u32 && forest[0].source == "unknown"
+        assert forest[0].children.len() == 10u64
+        // find 1000 -> 1001 -> 1002 -> 1004 (grandchild depth 3)
+        let n1000 = false
+        for child in forest[0].children.clone() {
+            if child.pid == 1000u32 {
+                assert child.source == "shell"
+                assert child.children.len() == 1u64
+                let c1 = child.children[0].clone()
+                assert c1.pid == 1001u32
+                assert c1.children.len() == 1u64
+                let c2 = c1.children[0].clone()
+                assert c2.pid == 1002u32 && c2.children.len() == 1u64
+                assert c2.children[0].pid == 1004u32 && c2.children[0].children.len() == 0u64
+            }
+        }
+        assert !n1000
+
+        // filtering to --parent 1000 re-roots the forest at 1001
+        let root_pid = Vec.new<u32>()
+        root_pid.push(1000u32)
+        let sub_rows = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: root_pid })
+        let sub = curfew.model.all_forest(sub_rows)
+        assert sub.len() == 1u64 && sub[0].pid == 1001u32
+        assert sub[0].children.len() == 1u64 && sub[0].children[0].pid == 1002u32
+    }
+}
+
+test "all summary + tree: the Tree document nests the same nodes and sources" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let doc = curfew.model.all_doc_tree(c.clone(), curfew.model.AllFilters {})
+        assert doc.total == 18u64
+        assert doc.tree.len() == 1u64
+        assert doc.tree[0].pid == 1u32
+        assert doc.tree[0].children.len() == 10u64
+        // the shell node keeps its source and warnings list
+        let shell = doc.tree[0].children.clone()
+        for n in shell {
+            if n.pid == 1000u32 { assert n.source == "shell" && n.warnings.len() == 0u64 }
+        }
+        // the same builder backs --tree and --summary --tree (spec: one Tree shape)
+        let again = curfew.model.all_doc_tree(c, curfew.model.AllFilters {})
+        assert std.json.encode(doc) == std.json.encode(again)
+    }
+}
+
+// ---- exit codes ----
+
+test "all exit codes: 0 clean, 1 warnings, 2 no matches, 3 permission, 6 unknown" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let clean_p = Vec.new<u32>()
+        clean_p.push(1000u32)
+        let clean = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: clean_p })
+        assert curfew.model.all_exit_code(clean, false) == 0u8
+
+        let all = curfew.model.all_rows(c.clone(), curfew.model.AllFilters {})
+        assert curfew.model.all_exit_code(all, false) == 1u8
+
+        let none = Vec.new<u32>()
+        none.push(999999u32)
+        let empty = curfew.model.all_rows(c.clone(), curfew.model.AllFilters { parents: none })
+        assert curfew.model.all_exit_code(empty.clone(), false) == 2u8
+        // a partial collector run is 1, never "no matches"
+        assert curfew.model.all_exit_code(empty, true) == 1u8
+
+        // 6: one unknown-source process with no warnings (pid 901, child of 900)
+        let p900 = Vec.new<u32>()
+        p900.push(900u32)
+        let unknown = curfew.model.all_rows(c, curfew.model.AllFilters { parents: p900 })
+        assert pids_of(unknown.clone()) == [901u32]
+        assert unknown[0].source == "unknown" && unknown[0].warnings.len() == 0u64
+        assert curfew.model.all_exit_code(unknown, false) == 6u8
+
+        // 3: a matched process whose parent exists but is unreadable
+        let p1 = curfew.model.ProcFact { pid: 1, ppid: 0, uid: 0, command: "/sbin/launchd", exe: "/sbin/launchd", start_time: 0 }
+        let p50 = curfew.model.ProcFact { pid: 50, ppid: 1, uid: 501, command: "/bin/zsh -l", exe: "/bin/zsh", start_time: 10, parent_unreadable: true }
+        let syn = curfew.model.Corpus { processes: [p1, p50] }
+        let rows = curfew.model.all_rows(syn, curfew.model.AllFilters {})
+        let unreadable = row_of(rows.clone(), 50u32)
+        match unreadable {
+            .Some(r) => assert r.parent_unreadable,
+            .None => assert false
+        }
+        assert curfew.model.all_exit_code(rows, false) == 3u8
+    }
+}
+
+// ---- JSON contract goldens ----
+
+test "all JSON contract: Processes golden and round trip" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let doc = curfew.model.all_doc_processes(c, curfew.model.AllFilters {})
+        let got = std.json.encode(doc)
+        let golden = std.sys.Fs.read_text("fixtures/all_contract_processes.golden")?
+        assert got == golden.trim()
+        assert got.contains("\"CapturedAt\":") && got.contains("\"Hostname\":")
+        assert got.contains("\"Version\":") && got.contains("\"BootedAt\":")
+        assert got.contains("\"Total\":18") && got.contains("\"Filters\":")
+        assert got.contains("\"Processes\":[") && got.contains("\"Errors\":") && got.contains("\"Notes\":")
+        assert !got.contains("\"Sources\":") && !got.contains("\"Tree\":")
+        let dec = std.json.decode<curfew.model.AllDocProcesses>(got.clone())?
+        assert std.json.encode(dec) == got
+    }
+}
+
+test "all JSON contract: short golden (--source shell --source ssh) and round trip" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let f = curfew.model.AllFilters { sources: sources_of(["shell".clone(), "ssh".clone()]) }
+        let doc = curfew.model.all_doc_short(c, f)
+        let got = std.json.encode(doc)
+        let golden = std.sys.Fs.read_text("fixtures/all_contract_short.golden")?
+        assert got == golden.trim()
+        assert got.contains("\"Source\":[\"shell\",\"ssh\"]")
+        assert got.contains("\"Total\":6")
+        assert got.contains("\"PID\":920") && got.contains("\"ParentExited\":false")
+        let dec = std.json.decode<curfew.model.AllDocShort>(got.clone())?
+        assert std.json.encode(dec) == got
+    }
+}
+
+test "all JSON contract: summary golden replaces Processes with Sources" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let doc = curfew.model.all_doc_summary(c, curfew.model.AllFilters {})
+        let got = std.json.encode(doc)
+        let golden = std.sys.Fs.read_text("fixtures/all_contract_summary.golden")?
+        assert got == golden.trim()
+        assert got.contains("\"Sources\":[") && !got.contains("\"Processes\":") && !got.contains("\"Tree\":")
+        assert got.contains("\"Type\":\"init\",\"Name\":\"init\",\"Count\":5")
+        assert got.contains("\"WarningPIDs\":[") && got.contains("\"Commands\":[")
+        let dec = std.json.decode<curfew.model.AllDocSummary>(got.clone())?
+        assert std.json.encode(dec) == got
+    }
+}
+
+test "all JSON contract: tree golden replaces Processes with Tree" {
+    provide { std.sys.SystemFs } {
+        let c = all_fixture()?
+        let doc = curfew.model.all_doc_tree(c, curfew.model.AllFilters {})
+        let got = std.json.encode(doc)
+        let golden = std.sys.Fs.read_text("fixtures/all_contract_tree.golden")?
+        assert got == golden.trim()
+        assert got.contains("\"Tree\":[") && !got.contains("\"Processes\":") && !got.contains("\"Sources\":")
+        assert got.contains("\"PID\":1,\"Command\":\"/sbin/launchd\"")
+        assert got.contains("\"Children\":[")
+        let dec = std.json.decode<curfew.model.AllDocTree>(got.clone())?
+        assert std.json.encode(dec) == got
+    }
+}

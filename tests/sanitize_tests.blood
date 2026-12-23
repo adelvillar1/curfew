@@ -7,6 +7,32 @@ fn c1_csi() -> str { std.text.from_scalar(0x9Bu32) }
 fn zwsp() -> str { std.text.from_scalar(0x200Bu32) }
 fn rlo() -> str { std.text.from_scalar(0x202Eu32) }
 fn bom() -> str { std.text.from_scalar(0xFEFFu32) }
+fn lsep() -> str { std.text.from_scalar(0x2028u32) }
+fn lri() -> str { std.text.from_scalar(0x2066u32) }
+fn alm() -> str { std.text.from_scalar(0x61Cu32) }
+
+fn hostile_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load_file("fixtures/all/corpus_hostile.json")?
+}
+
+/// Raw control bytes (C0, DEL) or a C1 sequence in UTF-8 form.
+fn raw_control(s: str) -> bool {
+    let at = 0u64
+    while at < s.len() {
+        let b = s.byte(at)
+        if b < 0x20u8 || b == 0x7Fu8 { return true }
+        if b == 0xC2u8 && at + 1u64 < s.len() {
+            let b2 = s.byte(at + 1u64)
+            if b2 >= 0x80u8 && b2 <= 0x9Fu8 { return true }
+        }
+        at += 1u64
+    }
+    false
+}
+
+fn has_line_break(s: str) -> bool {
+    s.contains("\n".clone()) || s.contains(lsep())
+}
 
 test "sanitize: C0, DEL and C1 controls are escaped, never passed through" {
     let red = "${esc()}[31mred"
@@ -18,4 +44,113 @@ test "sanitize: C0, DEL and C1 controls are escaped, never passed through" {
     assert curfew.model.sanitize_text("line1\nline2") == "line1\\x0aline2"
     assert curfew.model.sanitize_text("tab\there") == "tab\\x09here"
     assert curfew.model.sanitize_text("nul\u{0}byte") == "nul\\x00byte"
+}
+
+test "sanitize: zero-width, bidi, separators and BOM are escaped" {
+    assert curfew.model.sanitize_text("a${zwsp()}b") == "a\\u200bb"
+    assert curfew.model.sanitize_text("a${rlo()}b") == "a\\u202eb"
+    assert curfew.model.sanitize_text("a${bom()}b") == "a\\ufeffb"
+    assert curfew.model.sanitize_text("a${lsep()}b") == "a\\u2028b"
+    assert curfew.model.sanitize_text("a${lri()}b") == "a\\u2066b"
+    assert curfew.model.sanitize_text("a${alm()}b") == "a\\u061cb"
+    assert !raw_control(curfew.model.sanitize_text("${esc()}${c1_csi()}${zwsp()}${rlo()}${bom()}${lsep()}${lri()}${alm()}"))
+}
+
+test "sanitize: clean UTF-8 passes through, the pass is idempotent, long text is capped" {
+    let clean = "Café — ok 日本語 /Users/owner/bin/tool --flag=1"
+    assert curfew.model.sanitize_text(clean.clone()) == clean
+    let hostile = "${esc()}[31m${rlo()}${zwsp()}odd${bom()}"
+    let once = curfew.model.sanitize_text(hostile.clone())
+    assert curfew.model.sanitize_text(once.clone()) == once
+
+    let long = std.text.repeat("A", 4000u64)
+    let capped = curfew.model.sanitize_text(long.clone())
+    assert capped.len() == 512u64
+    assert capped.ends_with("...".clone())
+    assert curfew.model.sanitize_text(capped.clone()) == capped
+    assert !raw_control(curfew.model.sanitize_max("${esc()}${long}", 16u64))
+    assert curfew.model.sanitize_max("${long}", 16u64) == "AAAAAAAAAAAAA..."
+}
+
+test "sanitize: hostile why output is safe in terminal and JSON, PID intact" {
+    provide { std.sys.SystemFs } {
+        let c = hostile_fixture()?
+        let r = curfew.model.why_report(c, curfew.model.WhyAsk {
+            target: "pid:2001".clone(), pid: 2001u32, file: "".clone(), holders: Vec.new<u32>(),
+            ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+        })
+        let lines = curfew.cli.render_why_report(r.clone())
+        let saw_escape_text = false
+        for line in lines.clone() {
+            assert !raw_control(line.clone())
+            assert !has_line_break(line.clone())
+            if line.contains("\\x1b") { saw_escape_text = true }
+        }
+        assert saw_escape_text
+        assert lines[0].contains("pid:2001")
+
+        let got = std.json.encode(curfew.cli.sanitize_why_report(r))
+        assert !raw_control(got.clone())
+        assert !got.contains(esc())
+        assert !got.contains(zwsp()) && !got.contains(rlo()) && !got.contains(bom())
+        assert got.contains("\\x1b")
+        assert got.contains("\"PID\":2001")
+    }
+}
+
+test "sanitize: hostile all output is capped, escaped and safe in terminal and JSON" {
+    provide { std.sys.SystemFs } {
+        let c = hostile_fixture()?
+        let rows = curfew.model.all_rows_safe(c.clone(), curfew.model.AllFilters {})
+        assert rows.len() == 5u64
+        let long_row = false
+        let escape_row = false
+        for r in rows.clone() {
+            assert !raw_control(r.command.clone())
+            assert r.command.len() <= 512u64
+            if r.pid == 2002u32 && r.command.len() == 512u64 && r.command.ends_with("...".clone()) { long_row = true }
+            if r.pid == 2001u32 && r.command.contains("\\x1b") && r.command.contains("\\u009b") && r.command.contains("\\u202e") { escape_row = true }
+            if r.pid == 2004u32 { assert r.exe.len() <= 512u64 && !raw_control(r.exe.clone()) && !raw_control(r.cwd.clone()) }
+        }
+        assert long_row && escape_row
+        // the PID column is never inside the capped text
+        let lines = curfew.cli.render_list(rows.clone(), 5u64, curfew.model.AllFilters {})
+        let saw_pid = false
+        for line in lines.clone() {
+            assert !raw_control(line.clone())
+            if line.starts_with("  2002  ".clone()) { saw_pid = true }
+        }
+        assert saw_pid
+
+        let doc = curfew.model.all_doc_processes(c.clone(), curfew.model.AllFilters {})
+        let got = std.json.encode(doc)
+        assert !raw_control(got.clone())
+        assert !got.contains(esc()) && !got.contains(zwsp()) && !got.contains(rlo()) && !got.contains(bom())
+        assert got.contains("\"PID\":2001") && got.contains("\\x1b")
+        // every JSON document shape is sanitized the same way
+        assert !raw_control(std.json.encode(curfew.model.all_doc_short(c.clone(), curfew.model.AllFilters {})))
+        assert !raw_control(std.json.encode(curfew.model.all_doc_summary(c.clone(), curfew.model.AllFilters {})))
+        assert !raw_control(std.json.encode(curfew.model.all_doc_tree(c, curfew.model.AllFilters {})))
+    }
+}
+
+test "sanitize: the why JSON goldens are byte-identical through the CLI sanitizer" {
+    provide { std.sys.SystemFs } {
+        let c = curfew.cli.fixtures.load_file("fixtures/why/corpus.json")?
+        let report = curfew.model.why_report(c.clone(), curfew.model.WhyAsk {
+            target: "pid:910".clone(), pid: 910u32, file: "".clone(), holders: Vec.new<u32>(),
+            ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+        })
+        let rep = std.json.encode(curfew.cli.sanitize_why_report(report))
+        assert rep == std.sys.Fs.read_text("fixtures/why_contract_report.golden")?.trim()
+
+        let tree = std.json.encode(curfew.cli.sanitize_why_tree(curfew.model.why_tree(c.clone(), "pid:1001".clone(), 1001u32)))
+        assert tree == std.sys.Fs.read_text("fixtures/why_contract_tree.golden")?.trim()
+
+        let short = std.json.encode(curfew.cli.sanitize_short_rows(curfew.model.why_short_rows(c.clone(), [1001u32, 1002u32])))
+        assert short == std.sys.Fs.read_text("fixtures/why_contract_short.golden")?.trim()
+
+        let warn = std.json.encode(curfew.cli.sanitize_warnings_row(curfew.model.why_warnings_row(c, "pid:1010".clone(), 1010u32)))
+        assert warn == std.sys.Fs.read_text("fixtures/why_contract_warnings.golden")?.trim()
+    }
 }
