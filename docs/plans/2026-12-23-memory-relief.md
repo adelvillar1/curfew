@@ -5,7 +5,7 @@ updated: 2026-12-23
 slug: memory-relief
 ---
 
-# Plan: Curfew — memory relief (runaway processes/apps, restart, AI alternatives)
+# Plan: Curfew — resource relief (memory, restart, startup items & AI alternatives)
 
 ## Context
 
@@ -18,11 +18,15 @@ Measured on this Mac, 2026-12-23 (16 GB RAM, 1,048,576 pages of 16 KB; `memory_p
 - RSS double-counts shared pages across processes; app totals are "summed RSS", never claimed as physical memory.
 - Related processes: `com.dsh.web` (launchd user service, node, 268 MB), `omp` sessions, Hermes gateway (`ai.hermes.gateway`, protected) and Firefox/Opera helpers.
 
-The owner wants to see **runaway processes and app memory that never releases**, restart the app or process where that restores sanity (without fixing the app itself), and **use AI to suggest alternative apps that are better resource citizens**. The mockup is at `docs/plans/mockups/2026-12-23-memory-relief/` (`index.html`, `memory-night.png`, `memory-paper.png`, `restart-modal.png`): a new **Memory** nav view with pressure state, metrics, memory atlas, top apps, selected-app inspector, AI alternatives card, top processes, restart modal; 1280×1500 captures and a 1280×880 scroll viewport; tokens are the approved night/paper palette.
+The owner wants to see **runaway processes and app memory that never releases**, restart the app or process where that restores sanity (without fixing the app itself), **use AI to suggest alternative apps that are better resource citizens**, and **make startup items and launchd jobs visible** — things that run before the first click, can be invisible, and may consume resources for no obvious benefit.
+
+Startup probe on this Mac, 2026-12-23: **34 user LaunchAgents** (`~/Library/LaunchAgents`), **7 `/Library/LaunchAgents`**, **11 `/Library/LaunchDaemons`**, **8 login items** (`OneDrive Sync Service, Otter, Microsoft 365 Copilot, Google Drive, LM Studio, DigUp, MiniMax Agent, Comet`). Real examples: `com.adelvillar1.curfew-menubar.plist` (legacy 0.2.1 agent still present), `com.dsh.restart-head-once` (last exit 127), `com.dsh.web`, `ai.hermes.gateway`, Microsoft/Google/Zoom auto-updaters, `local.agent-config-backup`, plus custom `local.*`/`com.adelvillar1.*` agents. `/usr/bin/sfltool dumpbtm` **timed out after 20 s** on this host (do not depend on it; Background Items beyond login items open System Settings instead, with a named note; avoid calling it without a strict timeout). `osascript` System Events login-item names work; several login items report no path (show `path not reported`, resolve by app name if installed). Apple `/System/Library` jobs are protected and hidden from the actionable inventory (count only).
+
+The mockup is at `docs/plans/mockups/2026-12-23-memory-relief/` (`index.html`, `memory-night.png`, `memory-paper.png`, `restart-modal.png`, `startup.html`, `startup-night.png`, `startup-paper.png`, `startup-modal.png`): a new **Memory** nav view (pressure, metrics, memory atlas, top apps, selected-app inspector, AI alternatives card, top processes, restart modal) and a **Startup** nav view (startup inventory, filters, selected-item inspector, disable/quarantine modal); night/paper captures and tall 1280×1500/1280×1000 review images; tokens are the approved night/paper palette. Nav becomes 9 items: Overview, Processes, Memory, Ports, Disk, Sessions, Startup, Apps, Sweep.
 
 ## Approach
 
-New pure package `curfew.memory` for memory facts/rules/trends; extend `curfew.scan` with a memory collector; extend the witness sampler with bounded memory samples; extend `curfew.exec` with restart actions; add `curfew.advise` (AI advisor) and CLI verbs; add the **Memory** view and modals to `curfew.app`; pack the app as before. Rules remain the only authority for pressure, candidates, eligibility and guards. The AI advisor is the only networked path, on explicit request, advisory only, and cannot authorize a restart.
+New pure package `curfew.memory` for memory facts/rules/trends; extend `curfew.scan` with a memory collector and a startup collector; extend the witness sampler with bounded memory samples; extend `curfew.exec` with restart and startup actions; add `curfew.advise` (AI advisor) and CLI verbs; add the **Memory** and **Startup** views and their modals to `curfew.app`; pack the app as before. Rules remain the only authority for pressure, candidates, eligibility and guards. The AI advisor is the only networked path, on explicit request, advisory only, and cannot authorize a restart.
 
 ### 1. Memory facts and rules (`curfew.memory`, `curfew.scan`)
 
@@ -74,6 +78,21 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - `curfew restart ...`: plan/apply shapes parallel to sweep; dry-run prints exact plan; exit 0/2/3/4/5; journal records `intent` then `outcome` with `verified`; QA/`--store` isolated.
 - `scan --json` unchanged except additive `memory` block? Prefer `memory` as its own verb/collector; scan does not walk memory history; UI calls memory collector or uses scan process facts + memory stats. Runtime: memory collector should be light (<300 ms) on top of ps; no disk walk.
 
+### 6. Startup items and launchd (`curfew.startup`, `curfew.scan`, `curfew.exec`, UI)
+
+- **Inventory sources**: `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` (`plutil -convert json` metadata: Label, Program/ProgramArguments, RunAtLoad, KeepAlive, StartInterval, StartCalendarInterval, WatchPaths, QueueDirectories, MachServices/Sockets, Disabled, AssociatedBundleIdentifiers, LimitLoadToSessionType, StandardOut/ErrorPath); running/loaded state from `launchctl list` + `launchctl print gui/<uid>/<label>` (state, pid, runs, last exit code, program/args); login items via `osascript -e 'tell application "System Events" to get {name, path, hidden} of every login item'` (path missing → `path not reported`, resolve app by name if installed); loaded labels not in the plist dirs (app-managed jobs) as `unregistered` (inspect only); Apple `/System/Library` jobs excluded/count only. `/usr/bin/sfltool dumpbtm` is not called by default (hung >20 s on this host): show `Background Items list unavailable — open System Settings → General → Login Items` and a button that opens `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`.
+- **Row model**: kind (`agent` / `daemon` / `login_item` / `unregistered`), scope (`user` / `system` / `login` / `apple`), plist path, label/name, program + args, trigger summary (RunAtLoad, KeepAlive, every N, calendar, watch path, login, on-demand), state (`running pid` + RSS, `loaded idle`, `disabled`, `missing program`, `unloaded`), runs since boot, last exit, holding (process count, summed RSS, listening ports from existing facts), owner/vendor (bundle/associated app or custom), verdict: `Retired app` (e.g. label `com.adelvillar1.curfew-menubar` from legacy 0.2.1 not v2), `Orphaned` (program/script missing or plist body empty/`.bak`), `Restart loop` (last exit ≠ 0 and runs ≥ 3, or KeepAlive with repeated spawns), `App-managed` (label/bundle belongs to installed app/vendor), `Protected` (Apple/Hermes/Curfew v2), `Admin required` (`/Library` third-party), `Normal` (healthy user agent), `Disabled`.
+- **Filters**: All, Login items, User agents, System-wide, Running, Review (Retired/Orphaned/Restart loop), Disabled. Search field local to the table (60 rows at 1280).
+- **Actions** (preview → journal intent → act → verify → journal outcome; no auto, no root):
+  - **Disable user LaunchAgent** (`~/Library/LaunchAgents` only): `launchctl disable gui/<uid>/<label>` + `launchctl bootout gui/<uid>/<label>`; verify disabled and unloaded/pid gone; record old pid/RSS; reversible via **Enable** (`launchctl enable` + `launchctl bootstrap gui/<uid> <plist>`; verify loaded/running). Refuse Apple, Hermes (`ai.hermes.gateway`, `com.nousresearch.hermes*`), Curfew v2 self, `/Library` system-wide (report "Admin required — change in vendor app/System Settings"), unregistered labels.
+  - **Quarantine plist** (user agents only): bootout if running, move plist to Curfew's restorable quarantine with manifest, verify gone; restore puts it back and optionally re-bootstraps; never delete; refuse protected/system-wide.
+  - **Login item**: `Remove login item…` via `osascript -e 'tell application "System Events" to delete login item "<name>"'` (Apple Events permission; if denied → `refused:apple-event-denied`, unchanged); preview names item and path; journal; does not delete the app. `Open Login Items settings` always available.
+  - **System-wide `/Library`** and **Apple** items: inspect only; buttons disabled with reason ("Requires admin", "Protected").
+  - Legacy `com.adelvillar1.curfew-menubar`: allowed under user-agent guards with a clear "legacy 0.2.1 agent — v2 does not use it" warning; disabling it is the showcase action.
+- **CLI**: `curfew startup [--json] [--user|--system|--login|--review|--running]`; `curfew startup disable <label> [--dry-run|--yes]`, `enable <label>`, `quarantine <label>`, `login-remove <name>`; dry-run default, exit codes 0–6, `--store` QA, JSON goldens. UI calls the same exec functions.
+- **Tests**: fixture plists (normal, orphan, loop, disabled, empty body, `.bak`, system-wide, Hermes, legacy curfew, unregistered), login-item fixture; classification/trigger/verdict rules; guards (self/ancestor/Apple/Hermes/system-wide/unregistered); dummy user agent in TempDir + injected `launchctl` runner for disable/enable/quarantine; no real user agent or login item is disabled/removed in tests; `sfltool` never invoked (timeout-safe).
+- **No new daemon**; startup inventory is read on scan/memory refresh and cached in the report; no mutation on scan.
+
 ## Milestones
 
 | M | Scope | Gate |
@@ -84,6 +103,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 | **M3** | Restart app/service in `curfew.exec` + CLI + modals; guards; journal; QA dummy-app e2e | Dry-run no journal; dummy app restarted+verified; refusals; no real app touched |
 | **M4** | AI advisor `curfew.advise` + UI card; provider client, redaction, schema, cache, errors; stub tests | Payload redaction asserted; no-key/offline graceful; no auto-call; advisory label |
 | **M5** | Docs (DESIGN/FUNCTIONAL/TECHNICAL/feature/README), CLI docs/goldens, Evidence, reviewer, package/install, ledger | Reviewer SHIP; tests green; app installed `~/Applications/Curfew.app` |
+| **M6** | Startup collector/model + `curfew startup` JSON/goldens; Startup view + 9 nav items; disable/enable/quarantine user agents + login-item removal with guards/journal; dummy-agent e2e; BTM timeout-safe note + Login Items settings button | Inventory matches plist counts/login items; 36/36 captures vision-read; dummy agent disabled/restored; no real startup item changed; legacy agent shown as Retired app |
 
 ## Acceptance criteria
 
@@ -100,6 +120,11 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - [ ] C10 Docs updated (DESIGN tokens/Memory view, FUNCTIONAL rules/restart/AI, TECHNICAL packages/contracts/privacy, feature page, README); KI ledger + Evidence; reviewer SHIP; app repackaged/reinstalled; legacy backup untouched.
 - [ ] C11 Security/privacy: no root; no secret in output/journal/cache; Hermes runtime protected; no auto-install; no destructive action without preview+confirm; sanitized text; no network except explicit advisor call.
 - [ ] C12 Real-machine safety: no real user app/service restarted, no real sweep/uninstall; all mutation/restart tests TempDir/dummy; real scans visible in evidence.
+- [ ] C13 Startup inventory: 34 user agents / 7 `/Library/LaunchAgents` / 11 `/Library/LaunchDaemons` / 8 login items on this Mac classified correctly; Apple system jobs hidden/counted; `sfltool dumpbtm` not invoked (timed-out BTM note + Login Items settings button); login items with no path show `path not reported`.
+- [ ] C14 Startup rules/verdicts: Retired app (legacy Curfew), Orphaned, Restart loop, App-managed, Protected (Hermes/Apple/self), Admin required, Normal, Disabled; triggers/program/runs/last exit/RSS/ports shown; fixture tests.
+- [ ] C15 Startup actions: disable/enable/quarantine user agents only; login-item removal via System Events; preview names exact label/plist/pids; guards self/ancestor/Apple/Hermes/system-wide/unregistered; journal intent→outcome; TempDir dummy-agent e2e; no real startup item changed in tests.
+- [ ] C16 Startup view: 9 nav items (Overview, Processes, Memory, Ports, Disk, Sessions, Startup, Apps, Sweep), filters/search, inspector, disable/quarantine modal; 36/36 capture matrix (9 views × 2 themes × 2 sizes) + startup modal, vision-read clean; ⌘K includes Memory and Startup.
+- [ ] C17 Startup CLI/JSON: `curfew startup [--json]` shape/golden; disable/enable/quarantine/login-remove dry-run default, exit codes 0–6, `--store` QA; docs.
 
 ## Verification
 
@@ -109,6 +134,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - **C5/C6:** unit guard tests; dummy `.app` via `osacompile` in TempDir (launch, restart, verify new pid; quit timeout → refused); fake runner for kickstart; CLI dry-run/apply on dummy; journal lines.
 - **C8:** stub HTTP server returns fixture JSON; assert request payload keys and absence of `/Users`/commands/env; schema reject; no-key; timeout; cache; CLI `advise --json`; UI capture of card.
 - **C9/C10:** goldens, exit matrix, docs links; package/install; reviewer matrix.
+- **C13–C17:** `curfew startup --json` vs `ls`/`launchctl list`/System Events login items; fixture plist corpus; dummy LaunchAgent in TempDir + injected launchctl runner (no real agent changed); login-item runner stub; capture matrix 36/36 (9 views incl. Startup) + modal; vision reads; `sfltool` never called in test logs.
 
 ## Decisions / risks
 
@@ -119,4 +145,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - **AI**: provider availability, cost, latency, and hallucination risk; strict schema + installed tagging + advisory label + cache + explicit click; no auto-install; model suggestions may be generic; never used for verdicts.
 - **Pressure formula**: `memory_pressure -Q` free% and swap ratio are proxies; thresholds are code constants and documented; calibration can follow.
 - **No new daemon**: trends need `curfew witness` running; memory view otherwise shows current only and says so.
-- **Mockup provenance**: `memory-night.png`/`memory-paper.png` are sample fixture data (Firefox/Hermes/Opera figures from this Mac's 2026-12-23 probe; AI alternatives are illustrative); real app uses live data. Tall 1280×1500 file is the full-page review capture; 1280×880 scrolls.
+- **Mockup provenance**: `memory-night.png`/`memory-paper.png`/`startup-night.png`/`startup-paper.png` are sample fixture data (Firefox/Hermes/Opera figures from this Mac's 2026-12-23 memory probe; startup counts and legacy/dsh labels from the same-day startup probe; some display rows are illustrative fixture data); real app uses live data. Tall 1280×1500/1280×1000 files are full-page review captures; 1280×880 scrolls.
+- **Startup BTM gap**: modern Background Items (SMAppService/BTM) are not fully enumerated; `sfltool dumpbtm` hung on this host. Login items + launchd plists cover the visible set; BTM toggling stays in System Settings (button opens it); document as a limit, not a silent omission.
+- **System-wide `/Library` jobs**: visible and explained but not disable-able without admin/root; Curfew never uses root; actions are inspect-only/Admin required.
+- **Startup safety**: disabling a launchd agent can stop a vendor updater or helper; preview states what stops, last exit/runs, and the plist path; Enable/Quarantine restore are provided; Apple/Hermes/self guarded; no auto-disable.

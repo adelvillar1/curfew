@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curfew — Startup (mockup)</title>
+<link rel="stylesheet" href="../2026-12-22-curfew-rewrite/tokens.css">
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.42;-webkit-font-smoothing:antialiased}
+body:before{content:"";position:fixed;inset:0;background:var(--glow);pointer-events:none}
+.app{position:relative;display:grid;grid-template-columns:214px minmax(0,1fr);min-height:100vh}
+.rail{border-right:1px solid var(--line-soft);background:var(--bg-2);display:flex;flex-direction:column;padding:16px 12px 14px;gap:12px}
+.brand{display:flex;gap:9px;align-items:center;padding:2px 4px 6px}
+.mark{width:23px;height:23px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+.mark:after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--accent-ink);opacity:.8}
+.brand h1{font-size:13px;letter-spacing:.09em;margin:0;line-height:1.1}
+.brand small{display:block;color:var(--muted);font-size:10px;letter-spacing:.04em;margin-top:2px}
+nav{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+nav button{all:unset;display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-radius:7px;color:var(--muted);font-size:12px;cursor:pointer}
+nav button:hover{background:var(--panel)}nav button.on{background:var(--panel-2);color:var(--ink)}
+nav .cnt{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.rail .sp{flex:1}
+.witness{border:1px solid var(--line-soft);border-radius:9px;padding:9px 10px;background:var(--panel);font-size:10.5px;color:var(--muted)}
+.witness b{display:block;color:var(--ink-2);font-size:11px;margin-bottom:3px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);margin-right:5px}
+.machine{margin-top:8px;font-family:var(--mono);font-size:9.5px;color:var(--faint);line-height:1.5}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{display:flex;align-items:center;justify-content:space-between;padding:12px 26px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,var(--bg-2),var(--bg))}
+.crumb{font-size:11px;color:var(--muted)}.crumb b{color:var(--ink);font-weight:600}
+.tools{display:flex;gap:8px}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink-2);padding:6px 10px;border-radius:7px;font:inherit;font-size:11px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--accent)}.btn.danger{background:var(--amber);border-color:var(--amber);color:var(--accent-ink);font-weight:600}
+.content{padding:20px 26px 28px}
+.title-row{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-bottom:12px}
+h2{font-size:22px;letter-spacing:-.02em;margin:0 0 4px}
+.state{display:flex;align-items:center;gap:6px;color:var(--amber);font-weight:600;font-size:12.5px}
+.state .ic{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block}
+.lede{color:var(--muted);font-size:12px;margin:5px 0 0;max-width:820px}.lede b{color:var(--ink-2);font-weight:500}
+.stamp{font-family:var(--mono);font-size:10px;color:var(--faint);text-align:right;line-height:1.7;white-space:nowrap}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+.metric{border:1px solid var(--line-soft);background:var(--panel);border-radius:10px;padding:10px 13px;min-width:0}
+.metric .k{font-size:10.5px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}
+.metric .v{font-size:21px;font-family:var(--mono);letter-spacing:-.03em;margin:3px 0 1px;color:var(--ink)}
+.metric .s{font-size:10.5px;color:var(--muted)}.metric.hot{border-top:2px solid var(--amber)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:11px 0 12px}
+.fchip{padding:4px 9px;border-radius:999px;border:1px solid var(--line-soft);background:var(--panel);color:var(--muted);font-size:11px;cursor:pointer}
+.fchip.on{background:var(--selection);border-color:var(--accent);color:var(--ink)}
+.two{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(310px,1fr);gap:14px;align-items:start}
+.panel{border:1px solid var(--line-soft);background:var(--panel);border-radius:11px;min-width:0}
+.ph{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:11px 14px 9px}
+.ph h3{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin:0}.ph small{font-size:10px;color:var(--faint)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{font-size:9.8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);font-weight:500;text-align:left;padding:7px 8px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);background:var(--bg-2)}
+td{padding:7px 8px;border-bottom:1px solid var(--line-soft);vertical-align:middle;font-size:11.5px}
+tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{background:var(--panel-2)}tr.sel td{background:var(--selection)}
+.item{display:flex;flex-direction:column;gap:1px;min-width:0}
+.item b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:10.5px}
+.item small{font-size:9.8px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{display:inline-block;padding:2px 6px;border-radius:999px;font-size:9.5px;font-weight:600;white-space:nowrap}
+.chip.amber{background:var(--amber-soft);color:var(--amber)}.chip.rust{background:var(--rust-soft);color:var(--rust)}
+.chip.sage{background:var(--sage-soft);color:var(--sage)}.chip.slate{background:var(--slate-soft);color:var(--slate)}
+.num{font-family:var(--mono);text-align:right;font-size:10.5px;color:var(--ink-2)}
+.inspector .body{padding:12px 14px 14px;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:10px}
+.head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.head h4{margin:0;font-size:15px;letter-spacing:-.01em;font-family:var(--mono)}
+.head small{display:block;font-size:10px;color:var(--muted);margin-top:3px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:11px}.kv dt{color:var(--faint)}.kv dd{margin:0;color:var(--ink-2);text-align:right;font-family:var(--mono);font-size:10.5px}
+.actions{display:flex;flex-wrap:wrap;gap:7px}
+.box{border:1px solid var(--line-soft);border-radius:8px;padding:9px 10px;background:var(--bg-2);font-size:11px;color:var(--ink-2);line-height:1.5}
+.box.warn{border-color:rgba(242,184,92,.35);background:var(--amber-soft);color:var(--amber)}
+.box b{color:var(--ink)}
+.subhead{display:flex;justify-content:space-between;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);margin-top:1px}
+.mini-note{font-size:10px;color:var(--muted);padding:8px 11px;border-top:1px solid var(--line-soft);background:var(--bg-2);border-radius:0 0 10px 10px}
+.footer-note{margin-top:12px;display:flex;justify-content:space-between;gap:14px;color:var(--faint);font-size:10px;line-height:1.6}
+.overlay{position:fixed;inset:0;background:rgba(4,7,12,.68);display:none;align-items:center;justify-content:center;z-index:30;padding:24px}
+.overlay.on{display:flex}
+.modal{width:min(540px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+.mh{padding:16px 18px 10px;display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.mh h3{margin:0;font-size:16px}.mh small{display:block;color:var(--muted);font-family:var(--mono);font-size:10px;margin-top:3px}
+.mb{padding:0 18px 14px;display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--muted)}
+.mb .box{padding:9px 10px;font-size:11px}
+.mf{padding:11px 18px;border-top:1px solid var(--line-soft);background:var(--bg-2);display:flex;justify-content:flex-end;gap:8px}
+.x{all:unset;color:var(--faint);cursor:pointer;font-size:18px;line-height:1}
+[data-theme="light"] .chip.amber{color:#8a5200}
+@media(max-width:1120px){.two{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><div class="mark"></div><div><h1>CURFEW</h1><small>residue watch</small></div></div>
+    <nav>
+      <button><span>Overview</span><span class="cnt">1,452</span></button>
+      <button><span>Processes</span><span class="cnt">806</span></button>
+      <button><span>Memory</span><span class="cnt">55% free</span></button>
+      <button><span>Ports</span><span class="cnt">37</span></button>
+      <button><span>Disk</span><span class="cnt">108.7 GB</span></button>
+      <button><span>Sessions</span><span class="cnt">4 trees</span></button>
+      <button class="on"><span>Startup</span><span class="cnt">60</span></button>
+      <button><span>Apps</span><span class="cnt">108</span></button>
+      <button><span>Sweep</span><span class="cnt"></span></button>
+    </nav>
+    <div class="sp"></div>
+    <div class="witness"><b><span class="dot"></span>Witness armed · 14 samples</b>Memory history · last 1m ago<br>startup actions journaled</div>
+    <div class="machine">curfew-fixture-mac<br>macOS 27.2.1 · 16 GB<br>Last scan 12:53 · 9.2 s</div>
+  </aside>
+  <div class="main">
+    <div class="top"><div class="crumb">Curfew / <b>Startup</b></div><div class="tools"><button class="btn" id="theme">◐ Paper</button><button class="btn">⌘K Jump to…</button><button class="btn">Rescan</button></div></div>
+    <div class="content">
+      <div class="title-row">
+        <div>
+          <h2>Startup</h2>
+          <div class="state"><span class="ic"></span>3 startup items need review</div>
+          <p class="lede">Launch agents, daemons and login items run before your first click. <b>34 user agents, 18 system-wide jobs and 8 login items</b> exist on this Mac. One legacy Curfew agent points at a retired app; one agent is in a restart loop; one plist points at a missing program.</p>
+        </div>
+        <div class="stamp">sampled 12:53:08<br>launchd · System Events<br>sfltool BTM unavailable</div>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="k">Startup items</div><div class="v">60</div><div class="s">34 user agents · 18 system-wide · 8 login</div></div>
+        <div class="metric"><div class="k">Running now</div><div class="v">14</div><div class="s">10 agents · 4 login items</div></div>
+        <div class="metric"><div class="k">Holding</div><div class="v">412 MB</div><div class="s">18 processes · 4 ports</div></div>
+        <div class="metric hot"><div class="k">Need review</div><div class="v">3</div><div class="s">1 retired app · 1 orphan · 1 restart loop</div></div>
+      </div>
+      <div class="chips">
+        <button class="fchip on">All · 60</button><button class="fchip">Login items · 8</button><button class="fchip">User agents · 34</button><button class="fchip">System-wide · 18</button><button class="fchip">Running · 14</button><button class="fchip">Review · 3</button><button class="fchip">Disabled · 4</button>
+      </div>
+      <div class="two">
+        <div class="panel">
+          <div class="ph"><h3>Startup inventory</h3><small>launchd plists + login items · Apple system jobs hidden</small></div>
+          <table>
+            <colgroup><col style="width:34%"><col style="width:10%"><col style="width:9%"><col style="width:18%"><col style="width:29%"></colgroup>
+            <thead><tr><th>Item / plist</th><th>Type</th><th>Scope</th><th>State</th><th>Verdict</th></tr></thead>
+            <tbody>
+              <tr class="sel" data-sel="curfew">
+                <td><div class="item"><b>com.adelvillar1.curfew-menubar</b><small>~/Library/LaunchAgents/com.adelvillar1.curfew-menubar.plist</small></div></td>
+                <td>Agent</td><td>User</td><td>pid 1126 · 28 MB</td><td><span class="chip rust">Retired app</span></td>
+              </tr>
+              <tr data-sel="dsh">
+                <td><div class="item"><b>com.dsh.restart-head-once</b><small>~/Library/LaunchAgents/com.dsh.restart-head-once.plist</small></div></td>
+                <td>Agent</td><td>User</td><td>idle · 14 runs</td><td><span class="chip amber">Restart loop</span></td>
+              </tr>
+              <tr data-sel="dshweb">
+                <td><div class="item"><b>com.dsh.web</b><small>~/Library/LaunchAgents/com.dsh.web.plist</small></div></td>
+                <td>Agent</td><td>User</td><td>pid 1146 · 268 MB</td><td><span class="chip sage">App-managed · DSH</span></td>
+              </tr>
+              <tr>
+                <td><div class="item"><b>ai.hermes.gateway</b><small>~/Library/LaunchAgents/ai.hermes.gateway.plist</small></div></td>
+                <td>Agent</td><td>User</td><td>pid 87719 · 75 MB</td><td><span class="chip slate">Protected · Hermes</span></td>
+              </tr>
+              <tr>
+                <td><div class="item"><b>OneDrive Sync Service</b><small>Login item · path not reported</small></div></td>
+                <td>Login</td><td>Login</td><td>pid 87731 · 79 MB</td><td><span class="chip sage">App-managed · OneDrive</span></td>
+              </tr>
+              <tr>
+                <td><div class="item"><b>com.microsoft.OneDriveStandaloneUpdater</b><small>/Library/LaunchAgents/com.microsoft.OneDriveStandaloneUpdater.plist</small></div></td>
+                <td>Agent</td><td>System</td><td>loaded idle</td><td><span class="chip amber">Admin required</span></td>
+              </tr>
+              <tr>
+                <td><div class="item"><b>us.zoom.updater</b><small>/Library/LaunchAgents/us.zoom.updater.plist</small></div></td>
+                <td>Agent</td><td>System</td><td>loaded idle</td><td><span class="chip amber">Admin required</span></td>
+              </tr>
+              <tr>
+                <td><div class="item"><b>local.agent-config-backup</b><small>~/Library/LaunchAgents/local.agent-config-backup.plist</small></div></td>
+                <td>Agent</td><td>User</td><td>idle · every 1 h</td><td><span class="chip sage">Normal</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mini-note">Trigger, program path, last exit, runs, RSS and ports are in the inspector. System-wide <span style="font-family:var(--mono)">/Library</span> jobs need admin and are never changed from Curfew.</div>
+        </div>
+        <div class="panel inspector">
+          <div class="ph"><h3>Selected item · retired Curfew</h3><small>user LaunchAgent · pid 1126</small></div>
+          <div class="body">
+            <div class="head"><div><h4>com.adelvillar1.curfew-menubar</h4><small>~/Library/LaunchAgents/com.adelvillar1.curfew-menubar.plist</small></div><span class="chip rust">Retired app</span></div>
+            <div class="box warn"><b>Points at the retired Curfew 0.2.1.</b> The v2 app at <span style="font-family:var(--mono)">/Applications/Curfew.app</span> has its own lifecycle and does not need this launch agent. Last exit 0 · runs 3 since boot · port —.</div>
+            <dl class="kv">
+              <dt>Trigger</dt><dd>RunAtLoad · KeepAlive</dd>
+              <dt>Program</dt><dd>/Applications/Curfew-legacy-0.2.1.app/Contents/MacOS/Curfew</dd>
+              <dt>Holding</dt><dd>28 MB · 1 proc · no ports</dd>
+              <dt>Scope</dt><dd>user · gui/501</dd>
+            </dl>
+            <div class="actions"><button class="btn danger" id="openDisable">Disable agent…</button><button class="btn">Quarantine plist…</button><button class="btn">Reveal plist</button></div>
+            <div class="subhead"><span>Why it exists</span><span>launchd · RunAtLoad</span></div>
+            <div class="box">Loaded from <span style="font-family:var(--mono)">~/Library/LaunchAgents</span> at login; launchd keeps it alive (KeepAlive). It is the legacy menubar agent from the 0.2.1 app, not Curfew v2. No listening port; no current app owns its label.</div>
+            <div class="subhead"><span>Other startup items</span><span>highlights</span></div>
+            <div class="box"><b>com.dsh.restart-head-once</b> — exit 127, 14 runs, program missing; <b>com.dsh.web</b> — 268 MB, port 57801; <b>OneDrive Sync Service</b> — login item, 79 MB. <span style="color:var(--muted)">Background Items list (sfltool) timed out on this Mac; open System Settings → General → Login Items for Apple's view.</span></div>
+            <div class="actions"><button class="btn">Open Login Items settings</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="footer-note"><span>User LaunchAgents: disable with launchctl; quarantine moves the plist to Curfew's restorable quarantine. System-wide and Hermes jobs are never changed.</span><span>Every action is preview → confirm → journal intent/outcome.</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="disableModal">
+  <div class="modal">
+    <div class="mh"><div><h3>Disable legacy Curfew agent?</h3><small>com.adelvillar1.curfew-menubar · user LaunchAgent · pid 1126 · 28 MB</small></div><button class="x">×</button></div>
+    <div class="mb">
+      <div class="box">Runs <b>launchctl disable gui/501/com.adelvillar1.curfew-menubar</b> then <b>launchctl bootout gui/501/com.adelvillar1.curfew-menubar</b>. The agent stops now and stays disabled across login.</div>
+      <div class="box warn">This is the legacy Curfew 0.2.1 agent, not the v2 app you are using. Reversible with Enable; the plist is not deleted.</div>
+      <div class="box" style="font-family:var(--mono);font-size:10px">plan: disable_startup · disable → bootout → verify unloaded<br>guard: user agent only · not self/Apple/Hermes → journal intent → outcome</div>
+    </div>
+    <div class="mf"><button class="btn">Cancel</button><button class="btn danger">Disable agent</button></div>
+  </div>
+</div>
+<script>
+const root=document.documentElement;
+document.getElementById('theme').onclick=()=>{const d=root.dataset.theme==='dark';root.dataset.theme=d?'light':'dark';document.getElementById('theme').textContent=d?'◑ Night':'◐ Paper';};
+const m=document.getElementById('disableModal');document.getElementById('openDisable').onclick=()=>m.classList.add('on');
+m.querySelector('.x').onclick=()=>m.classList.remove('on');m.onclick=e=>{if(e.target===m)m.classList.remove('on')};
+document.querySelectorAll('tbody tr[data-sel]').forEach(tr=>tr.onclick=()=>{document.querySelectorAll('tbody tr').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel')});
+</script>
+</body>
+</html>
