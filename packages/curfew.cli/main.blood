@@ -83,7 +83,7 @@ pub fn main() -> u8 needs {
         }
         corpus = loaded
     } else {
-        corpus = provide { std.tasks.PoolTasks } {
+        corpus = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
             curfew.scan.collect()
         }
     }

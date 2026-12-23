@@ -1,0 +1,244 @@
+/// Bulk directory metadata walk over libSystem getattrlistbulk(2) via Blood FFI.
+/// Reads directory entries in bulk (one syscall per batch of entries), sums the
+/// allocated size of regular files, dedupes hard links by (dev, inode), and names
+/// unreadable leaves. Never reads file content and never follows symlinks.
+///
+/// Verified record layout (probe2..probe5, common = RETURNED_ATTRS|NAME|DEVID|
+/// OBJTYPE|OBJID|FILEID|ERROR, file = LINKCOUNT|ALLOCSIZE|DATALENGTH):
+///   u32 length; attribute_set_t returned (20B); [u32 error if ATTR_CMN_ERROR];
+///   attrreference name (8B); u32 devid; u32 objtype; fileid objid (8B);
+///   u64 fileid; u32 linkcount; i64 allocsize; i64 datalength; name bytes.
+namespace curfew.scan
+
+const ATTR_CMN_NAME: u32 = 0x00000001u32
+const ATTR_CMN_DEVID: u32 = 0x00000002u32
+const ATTR_CMN_OBJTYPE: u32 = 0x00000008u32
+const ATTR_CMN_OBJID: u32 = 0x00000020u32
+const ATTR_CMN_FILEID: u32 = 0x02000000u32
+const ATTR_CMN_ERROR: u32 = 0x20000000u32
+const ATTR_CMN_RETURNED_ATTRS: u32 = 0x80000000u32
+const ATTR_FILE_LINKCOUNT: u32 = 0x00000001u32
+const ATTR_FILE_ALLOCSIZE: u32 = 0x00000004u32
+const ATTR_FILE_DATALENGTH: u32 = 0x00000200u32
+
+const OBJ_VREG: u32 = 1u32
+const OBJ_VDIR: u32 = 2u32
+const OBJ_VLNK: u32 = 5u32
+
+const BUF_SIZE: u64 = 262144u64
+const MAX_DEPTH: u64 = 400u64
+const MAX_ERR_LINES: u64 = 24u64
+
+/// `struct attrlist` from <sys/attr.h>: 2 + 2 + 4*5 = 24 bytes.
+@repr(C)
+@derive(Copy)
+pub struct AttrList {
+    bitmapcount: u16
+    reserved: u16
+    commonattr: u32
+    volattr: u32
+    dirattr: u32
+    fileattr: u32
+    forkattr: u32
+}
+
+pub shareable extern service Sys {
+    /// int getattrlistbulk(int dirfd, struct attrlist *, void *, size_t, uint64_t)
+    fn getattrlistbulk(dirfd: i32, alist: AttrList, mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+}
+
+/// Outcome of one root walk. Portable so it can cross a std.tasks boundary.
+pub struct BulkOut {
+    files: u64 = 0
+    dirs: u64 = 0
+    links: u64 = 0
+    others: u64 = 0
+    /// allocated bytes of regular files, hard links counted once
+    bytes: u64 = 0
+    /// bytes skipped because the inode was already counted in this root
+    dup_bytes: u64 = 0
+    dup_files: u64 = 0
+    open_errors: u64 = 0
+    open_denied: u64 = 0
+    entry_errors: u64 = 0
+    bulk_errors: u64 = 0
+    /// true when the root itself could not be walked for a reason other than a
+    /// permission denial: the caller falls back to the `du` bucket path.
+    failed: bool = false
+    errlog: str = ""
+}
+
+fn u32_at(b: [u8], at: u64) -> u32 {
+    let b0 = b[at].to_u32()
+    let b1 = b[at + 1u64].to_u32()
+    let b2 = b[at + 2u64].to_u32()
+    let b3 = b[at + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+fn u64_at(b: [u8], at: u64) -> u64 {
+    let lo = u32_at(b, at).to_u64()
+    let hi = u32_at(b, at + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+fn note_err(mut st: BulkOut, line: str) {
+    if st.errlog.len() == 0u64 {
+        st.errlog = line.clone()
+        return
+    }
+    let lines = 1u64
+    for i in 0..st.errlog.len() {
+        if st.errlog.byte(i) == 10u8 { lines += 1u64 }
+    }
+    if lines < MAX_ERR_LINES {
+        st.errlog.push("\n".clone())
+        st.errlog.push(line.clone())
+    }
+}
+
+fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<u64, bool>) needs { std.sys.Fs, curfew.scan.Sys } {
+    if depth > MAX_DEPTH { return }
+    let raw = try {
+        let fd = std.sys.Fs.open(dir.clone(), std.sys.OpenHow.Read)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            st.open_errors += 1u64
+            note_err(mut st, "unreadable path: ${dir}".clone())
+            match kind {
+                .Denied => { st.open_denied += 1u64 }
+                _ => { if depth == 0u64 { st.failed = true } }
+            }
+            return
+        }
+    }
+    st.dirs += 1u64
+    let alist = AttrList {
+        bitmapcount: 5u16,
+        reserved: 0u16,
+        commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_OBJID | ATTR_CMN_FILEID | ATTR_CMN_ERROR,
+        volattr: 0u32,
+        dirattr: 0u32,
+        fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH,
+        forkattr: 0u32,
+    }
+    let dirs = Vec.new<str>()
+    while true {
+        let n = try {
+            curfew.scan.Sys.getattrlistbulk(raw, alist, mut buf, 0u64)?
+        } catch {
+            std.os.Errno { code: _ } => {
+                st.bulk_errors += 1u64
+                if depth == 0u64 { st.failed = true }
+                break
+            }
+        }
+        if n <= 0 { break }
+        let count = n.to_u64()
+        let pos = 0u64
+        let idx = 0u64
+        while idx < count {
+            let len = u32_at(buf, pos).to_u64()
+            if len == 0u64 { break }
+            let common = u32_at(buf, pos + 4u64)
+            let filea = u32_at(buf, pos + 16u64)
+            let f = pos + 24u64
+            let err = 0u32
+            if (common & ATTR_CMN_ERROR) != 0u32 {
+                err = u32_at(buf, f)
+                f += 4u64
+            }
+            let name_start = 0u64
+            let name_len = 0u64
+            if (common & ATTR_CMN_NAME) != 0u32 {
+                let off = u32_at(buf, f).to_i64()
+                let nlen = u32_at(buf, f + 4u64).to_u64()
+                if nlen > 0u64 {
+                    name_start = (f.to_i64() + off).to_u64()
+                    name_len = nlen - 1u64
+                }
+                f += 8u64
+            }
+            if (common & ATTR_CMN_DEVID) != 0u32 { f += 4u64 }
+            let obj = 0u32
+            if (common & ATTR_CMN_OBJTYPE) != 0u32 {
+                obj = u32_at(buf, f)
+                f += 4u64
+            }
+            if (common & ATTR_CMN_OBJID) != 0u32 { f += 8u64 }
+            let fileid = 0u64
+            if (common & ATTR_CMN_FILEID) != 0u32 {
+                fileid = u64_at(buf, f)
+                f += 8u64
+            }
+            let linkcount = 1u32
+            if (filea & ATTR_FILE_LINKCOUNT) != 0u32 {
+                linkcount = u32_at(buf, f)
+                f += 4u64
+            }
+            let alloc_raw = 0i64
+            if (filea & ATTR_FILE_ALLOCSIZE) != 0u32 {
+                alloc_raw = u64_at(buf, f).to_i64()
+                f += 8u64
+            }
+            if (filea & ATTR_FILE_DATALENGTH) != 0u32 { f += 8u64 }
+            pos += len
+            idx += 1u64
+            if err != 0u32 {
+                st.entry_errors += 1u64
+                continue
+            }
+            // Skip "." and ".."
+            if name_len == 1u64 && buf[name_start] == 46u8 { continue }
+            if name_len == 2u64 && buf[name_start] == 46u8 && buf[name_start + 1u64] == 46u8 { continue }
+            if obj == OBJ_VREG {
+                st.files += 1u64
+                let alloc = if alloc_raw > 0i64 { alloc_raw.to_u64() } else { 0u64 }
+                if linkcount > 1u32 && fileid != 0u64 {
+                    if seen.contains(fileid) {
+                        st.dup_bytes += alloc
+                        st.dup_files += 1u64
+                    } else {
+                        seen.insert(fileid, true)
+                        st.bytes += alloc
+                    }
+                } else {
+                    st.bytes += alloc
+                }
+            } else if obj == OBJ_VDIR {
+                st.dirs += 1u64
+                let ns = std.text.from_utf8_lossy(buf[name_start..name_start + name_len])
+                let child = dir.clone()
+                child.push("/")
+                child.push(ns)
+                dirs.push(child.clone())
+            } else if obj == OBJ_VLNK {
+                st.links += 1u64
+            } else {
+                st.others += 1u64
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(std.os.from_raw(raw))
+    // Recurse after closing this directory's fd (depth-first, low fd pressure).
+    while dirs.len() > 0u64 {
+        let child = try { dirs.pop()? } catch { std.NotFound => break }
+        walk_dir(child, mut st, mut buf, depth + 1u64, mut seen)
+    }
+}
+
+/// Walk one root with a fresh buffer and hardlink map.
+pub fn walk_root(root: str) -> BulkOut needs { std.sys.Fs, curfew.scan.Sys } {
+    let bb = std.bytes.Bytes.new()
+    bb.resize(BUF_SIZE, 0u8)
+    let buf = bb.slice_mut(0u64, BUF_SIZE)
+    let st = BulkOut {}
+    let seen = Map.new<u64, bool>()
+    walk_dir(root, mut st, mut buf, 0u64, mut seen)
+    st
+}
+
+fn walk_task(paths: [str], k: u64) -> BulkOut needs { std.sys.Fs, std.tasks.Tasks, curfew.scan.Sys } {
+    walk_root(paths[k].clone())
+}

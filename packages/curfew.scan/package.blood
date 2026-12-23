@@ -1,7 +1,8 @@
 Package {
-    name: "curfew.scan",
-    version: "0.0.1",
+    name: "curfew.scan"
+    version: "0.0.1"
     deps: [
         Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
     ]
+    ffi: Ffi { symbols: ["getattrlistbulk"] }
 }

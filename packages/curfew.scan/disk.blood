@@ -1,5 +1,9 @@
-/// Disk size measurement: metadata-only walk over allowed roots with parallel
-/// `/usr/bin/du -sk` children (never reads file contents, never follows symlinks).
+/// Disk size measurement behind one seam (`measure_roots`):
+///   primary  — `getattrlistbulk(2)` bulk walk (curfew.scan.bulk), allocated bytes of
+///              regular files with hardlink dedupe; exact against `du -sk`.
+///   fallback — parallel `/usr/bin/du -sk` buckets for roots the bulk walk could not
+///              start (non-permission open failure or a bulk syscall error).
+/// Never reads file contents, never follows symlinks, never needs root.
 namespace curfew.scan
 
 @derive(std.Json)
@@ -27,13 +31,21 @@ pub struct DiskMeasure {
     measured: Vec<Measured> = []
     symlinks: Vec<curfew.model.SymlinkFact> = []
     errors: Vec<str> = []
+    notes: Vec<str> = []
+    /// du fallback: leaf tasks and buckets spawned
     tasks: u64 = 0
     buckets: u64 = 0
+    /// roots walked by the bulk walker
+    walked: u64 = 0
+    /// hardlink duplicates skipped by the bulk walker (inode already counted)
+    dup_bytes: u64 = 0
+    dup_files: u64 = 0
 }
 
 const BUCKETS: u64 = 48
 const CONCURRENCY: u64 = 12
 const LEAF_CAP: u64 = 2500
+const WALK_CONCURRENCY: u64 = 8
 
 fn readlink_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => .None }
@@ -43,10 +55,8 @@ fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.lstat(path)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Expand a root into leaf subtrees (depth-bounded, capped) so the du pool has
-/// several independent units of work. Files are counted by du, not here.
-fn expand(key: str, path: str, depth: u64, mut tasks: Vec<str>, mut keys: Vec<str>, mut syms: Vec<curfew.model.SymlinkFact>, mut errs: Vec<str>) needs { std.sys.Fs } {
-    // A file, symlink or unreadable entry is a single du unit, never a list() error.
+/// Expand a root into leaf subtrees (depth-bounded, capped) for the du fallback.
+fn expand(key: str, path: str, depth: u64, mut tasks: Vec<str>, mut keys: Vec<str>, mut errs: Vec<str>) needs { std.sys.Fs } {
     match lstat_opt(path.clone()) {
         .None => {
             if errs.len() < 300u64 { errs.push("unreadable path: ${path}".clone()) }
@@ -88,7 +98,7 @@ fn expand(key: str, path: str, depth: u64, mut tasks: Vec<str>, mut keys: Vec<st
         keys.push(key.clone())
     }
     for d in subdirs {
-        expand(key.clone(), d.clone(), depth - 1u64, mut tasks, mut keys, mut syms, mut errs)
+        expand(key.clone(), d.clone(), depth - 1u64, mut tasks, mut keys, mut errs)
     }
 }
 
@@ -123,32 +133,18 @@ fn run_bucket(paths: [str], k: u64, nb: u64) -> BucketOut needs { std.sys.Proces
     BucketOut { ok, stdout: out.stdout.clone(), stderr: out.stderr.clone(), code }
 }
 
-/// Measure every existing root; missing roots are skipped (no fact, no error).
-pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+/// Fallback: parallel `/usr/bin/du -sk` buckets over leaf-expanded roots.
+fn measure_roots_du(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let out = DiskMeasure {}
     let task_paths = Vec.new<str>()
     let task_keys = Vec.new<str>()
     let key_path = Map.new<str, str>()
-    let key_ok = Map.new<str, bool>()
     for r in roots {
-        let st = lstat_opt(r.path.clone())
-        match st {
+        match lstat_opt(r.path.clone()) {
             .None => ()
-            .Some(s) => {
-                if s.kind is std.sys.FileKind.Symlink {
-                    match readlink_opt(r.path.clone()) {
-                        .Some(t) => out.symlinks.push(curfew.model.SymlinkFact { path: r.path.clone(), target: t }),
-                        .None => ()
-                    }
-                    task_paths.push(r.path.clone())
-                    task_keys.push(r.key.clone())
-                    key_path.insert(r.key.clone(), r.path.clone())
-                    key_ok.insert(r.key.clone(), true)
-                } else {
-                    expand(r.key.clone(), r.path.clone(), 3u64, mut task_paths, mut task_keys, mut out.symlinks, mut out.errors)
-                    key_path.insert(r.key.clone(), r.path.clone())
-                    key_ok.insert(r.key.clone(), true)
-                }
+            .Some(_) => {
+                expand(r.key.clone(), r.path.clone(), 3u64, mut task_paths, mut task_keys, mut out.errors)
+                key_path.insert(r.key.clone(), r.path.clone())
             }
         }
     }
@@ -158,10 +154,6 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, st
     out.buckets = nb
     let outs = std.tasks.for_n_bounded(nb, CONCURRENCY) { k => run_bucket(task_paths, k, nb) }
     let kb_by_path = Map.new<str, u64>()
-    let keys_by_path = Map.new<str, str>()
-    for i in 0..task_paths.len() {
-        keys_by_path.insert(task_paths[i].clone(), task_keys[i].clone())
-    }
     for b in outs {
         if b.code != 0u64 && b.stderr.trim().len() > 0u64 {
             for line in b.stderr.lines() {
@@ -174,12 +166,9 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, st
             if l.len() == 0u64 { continue }
             let parts = l.split("\t")
             if parts.len() < 2u64 { continue }
-            let kb = num(parts[0].clone())
-            let path = parts[1].clone()
-            kb_by_path.insert(path.clone(), kb)
+            kb_by_path.insert(parts[1].clone(), num(parts[0].clone()))
         }
     }
-    // Aggregate leaf tasks per root key.
     let kb_by_key = Map.new<str, u64>()
     let missing = Map.new<str, bool>()
     for i in 0..task_paths.len() {
@@ -202,8 +191,6 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, st
     }
     for i in 0..task_paths.len() {
         let key = task_keys[i].clone()
-        let path = key_path.lookup(key.clone()) ?? "".clone()
-        // emit one Measured per key (first task wins; repeated keys collapse below)
         let have = false
         for m in out.measured {
             if m.key == key { have = true; break }
@@ -211,13 +198,106 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, st
         if have { continue }
         out.measured.push(Measured {
             key: key.clone(),
-            path: path.clone(),
+            path: key_path.lookup(key.clone()) ?? "".clone(),
             kb: kb_by_key.lookup(key.clone()) ?? 0u64,
             ok: !missing.contains(task_paths[i].clone()),
         })
     }
-    let _ = key_ok
-    // Deduplicate named errors (the same path can be reported by expand and by du).
+    out
+}
+
+/// Measure every existing root; missing roots are skipped (no fact, no error).
+pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys } {
+    let out = DiskMeasure {}
+    let walk_keys = Vec.new<str>()
+    let walk_paths = Vec.new<str>()
+    let small = Vec.new<Measured>()
+    let seen_path = Map.new<str, str>()
+    let alias_keys = Vec.new<str>()
+    let alias_first = Vec.new<str>()
+    for r in roots {
+        match lstat_opt(r.path.clone()) {
+            .None => ()
+            .Some(s) => {
+                if s.kind is std.sys.FileKind.Symlink {
+                    match readlink_opt(r.path.clone()) {
+                        .Some(t) => out.symlinks.push(curfew.model.SymlinkFact { path: r.path.clone(), target: t }),
+                        .None => ()
+                    }
+                    small.push(Measured { key: r.key.clone(), path: r.path.clone(), kb: s.len / 1024u64, ok: true })
+                } else if s.kind is std.sys.FileKind.Dir {
+                    // A path already queued (e.g. an app residue dir that is also a cache
+                    // root, or a session store listed twice) is walked once and aliased.
+                    match seen_path.lookup(r.path.clone()) {
+                        .Some(first) => {
+                            alias_keys.push(r.key.clone())
+                            alias_first.push(first.clone())
+                        }
+                        .None => {
+                            seen_path.insert(r.path.clone(), r.key.clone())
+                            walk_keys.push(r.key.clone())
+                            walk_paths.push(r.path.clone())
+                        }
+                    }
+                } else {
+                    // a single file root (temp entries): lstat length in KiB
+                    small.push(Measured { key: r.key.clone(), path: r.path.clone(), kb: s.len / 1024u64, ok: true })
+                }
+            }
+        }
+    }
+    let n = walk_paths.len()
+    out.walked = n
+    let fallback = Vec.new<DiskRoot>()
+    if n > 0u64 {
+        let outputs = std.tasks.for_n_bounded(n, WALK_CONCURRENCY) { k => walk_task(walk_paths, k) }
+        for i in 0..n {
+            let b = outputs[i].clone()
+            out.dup_bytes += b.dup_bytes
+            out.dup_files += b.dup_files
+            if b.failed {
+                fallback.push(DiskRoot { key: walk_keys[i].clone(), path: walk_paths[i].clone(), label: "" })
+                continue
+            }
+            for line in b.errlog.lines() {
+                let l = line.trim()
+                if l.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(l.clone()) }
+            }
+            let ok = b.open_errors == 0u64 && b.entry_errors == 0u64 && b.bulk_errors == 0u64
+            out.measured.push(Measured {
+                key: walk_keys[i].clone(),
+                path: walk_paths[i].clone(),
+                kb: b.bytes / 1024u64,
+                ok,
+            })
+        }
+    }
+    if fallback.len() > 0u64 {
+        out.notes.push("du fallback used for ${fallback.len()} root(s) the bulk walk could not start".clone())
+        let fb = measure_roots_du(fallback)
+        out.tasks = fb.tasks
+        out.buckets = fb.buckets
+        for m in fb.measured { out.measured.push(m.clone()) }
+        for e in fb.errors {
+            if out.errors.len() < 300u64 { out.errors.push(e.clone()) }
+        }
+    }
+    for m in small { out.measured.push(m.clone()) }
+    // Aliased roots reuse the measurement of the first root with the same path.
+    for i in 0..alias_keys.len() {
+        let first = alias_first[i].clone()
+        let dup = alias_keys[i].clone()
+        for m in out.measured {
+            if m.key == first {
+                out.measured.push(Measured { key: dup.clone(), path: m.path.clone(), kb: m.kb, ok: m.ok })
+                break
+            }
+        }
+    }
+    if out.dup_files > 0u64 {
+        out.notes.push("bulk walk: ${out.dup_files} hard-link duplicate(s) counted once (${out.dup_bytes} bytes skipped)".clone())
+    }
+    // Deduplicate named errors (a path can be reported from more than one leaf).
     let uniq = Vec.new<str>()
     for e in out.errors {
         if !uniq.contains(e.clone()) && uniq.len() < 200u64 { uniq.push(e.clone()) }

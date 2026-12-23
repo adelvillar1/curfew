@@ -130,3 +130,28 @@ test "app bundle protection: real bundles yes, cache dirs ending in .app no" {
     let not_bundle = curfew.model.disk_protected_reason("/Users/owner/Library/Caches/dev.kiri.app".clone(), ctx, false, [])
     assert not_bundle == ""
 }
+
+/// KI-10: the scan's own working directory is carried into the model context, so
+/// paths under it are protected as `current-session-cwd` in a real scan.
+test "KI-10: current_cwd in the scan meta protects paths under the scan's cwd" {
+    let meta = curfew.model.ScanMeta {
+        home: "/Users/owner".clone(),
+        current_cwd: "/Users/owner/Projects/curfew".clone(),
+    }
+    let ctx = curfew.model.context_of(meta.clone())
+    assert ctx.current_cwd == "/Users/owner/Projects/curfew"
+    assert curfew.model.disk_protected_reason("/Users/owner/Projects/curfew/build/out".clone(), ctx.clone(), false, []) == "current-session-cwd"
+    assert !curfew.model.path_is_safe("/Users/owner/Projects/curfew/node_modules".clone(), ctx)
+    // a sibling project is not affected
+    let ctx2 = curfew.model.context_of(meta)
+    assert curfew.model.disk_protected_reason("/Users/owner/Projects/other/node_modules".clone(), ctx2.clone(), false, []) == ""
+    assert curfew.model.path_is_safe("/Users/owner/Projects/other/node_modules".clone(), ctx2)
+}
+
+test "KI-10: cwd_now reads the scan process working directory" {
+    provide { std.sys.FsSys } {
+        let cwd = curfew.scan.cwd_now()
+        assert cwd.starts_with("/")
+        assert cwd.len() > 1u64
+    }
+}

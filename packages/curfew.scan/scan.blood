@@ -2,8 +2,9 @@
 namespace curfew.scan
 
 pub fn collect() -> curfew.model.Corpus needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
 } {
+    let t_all = std.time.Timer.start()
     let now = now_secs()
     let home = home_dir()
     let tmp = temp_root()
@@ -84,6 +85,7 @@ pub fn collect() -> curfew.model.Corpus needs {
     let mypid = std.sys.Process.pid()
     let ancestors = ancestors_of(procs2, mypid)
     let my_sess = session_of(procs2, mypid)
+    let my_cwd = cwd_now()
 
     // sessions, worktrees, apps, disk roots
     let sess = scan_sessions(home.clone(), procs2, lstate)
@@ -98,11 +100,15 @@ pub fn collect() -> curfew.model.Corpus needs {
     for r in wt.roots { measure.push(r.clone()) }
     for r in app_roots { measure.push(r.clone()) }
 
+    let t_disk = std.time.Timer.start()
     let m = measure_roots(measure)
+    let disk_ms = t_disk.elapsed_ms()
     for e in m.errors { if errors.len() < 300u64 { errors.push(e.clone()) } }
+    for n in m.notes { notes.push(n.clone()) }
     if m.errors.len() > 0u64 {
         notes.push("disk totals are lower bounds: ${m.errors.len()} unreadable path(s) named in Errors (KI-7)".clone())
     }
+    notes.push("disk walk: ${m.walked} root(s) via getattrlistbulk, ${m.tasks} du fallback task(s), ${m.buckets} bucket(s)".clone())
 
     let owners = session_owners(sess.plans)
     let disk = disk_facts(facts_roots, m, now, lf, owners)
@@ -113,7 +119,9 @@ pub fn collect() -> curfew.model.Corpus needs {
     let procs = attribute_logged(procs2, sess.plans)
 
     let scan = if incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() }
-    notes.push("collectors: M2 real scan (one ps snapshot, lsof, launchctl list/print, plutil, mdls, git, du metadata walk); read-only, no root, no network".clone())
+    let total_ms = t_all.elapsed_ms()
+    notes.push("timings: total ${total_ms} ms, disk walk ${disk_ms} ms (${m.walked} roots, ${m.dup_files} hard-link dup(s), pool width ${std.tasks.Tasks.width()})".clone())
+    notes.push("collectors: M2 real scan (one ps snapshot, lsof, launchctl list/print, plutil, mdls, git, getattrlistbulk walk); read-only, no root, no network".clone())
 
     curfew.model.Corpus {
         meta: curfew.model.ScanMeta {
@@ -124,7 +132,7 @@ pub fn collect() -> curfew.model.Corpus needs {
             home: home.clone(),
             caller_uid: uid,
             current_session_id: my_sess,
-            current_cwd: "".clone(),
+            current_cwd: my_cwd.clone(),
             temp_root: tmp.clone(),
             curfew_ancestors: ancestors,
             live_sessions: sess.live_ids.clone(),

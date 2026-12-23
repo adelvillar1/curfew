@@ -57,6 +57,11 @@ pub fn temp_root() -> str needs { std.sys.Env } {
     trim_slash(std.sys.Env.var("TMPDIR") ?? "/tmp")
 }
 
+/// Current working directory of the scan process; empty when it cannot be read.
+pub fn cwd_now() -> str needs { std.sys.FsSys } {
+    try { std.sys.cwd()? } catch { std.sys.IoError { .. } => "".clone() }
+}
+
 /// Numeric parse that never fails: returns 0 for a malformed value.
 pub fn num(s: str) -> u64 {
     try { std.num.parse_u64(s.trim())? } catch {
