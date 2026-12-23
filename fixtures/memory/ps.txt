@@ -1,0 +1,13 @@
+1 0 0 2048 24-00:00:00 10:00 S ?? 0 /sbin/launchd
+100 1 0 8192 10-00:00:00 0:05 S ?? 0 /usr/libexec/opendirectoryd
+500 1 501 4096 05:00 0:00 S ?? 0 /bin/zsh -l
+2100 1 501 655360 26:10:00 12:01 S ?? 0 /Applications/Aurora.app/Contents/MacOS/aurora --no-first-run
+2101 2100 501 491520 05:00:00 3:20 S ?? 0 /Applications/Aurora.app/Contents/Frameworks/Aurora Helper.app/Contents/MacOS/Aurora Helper --type=renderer
+2300 1 501 358400 10:00 0:41 S ?? 0 /Applications/Beacon.app/Contents/MacOS/beacon
+2301 2300 501 204800 08:00 0:05 S ?? 0 /Applications/Beacon.app/Contents/Frameworks/Beacon Helper.app/Contents/MacOS/Beacon Helper
+2400 1 501 409600 12:00:00 1:00 S ?? 0 /Applications/Hermes Agent.app/Contents/MacOS/hermes gateway
+2401 2400 501 204800 11:00:00 0:30 S ?? 0 /Applications/Hermes Agent.app/Contents/Frameworks/Renderer.app/Contents/MacOS/Renderer
+2600 1 501 30720 02:00:00 0:03 S ?? 0 /Applications/Tiny.app/Contents/MacOS/tiny --background
+3100 1 501 1100000 03:00:00 20:00 S ?? 0 /Users/owner/.local/bin/omp daemon
+3200 1 501 614400 01:45:00 0:12 S ?? 0 /usr/bin/node /Users/owner/Svc/server.js
+3300 1 501 122880 01:10:00 0:02 S ?? 0 /usr/local/bin/cache-worker --id=7

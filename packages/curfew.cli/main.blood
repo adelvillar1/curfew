@@ -18,6 +18,7 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]\n")
     err("                  [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]\n")
     err("       curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
+    err("       curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]\n")
     err("       curfew startup [--json] [--user|--system|--login|--review|--running]\n")
     err("                     [--fixtures DIR] [--store DIR]\n")
     err("       curfew startup disable|enable|quarantine <label> [--dry-run|--yes] [--json] [--store DIR]\n")
@@ -62,6 +63,8 @@ struct Args {
     once: bool = false
     interval: str = ""
     startup_filter: str = ""
+    // `memory` row cap (1..200; default curfew.memory.DEFAULT_TOP)
+    top: str = ""
     // `mcp uninstall` selectors (N3)
     froms: Vec<str> = []
     all: bool = false
@@ -100,6 +103,18 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.summary = true
                 } else if v == "--once" {
                     a.once = true
+                } else if v == "--top" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if curfew.scan.is_digits(x.clone()) && x.len() > 0u64 {
+                            let n = curfew.scan.num(x.clone())
+                            if n >= 1u64 && n <= curfew.memory.MAX_TOP { a.top = x.clone() } else { a.ok = false }
+                        } else {
+                            a.ok = false
+                        },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
                 } else if v == "--user" || v == "--system" || v == "--login" || v == "--review" || v == "--running" || v == "--idle" {
                     let f = if v == "--user" { "user".clone() } else if v == "--system" { "system".clone() } else if v == "--login" { "login".clone() } else if v == "--review" { "review".clone() } else if v == "--idle" { "idle".clone() } else { "running".clone() }
                     if a.startup_filter != "" && a.startup_filter != f { a.ok = false } else { a.startup_filter = f.clone() }
@@ -942,6 +957,47 @@ fn run_startup(args: Args) -> u8 needs {
     curfew.model.startup_exit_code(doc, cap.login_denied)
 }
 
+/// `curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]`: read-only
+/// memory snapshot (Memory plan, M0 — facts + rules only; no witness samples,
+/// no restart, no AI, no UI). `--top N` caps Apps and Processes (1..200,
+/// default 10) and is rejected outside 1..200. Exit codes: 0 green with no
+/// flags and no errors, 1 pressure amber/red or any `mem.*` review flag or a
+/// collector error, 2 no processes captured, 4 invalid flags, 5 fixture dir
+/// missing. Nothing is written; `--store` is QA isolation only and stays empty.
+fn run_memory(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.dry_run || args.yes || args.fresh || args.pids.len() > 0u64
+        || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.apps.len() > 0u64
+        || args.ids.len() > 0u64 || args.exact || args.short || args.tree || args.warnings
+        || args.listening || args.summary || args.sources.len() > 0u64 || args.since != ""
+        || args.parents.len() > 0u64 || args.once || args.interval != ""
+        || args.startup_filter != "" || args.all || args.stop || args.quarantine_install
+        || args.froms.len() > 0u64 || args.rest.len() > 0u64 {
+        err("curfew memory: usage is curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]\n")
+        return 4u8
+    }
+    let top = if args.top.len() > 0u64 { curfew.scan.num(args.top.clone()) } else { curfew.memory.DEFAULT_TOP }
+    let cap = if args.use_fixtures {
+        let dir = if args.fixtures.len() > 0u64 { args.fixtures.clone() } else { "fixtures/memory".clone() }
+        let present = try { std.sys.Fs.exists(dir.clone())? } catch { std.sys.IoError { .. } => false }
+        if !present {
+            err("curfew memory: cannot read fixture dir ${dir}\n")
+            return 5u8
+        }
+        curfew.scan.collect_memory_fixture(dir.clone())
+    } else {
+        curfew.scan.collect_memory(args.store.clone())
+    }
+    let doc = curfew.memory.memory_doc(cap.clone(), top)
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_memory(doc.clone()) { say("${l}\n") }
+    }
+    curfew.memory.memory_exit_code(doc)
+}
+
 /// Inventory flags are invalid on the MCP action verbs.
 fn mcp_action_flags_bad(args: Args) -> bool {
     args.use_fixtures || args.fresh || args.pids.len() > 0u64 || args.ports.len() > 0u64
@@ -1126,6 +1182,14 @@ pub fn main() -> u8 needs {
         err("curfew ${args.verb}: --all/--from/--stop/--quarantine-install apply to `curfew mcp uninstall` only\n")
         usage()
         return 4u8
+    }
+    if args.verb != "memory" && args.top != "" {
+        err("curfew ${args.verb}: --top applies to `curfew memory` only\n")
+        usage()
+        return 4u8
+    }
+    if args.verb == "memory" {
+        return run_memory(args)
     }
     if args.verb == "witness" {
         return run_witness(args)

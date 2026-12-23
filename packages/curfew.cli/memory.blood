@@ -1,0 +1,86 @@
+/// Human rendering for `curfew memory` (plain table; `--json` is the contract).
+/// Every value comes from `curfew.memory.memory_doc`; nothing is invented and
+/// no formatting decision feeds back into the rules.
+namespace curfew.cli
+
+fn fmt_age(secs: u64) -> str {
+    if secs >= 86400u64 {
+        let d = secs / 86400u64
+        let h = (secs % 86400u64) / 3600u64
+        return "${d}d ${h}h"
+    }
+    if secs >= 3600u64 {
+        let h = secs / 3600u64
+        let m = (secs % 3600u64) / 60u64
+        return "${h}h ${m}m"
+    }
+    if secs >= 60u64 { return "${secs / 60u64}m" }
+    "${secs}s"
+}
+
+fn flags_txt(flags: Vec<str>) -> str {
+    if flags.len() == 0u64 { return "no flag".clone() }
+    std.text.join(flags, ",")
+}
+
+fn restart_txt(kind: str, target: Option<str>) -> str {
+    match target {
+        .Some(t) => "restart ${t}".clone(),
+        .None => if kind == "none" { "no restart (inspect only)".clone() } else { "${kind} (no target)".clone() }
+    }
+}
+
+fn procs_txt(n: u64) -> str {
+    if n == 1u64 { "1 proc".clone() } else { "${n} procs".clone() }
+}
+
+pub fn render_memory(doc: curfew.memory.MemoryDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("memory: host ${doc.hostname} · captured ${doc.captured_at} · ram ${fmt_bytes(doc.total_ram)} · page ${doc.page_size} B · top ${doc.top}".clone())
+    let free_txt = match doc.pressure.free_pct {
+        .Some(v) => "${v}% (${doc.pressure.free_source})".clone(),
+        .None => "unavailable".clone()
+    }
+    let pr_line = "pressure: ${doc.pressure.state} · free ${free_txt} · swap used ${doc.pressure.swap_used_pct}%".clone()
+    if doc.pressure.reasons.len() > 0u64 {
+        let rz = std.text.join(doc.pressure.reasons.clone(), "; ")
+        out.push("${pr_line} · ${rz}".clone())
+    } else {
+        out.push(pr_line)
+    }
+    let spct = curfew.memory.mem_pct_of_part(doc.swap.used, doc.swap.total)
+    out.push("swap: used ${fmt_bytes(doc.swap.used)} of ${fmt_bytes(doc.swap.total)} (${spct}%) · free ${fmt_bytes(doc.swap.free)}".clone())
+    out.push("vm: free ${fmt_bytes(doc.vm.free)} · active ${fmt_bytes(doc.vm.active)} · inactive ${fmt_bytes(doc.vm.inactive)} · wired ${fmt_bytes(doc.vm.wired)} · compressor ${fmt_bytes(doc.vm.compressor)} · purgeable ${fmt_bytes(doc.vm.purgeable)}".clone())
+    out.push("apps: ${doc.totals.apps} running, showing ${doc.apps.len()} — summed RSS; shared pages counted per process; app totals are not physical memory".clone())
+    let ai = 0u64
+    for a in doc.apps.clone() {
+        ai += 1u64
+        let bid = if a.bundle_id.len() > 0u64 { a.bundle_id.clone() } else { "no bundle id".clone() }
+        let prot = if a.protected { " · protected".clone() } else { "".clone() }
+        out.push("  ${ai}. ${a.name} · ${bid} · ${fmt_bytes(a.rss)} (${a.mem_pct}%) · ${procs_txt(a.procs)} · oldest ${fmt_age(a.oldest_secs)} · largest ${a.largest_name} pid ${a.largest_pid} ${fmt_bytes(a.largest_rss)} · ${flags_txt(a.flags.clone())} · ${restart_txt(a.restart_kind.clone(), a.restart_target.clone())}${prot}".clone())
+    }
+    out.push("processes: ${doc.totals.processes} captured, showing ${doc.processes.len()}".clone())
+    for p in doc.processes.clone() {
+        let app = if p.app.len() > 0u64 { "app ${p.app}".clone() } else { "standalone".clone() }
+        let prot = if p.protected { " · protected".clone() } else { "".clone() }
+        out.push("  pid ${p.pid} · ${p.name} · ${fmt_bytes(p.rss)} (${p.mem_pct}%) · age ${fmt_age(p.age_secs)} · ${app} · ${flags_txt(p.flags.clone())} · ${restart_txt(p.restart_kind.clone(), p.restart_target.clone())}${prot}".clone())
+    }
+    out.push("services: ${doc.totals.services} running launchd user jobs, showing ${doc.services.len()}".clone())
+    for s in doc.services.clone() {
+        let prot = if s.protected { " · protected".clone() } else { "".clone() }
+        out.push("  ${s.label} · pid ${s.pid} · ${fmt_bytes(s.rss)} · ${flags_txt(s.flags.clone())} · ${restart_txt(s.restart_kind.clone(), s.restart_target.clone())}${prot}".clone())
+    }
+    let hist = if doc.history.available {
+        "available · ${doc.history.samples} samples".clone()
+    } else {
+        doc.history.note.clone()
+    }
+    out.push("history: ${hist}".clone())
+    out.push("totals: summed rss ${fmt_bytes(doc.totals.rss)} over ${doc.totals.processes} processes · ${doc.totals.apps} apps · ${doc.totals.services} services · ${doc.totals.flagged} flagged".clone())
+    if doc.errors.len() > 0u64 {
+        out.push("errors: ${doc.errors.len()}".clone())
+        for e in doc.errors.clone() { out.push("  - ${e}".clone()) }
+    }
+    for n in doc.notes.clone() { out.push("note: ${n}".clone()) }
+    out
+}

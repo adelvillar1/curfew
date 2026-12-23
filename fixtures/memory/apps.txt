@@ -1,0 +1,3 @@
+/Applications/Aurora.app	Aurora	com.example.aurora	4.2.1
+/Applications/Beacon.app	Beacon	com.example.beacon	1.0.0
+/Applications/Hermes Agent.app	Hermes Agent	com.nousresearch.hermes-bundled	0.9.0
