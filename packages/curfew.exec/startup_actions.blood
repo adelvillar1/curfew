@@ -1,0 +1,1982 @@
+/// Startup actions (N1): disable / enable / quarantine user LaunchAgents,
+/// remove login items, restore quarantined plists. Preview -> journal intent ->
+/// act -> verify -> journal outcome. No root, no network, no model, no SIGKILL.
+///
+/// Every external command goes through the `StartupTools` service so tests can
+/// inject a deterministic simulator instead of touching launchd / System Events.
+/// Guards are fail-closed: Apple / Hermes / Curfew self / ancestor / /Library /
+/// unregistered / symlink escape / parse error / permission denied all refuse
+/// with a named reason and change nothing.
+namespace curfew.exec
+
+// ---- tool runner service ----
+
+@derive(std.Json)
+pub struct CmdOut {
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Code")
+    code: u64 = 0
+    @std.Json(rename: "Stdout")
+    stdout: str = ""
+    @std.Json(rename: "Stderr")
+    stderr: str = ""
+}
+
+/// One command runner for startup actions. Live layer: bounded absolute-path
+/// spawn. Tests provide a simulator layer (no real launchctl / osascript).
+pub shareable service StartupTools {
+    fn run(program: str, args: Vec<str>) -> CmdOut
+}
+
+pub layer LiveStartupTools: StartupTools needs { std.sys.Process } {
+    fn run(program: str, args: Vec<str>) -> CmdOut {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, 5000000000u64)
+        let out = try { std.sys.Process.run_status(cmd)? } catch {
+            std.sys.IoError { .. } => std.sys.Output {
+                status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+                timed_out: false, elapsed_ms: 0,
+            }
+        }
+        let ok = false
+        let code = 254u64
+        match out.status {
+            std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+            std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+            std.sys.Exit.Unknown => { code = 254u64 }
+        }
+        let se = out.stderr.clone()
+        if out.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+        CmdOut { ok, code, stdout: out.stdout.clone(), stderr: se }
+    }
+}
+
+// ---- public types ----
+
+@derive(Copy, Eq)
+pub enum StartupAct { Disable, Enable, Quarantine, LoginRemove, Restore }
+
+pub fn startup_act_parse(s: str) -> Option<StartupAct> {
+    if s == "disable" { return .Some(StartupAct.Disable) }
+    if s == "enable" { return .Some(StartupAct.Enable) }
+    if s == "quarantine" { return .Some(StartupAct.Quarantine) }
+    if s == "login-remove" { return .Some(StartupAct.LoginRemove) }
+    if s == "restore" { return .Some(StartupAct.Restore) }
+    .None
+}
+
+pub fn startup_act_verb(a: StartupAct) -> str {
+    match a {
+        StartupAct.Disable => "disable".clone(),
+        StartupAct.Enable => "enable".clone(),
+        StartupAct.Quarantine => "quarantine".clone(),
+        StartupAct.LoginRemove => "login-remove".clone(),
+        StartupAct.Restore => "restore".clone(),
+    }
+}
+
+pub fn startup_act_name(a: StartupAct) -> str {
+    match a {
+        StartupAct.Disable => "Disable".clone(),
+        StartupAct.Enable => "Enable".clone(),
+        StartupAct.Quarantine => "Quarantine".clone(),
+        StartupAct.LoginRemove => "LoginRemove".clone(),
+        StartupAct.Restore => "Restore".clone(),
+    }
+}
+
+/// Configurable system dirs: production uses the real /Library and /System
+/// paths; tests point these at TempDir fixtures (never touch /Library).
+pub struct StartupRoots {
+    system_agents: str = "/Library/LaunchAgents"
+    system_daemons: str = "/Library/LaunchDaemons"
+    apple_agents: str = "/System/Library/LaunchAgents"
+    apple_daemons: str = "/System/Library/LaunchDaemons"
+}
+
+pub fn startup_default_roots() -> StartupRoots {
+    StartupRoots {}
+}
+
+/// One action plan/outcome document (JSON contract for CLI --json and preview).
+@derive(std.Json)
+pub struct StartupActionDoc {
+    @std.Json(rename: "Action")
+    action: str = ""
+    @std.Json(rename: "Mode")
+    mode: str = "dry-run"
+    @std.Json(rename: "Target")
+    target: str = ""
+    @std.Json(rename: "Label")
+    label: str = ""
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "Kind")
+    kind: str = ""
+    @std.Json(rename: "Scope")
+    scope: str = ""
+    @std.Json(rename: "PlistPath")
+    plist_path: str = ""
+    @std.Json(rename: "Program")
+    program: str = ""
+    @std.Json(rename: "Args")
+    args: Vec<str> = []
+    @std.Json(rename: "Loaded")
+    loaded: bool = false
+    @std.Json(rename: "Running")
+    running: bool = false
+    @std.Json(rename: "PID")
+    pid: Option<u32> = .None
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64 = 0
+    @std.Json(rename: "Runs")
+    runs: Option<u64> = .None
+    @std.Json(rename: "LastExit")
+    last_exit: Option<i64> = .None
+    @std.Json(rename: "Disabled")
+    disabled: bool = false
+    @std.Json(rename: "RunAtLoad")
+    run_at_load: bool = false
+    @std.Json(rename: "Verdict")
+    verdict: str = ""
+    @std.Json(rename: "Rule")
+    rule: str = ""
+    @std.Json(rename: "Warning")
+    warning: str = ""
+    @std.Json(rename: "Commands")
+    commands: Vec<str> = []
+    @std.Json(rename: "Reversible")
+    reversible: bool = false
+    @std.Json(rename: "ReversibleBy")
+    reversible_by: str = ""
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+    @std.Json(rename: "Refused")
+    refused: bool = false
+    @std.Json(rename: "Refusal")
+    refusal: str = ""
+    @std.Json(rename: "Reason")
+    reason: str = ""
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Verified")
+    verified: bool = false
+    @std.Json(rename: "Result")
+    result: str = ""
+    @std.Json(rename: "JournalID")
+    journal_id: str = ""
+    @std.Json(rename: "QID")
+    qid: str = ""
+    @std.Json(rename: "StoredPath")
+    stored_path: str = ""
+    @std.Json(rename: "Journal")
+    journal: str = ""
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+}
+
+/// Companion metadata stored beside a quarantined plist manifest (restore uses
+/// it to decide the optional bootstrap and to report old facts).
+@derive(std.Json)
+pub struct StartupQuarantineMeta {
+    @std.Json(rename: "Label")
+    label: str = ""
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "PlistPath")
+    plist_path: str = ""
+    @std.Json(rename: "LoadedBefore")
+    loaded_before: bool = false
+    @std.Json(rename: "PID")
+    pid: Option<u32> = .None
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64 = 0
+    @std.Json(rename: "Runs")
+    runs: Option<u64> = .None
+    @std.Json(rename: "LastExit")
+    last_exit: Option<i64> = .None
+    @std.Json(rename: "DisabledBefore")
+    disabled_before: bool = false
+    @std.Json(rename: "RunAtLoad")
+    run_at_load: bool = false
+    @std.Json(rename: "Mode")
+    mode: u64 = 0
+    @std.Json(rename: "Bytes")
+    bytes: u64 = 0
+    @std.Json(rename: "Warning")
+    warning: str = ""
+    @std.Json(rename: "Verdict")
+    verdict: str = ""
+    @std.Json(rename: "Rule")
+    rule: str = ""
+    @std.Json(rename: "Created")
+    created: u64 = 0
+}
+
+// ---- small pure helpers ----
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn contains_ci(s: str, lower_needle: str) -> bool {
+    let n = lower_needle.len()
+    if n == 0u64 || s.len() < n { return false }
+    for i in 0..s.len() - n + 1u64 {
+        let hit = true
+        for j in 0..n {
+            if ascii_lower(s.byte(i + j)) != lower_needle.byte(j) {
+                hit = false
+                break
+            }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+fn opt_pid_is_some(p: Option<u32>) -> bool {
+    match p {
+        .Some(x) => x > 0u32,
+        .None => false,
+    }
+}
+
+fn opt_u64_gt0(v: Option<u64>) -> bool {
+    match v {
+        .Some(x) => x > 0u64,
+        .None => false,
+    }
+}
+
+fn push_unique_str(mut v: Vec<str>, s: str) {
+    if s.len() == 0u64 { return }
+    if !v.contains(s.clone()) { v.push(s.clone()) }
+}
+
+fn valid_label(label: str) -> bool {
+    if label.len() == 0u64 || label.len() > 255u64 { return false }
+    for i in 0..label.len() {
+        let b = label.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 46u8 || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn valid_login_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 255u64 || name.trim().len() == 0u64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32u8 || b == 127u8 || b == 34u8 || b == 92u8 { return false }
+    }
+    true
+}
+
+fn valid_restore_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 200u64 { return false }
+    if id.contains("/") || id.contains("..") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 46u8 || b == 95u8 || b == 45u8 || b == 58u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Permission / Apple Events denial patterns (System Events Automation).
+fn is_permission_denied(text: str) -> bool {
+    contains_ci(text.clone(), "not authorized".clone()) || contains_ci(text.clone(), "not allowed".clone())
+        || text.contains("-1743") || text.contains("1743") || contains_ci(text.clone(), "assistive".clone())
+        || contains_ci(text.clone(), "not permitted".clone()) || contains_ci(text.clone(), "eraeventnotpermitted".clone())
+}
+
+fn is_timeout_out(o: CmdOut) -> bool {
+    o.code == 255u64 || o.stderr.contains("timed out")
+}
+
+fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn lexists_opt(path: str) -> bool needs { std.sys.Fs } {
+    lstat_opt(path.clone()).is_some()
+}
+
+fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => s.kind is .File,
+        .None => false,
+    }
+}
+
+fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => s.kind is .Dir,
+        .None => false,
+    }
+}
+
+fn fs_exists_plain(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+}
+
+fn sort_names(items: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= items.len() { break }
+        let best = 0u64
+        let have = false
+        for i in 0..items.len() {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else if std.text.cmp(items[i].clone(), items[best].clone()) is .Less {
+                best = i
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(items[best].clone())
+        continue(n + 1u64)
+    }
+    out
+}
+
+fn shell_quote(a: str) -> str {
+    if a.len() == 0u64 { return "''".clone() }
+    let needs = false
+    for i in 0..a.len() {
+        let b = a.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 95u8 || b == 45u8 || b == 46u8 || b == 47u8 || b == 58u8 || b == 64u8
+            || b == 37u8 || b == 43u8 || b == 44u8 || b == 61u8
+        if !ok { needs = true }
+    }
+    if !needs { return a.clone() }
+    let esc = a.replace("'".clone(), "'\\''".clone())
+    "'${esc}'".clone()
+}
+
+fn display_argv(program: str, args: Vec<str>) -> str {
+    let out = shell_quote(program.clone())
+    for a in args {
+        out.push(" ".clone())
+        out.push(shell_quote(a.clone()))
+    }
+    out
+}
+
+// ---- internal inspection state ----
+
+struct TargetState {
+    found: bool = false
+    refusal: str = ""
+    reason: str = ""
+    label: str = ""
+    name: str = ""
+    kind: str = "agent"
+    scope: str = "user"
+    plist_path: str = ""
+    program: str = ""
+    args_raw: Vec<str> = []
+    args_display: Vec<str> = []
+    loaded: bool = false
+    running: bool = false
+    pid: Option<u32> = .None
+    rss_bytes: u64 = 0
+    runs: Option<u64> = .None
+    last_exit: Option<i64> = .None
+    disabled: bool = false
+    lc_disabled: bool = false
+    plist_disabled_flag: bool = false
+    run_at_load: bool = false
+    verdict: str = ""
+    rule: str = ""
+    warning: str = ""
+    owner: str = ""
+    owner_app: str = ""
+    state: str = ""
+    plist_bytes: u64 = 0
+    plist_mode: u16 = 0
+    is_login: bool = false
+    notes: Vec<str> = []
+    warnings: Vec<str> = []
+}
+
+struct PlistFind {
+    found: bool = false
+    pj: curfew.scan.PlistStartup = curfew.scan.PlistStartup {}
+    path: str = ""
+    refusal: str = ""
+    reason: str = ""
+    bytes: u64 = 0
+    mode: u16 = 0
+}
+
+struct SystemHit {
+    refusal: str = ""
+    reason: str = ""
+}
+
+struct LcState {
+    ok: bool = false
+    loaded: bool = false
+    pid: Option<u32> = .None
+    disabled: bool = false
+    runs: Option<u64> = .None
+    last_exit: Option<i64> = .None
+}
+
+struct StartupCmd {
+    program: str = ""
+    args: Vec<str> = []
+    display: str = ""
+}
+
+struct StartupExec {
+    doc: StartupActionDoc = StartupActionDoc {}
+    state: TargetState = TargetState {}
+    outcome_written: bool = false
+}
+
+// ---- login item list script (read-only) ----
+
+const LOGIN_LIST_SCRIPT: str = r#"tell application "System Events"
+set n to name of every login item
+set p to path of every login item
+set h to hidden of every login item
+set out to ""
+repeat with i from 1 to count of n
+set out to out & (item i of n) & tab & (item i of p) & tab & (item i of h) & linefeed
+end repeat
+return out
+end tell"#;
+
+// ---- inspection (read-only commands through StartupTools) ----
+
+fn user_dir_check(ctx: curfew.model.ScanContext) -> (str, str, str) needs { std.sys.Fs } {
+    if ctx.home.len() == 0u64 { return ("".clone(), "".clone(), "refused:path-escape".clone()) }
+    let c_home = resolve_live(ctx.home.clone())
+    if c_home.len() == 0u64 || c_home == "/" {
+        return ("".clone(), "".clone(), "refused:path-escape".clone())
+    }
+    let lex_dir = "${ctx.home}/Library/LaunchAgents"
+    let c_dir = "${c_home}/Library/LaunchAgents"
+    match lstat_opt(lex_dir.clone()) {
+        .Some(s) => {
+            if s.kind is .Symlink {
+                return (c_home.clone(), c_dir.clone(), "refused:path-escape".clone())
+            }
+            if !(s.kind is .Dir) {
+                return (c_home.clone(), c_dir.clone(), "refused:path-escape".clone())
+            }
+            let r = resolve_live(lex_dir.clone())
+            if r != c_dir {
+                return (c_home.clone(), c_dir.clone(), "refused:path-escape".clone())
+            }
+        }
+        .None => ()
+    }
+    (c_home, c_dir, "".clone())
+}
+
+fn find_user_plist(c_dir: str, target: str) -> PlistFind needs { StartupTools, std.sys.Fs } {
+    let out = PlistFind {}
+    if !is_dir_path(c_dir.clone()) { return out }
+    let entries = try { std.sys.Fs.list(c_dir.clone())? } catch {
+        std.sys.IoError { .. } => return out
+    }
+    let names = Vec.new<str>()
+    for e in entries { names.push(e.name.clone()) }
+    let sorted = sort_names(names)
+    let n = 0u64
+    for name in sorted {
+        if n >= 80u64 { break }
+        if !name.ends_with(".plist") { continue }
+        n += 1u64
+        let full = "${c_dir}/${name}"
+        let stem = name[0u64..name.len() - 6u64].clone()
+        let st_opt = lstat_opt(full.clone())
+        match st_opt {
+            .Some(st) => {
+                if st.kind is .Symlink {
+                    if stem == target {
+                        out.refusal = "refused:path-escape".clone()
+                        out.reason = "plist is a symlink: ${full}".clone()
+                        return out
+                    }
+                    continue
+                }
+                if !(st.kind is .File) {
+                    if stem == target {
+                        out.refusal = "refused:path-escape".clone()
+                        out.reason = "plist is not a regular file: ${full}".clone()
+                        return out
+                    }
+                    continue
+                }
+                let po = StartupTools.run("/usr/bin/plutil".clone(), ["-convert".clone(), "json".clone(), "-o".clone(), "-".clone(), full.clone()])
+                if !po.ok {
+                    if stem == target {
+                        out.refusal = "refused:plist-parse-error".clone()
+                        out.reason = "plutil failed (exit ${po.code}) for ${full}: ${po.stderr.trim()}".clone()
+                        return out
+                    }
+                    continue
+                }
+                let pj = curfew.scan.parse_startup_plist(po.stdout.clone(), stem.clone())
+                if pj.parse_error {
+                    if stem == target {
+                        out.refusal = "refused:plist-parse-error".clone()
+                        out.reason = "plist could not be parsed: ${full}".clone()
+                        return out
+                    }
+                    continue
+                }
+                let eff = if pj.label.len() > 0u64 { pj.label.clone() } else { stem.clone() }
+                if eff == target {
+                    out.found = true
+                    out.pj = pj.clone()
+                    out.path = full.clone()
+                    out.bytes = st.len
+                    out.mode = st.mode
+                    return out
+                }
+                if stem == target && pj.label.len() > 0u64 {
+                    out.refusal = "refused:label-mismatch".clone()
+                    out.reason = "plist Label '${pj.label}' does not match requested label '${target}'".clone()
+                    return out
+                }
+            }
+            .None => continue
+        }
+    }
+    out
+}
+
+fn find_system_plist(roots: StartupRoots, target: str) -> SystemHit needs { StartupTools, std.sys.Fs } {
+    let hit = SystemHit {}
+    // 1) exact filename match in Apple and /Library dirs
+    for d in [roots.apple_agents.clone(), roots.apple_daemons.clone()] {
+        let p = "${d}/${target}.plist"
+        if lexists_opt(p.clone()) {
+            hit.refusal = "refused:protected-apple".clone()
+            hit.reason = "Apple system job (${p}) is protected".clone()
+            return hit
+        }
+    }
+    for d in [roots.system_agents.clone(), roots.system_daemons.clone()] {
+        let p = "${d}/${target}.plist"
+        if lexists_opt(p.clone()) {
+            hit.refusal = "refused:admin-required".clone()
+            hit.reason = "/Library job (${p}) is Admin required; Curfew never uses root".clone()
+            return hit
+        }
+    }
+    // 2) internal Label match when the filename differs (bounded)
+    let dirs = Vec.new<str>()
+    dirs.push(roots.apple_agents.clone()); dirs.push(roots.apple_daemons.clone())
+    dirs.push(roots.system_agents.clone()); dirs.push(roots.system_daemons.clone())
+    for i in 0..dirs.len() {
+        let d = dirs[i].clone()
+        let is_apple = i < 2u64
+        if !is_dir_path(d.clone()) { continue }
+        let entries = try { std.sys.Fs.list(d.clone())? } catch { std.sys.IoError { .. } => continue }
+        let names = Vec.new<str>()
+        for e in entries { names.push(e.name.clone()) }
+        let n = 0u64
+        for name in sort_names(names) {
+            if n >= 80u64 { break }
+            if !name.ends_with(".plist") { continue }
+            n += 1u64
+            let full = "${d}/${name}"
+            let stem = name[0u64..name.len() - 6u64].clone()
+            let st = lstat_opt(full.clone())
+            match st {
+                .Some(s) => {
+                    if !(s.kind is .File) { continue }
+                    let po = StartupTools.run("/usr/bin/plutil".clone(), ["-convert".clone(), "json".clone(), "-o".clone(), "-".clone(), full.clone()])
+                    if !po.ok { continue }
+                    let pj = curfew.scan.parse_startup_plist(po.stdout.clone(), stem.clone())
+                    if pj.parse_error { continue }
+                    let eff = if pj.label.len() > 0u64 { pj.label.clone() } else { stem.clone() }
+                    if eff == target {
+                        if is_apple {
+                            hit.refusal = "refused:protected-apple".clone()
+                            hit.reason = "Apple system job (${full}) is protected".clone()
+                        } else {
+                            hit.refusal = "refused:admin-required".clone()
+                            hit.reason = "/Library job (${full}) is Admin required; Curfew never uses root".clone()
+                        }
+                        return hit
+                    }
+                }
+                .None => continue
+            }
+        }
+    }
+    hit
+}
+
+fn ancestors_from(procs: Vec<curfew.model.ProcFact>, my_pid: u32, extra: Vec<u32>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    loop (cur: u32 = my_pid, depth: u64 = 0u64) {
+        if depth >= 64u64 { break }
+        if out.contains(cur) { break }
+        out.push(cur)
+        let pp = 0u32
+        for p in procs.clone() { if p.pid == cur { pp = p.ppid } }
+        if pp == 0u32 || pp == cur { break }
+        continue(pp, depth + 1u64)
+    }
+    for a in extra {
+        if !out.contains(a) { out.push(a) }
+    }
+    out
+}
+
+fn holding_subtree(procs: Vec<curfew.model.ProcFact>, root: Option<u32>) -> (Vec<u32>, u64) {
+    let pids = Vec.new<u32>()
+    let rss = 0u64
+    match root {
+        .Some(p) => {
+            if p > 0u32 {
+                pids.push(p)
+                loop (round: u64 = 0u64) {
+                    if round >= 8u64 || pids.len() >= 64u64 { break }
+                    let added = false
+                    for x in procs.clone() {
+                        if pids.contains(x.ppid) && !pids.contains(x.pid) && pids.len() < 64u64 {
+                            pids.push(x.pid)
+                            added = true
+                        }
+                    }
+                    if !added { break }
+                    continue(round + 1u64)
+                }
+                for x in procs { if pids.contains(x.pid) { rss += x.rss_bytes } }
+            }
+        }
+        .None => ()
+    }
+    (pids, rss)
+}
+
+fn read_launchctl_state(uid: u32, label: str) -> LcState needs { StartupTools } {
+    let s = LcState {}
+    let lo = StartupTools.run("/bin/launchctl".clone(), ["list".clone()])
+    if !lo.ok { return s }
+    for r in curfew.scan.parse_launchctl_rows(lo.stdout.clone()) {
+        if r.label == label {
+            s.loaded = true
+            s.pid = r.pid
+            s.last_exit = r.last_exit
+        }
+    }
+    let po = StartupTools.run("/bin/launchctl".clone(), ["print".clone(), "gui/${uid}/${label}".clone()])
+    let pi = curfew.scan.parse_launchctl_print(po.stdout.clone())
+    if po.ok && pi.state.len() > 0u64 { s.loaded = true }
+    if po.ok && opt_pid_is_some(pi.pid.clone()) && !opt_pid_is_some(s.pid.clone()) { s.pid = pi.pid }
+    if po.ok { s.runs = pi.runs }
+    if s.last_exit is .None { s.last_exit = pi.last_exit }
+    let do_ = StartupTools.run("/bin/launchctl".clone(), ["print-disabled".clone(), "gui/${uid}".clone()])
+    if !do_.ok { return s }
+    for (l, d) in curfew.scan.parse_print_disabled(do_.stdout.clone()) {
+        if l == label && d { s.disabled = true }
+    }
+    s.ok = true
+    s
+}
+
+fn startup_inspect_label(ctx: curfew.model.ScanContext, uid: u32, target: str, roots: StartupRoots) -> TargetState needs { StartupTools, std.sys.Fs, std.sys.Process } {
+    let st = TargetState {}
+    st.kind = "agent".clone()
+    st.scope = "user".clone()
+    st.label = target.clone()
+    st.name = target.clone()
+    if !valid_label(target.clone()) {
+        st.refusal = "refused:invalid-label".clone()
+        st.reason = "label must be 1-255 chars of [A-Za-z0-9._-]".clone()
+        return st
+    }
+    let target_low = contains_ci(target.clone(), "hermes".clone())
+    if target.starts_with("com.apple.") || target.starts_with("application.com.apple.") {
+        st.refusal = "refused:protected-apple".clone()
+        st.reason = "Apple job is protected".clone()
+        return st
+    }
+    if target.starts_with("ai.hermes.") || target.starts_with("com.nousresearch.hermes") || target.starts_with("application.com.nousresearch.hermes") || target_low {
+        st.refusal = "refused:protected-hermes".clone()
+        st.reason = "Hermes-owned job is protected; never modified".clone()
+        return st
+    }
+    if target.starts_with("dev.curfew.") || target == "dev.curfew.app" {
+        st.refusal = "refused:protected-curfew-self".clone()
+        st.reason = "Curfew v2 self job is protected".clone()
+        return st
+    }
+    let (c_home, c_dir, dir_ref) = user_dir_check(ctx.clone())
+    let _ = c_home
+    if dir_ref != "" {
+        st.refusal = dir_ref.clone()
+        st.reason = "user LaunchAgents dir is not a real directory inside home (symlink/escape)".clone()
+        return st
+    }
+    let pf = find_user_plist(c_dir.clone(), target.clone())
+    if pf.refusal != "" {
+        st.refusal = pf.refusal.clone()
+        st.reason = pf.reason.clone()
+        return st
+    }
+    if !pf.found {
+        let sys = find_system_plist(roots.clone(), target.clone())
+        if sys.refusal != "" {
+            st.refusal = sys.refusal.clone()
+            st.reason = sys.reason.clone()
+            return st
+        }
+        let lo = StartupTools.run("/bin/launchctl".clone(), ["list".clone()])
+        if lo.ok {
+            for r in curfew.scan.parse_launchctl_rows(lo.stdout.clone()) {
+                if r.label == target {
+                    st.refusal = "refused:unregistered".clone()
+                    st.reason = "loaded launchd label with no plist in scanned dirs — inspect only".clone()
+                    return st
+                }
+            }
+        }
+        st.refusal = "refused:not-found".clone()
+        st.reason = "no user LaunchAgent plist for label ${target}".clone()
+        return st
+    }
+    let pj = pf.pj.clone()
+    let label = if pj.label.len() > 0u64 { pj.label.clone() } else { target.clone() }
+    let program = pj.program.clone()
+    let args = pj.args.clone()
+    let script = curfew.model.startup_script_target(program.clone(), args.clone())
+    let program_exists = if program.len() > 0u64 { fs_exists_plain(program.clone()) } else { false }
+    let script_exists = if script.len() == 0u64 { true } else { fs_exists_plain(script.clone()) }
+    let owner = curfew.model.startup_owner(label.clone(), program.clone(), pj.bundles.clone())
+    let owner_app = curfew.model.app_bundle_of(program.clone())
+    let pre = curfew.model.StartupFact {
+        kind: "agent".clone(), scope: "user".clone(), plist_path: pf.path.clone(),
+        label: label.clone(), name: label.clone(), program: program.clone(), args: args.clone(),
+        script_target: script.clone(), program_exists, script_exists, owner: owner.clone(),
+        bundle_ids: pj.bundles.clone(), owner_app: owner_app.clone(),
+        run_at_load: pj.run_at_load, keep_alive: pj.keep_alive, interval: pj.interval,
+        calendar: pj.calendar.clone(), watch_paths: pj.watch_paths, queue_dirs: pj.queue_dirs,
+        mach_services: pj.mach_services, sockets: pj.sockets,
+        plist_empty: pj.empty, plist_parse_error: false,
+    }
+    if curfew.model.startup_is_apple(pre.clone()) {
+        st.refusal = "refused:protected-apple".clone()
+        st.reason = "Apple job is protected".clone()
+        return st
+    }
+    if program.starts_with("/System/") {
+        st.refusal = "refused:protected-apple".clone()
+        st.reason = "program under /System is protected".clone()
+        return st
+    }
+    if curfew.model.startup_is_hermes(pre.clone()) {
+        st.refusal = "refused:protected-hermes".clone()
+        st.reason = "Hermes-owned job is protected; never modified".clone()
+        return st
+    }
+    if curfew.model.startup_is_curfew_self(pre.clone()) {
+        st.refusal = "refused:protected-curfew-self".clone()
+        st.reason = "Curfew v2 self job is protected".clone()
+        return st
+    }
+    let list_out = StartupTools.run("/bin/launchctl".clone(), ["list".clone()])
+    if !list_out.ok {
+        if is_permission_denied(list_out.stderr.clone()) {
+            st.refusal = "refused:permission-denied".clone()
+            st.reason = "launchctl list denied: ${list_out.stderr.trim()}".clone()
+        } else {
+            st.refusal = "refused:inspect-failed".clone()
+            st.reason = "launchctl list failed (exit ${list_out.code}): ${list_out.stderr.trim()}".clone()
+        }
+        return st
+    }
+    let loaded = false
+    let pid: Option<u32> = .None
+    let last_exit: Option<i64> = .None
+    for r in curfew.scan.parse_launchctl_rows(list_out.stdout.clone()) {
+        if r.label == label {
+            loaded = true
+            pid = r.pid
+            last_exit = r.last_exit
+        }
+    }
+    let print_out = StartupTools.run("/bin/launchctl".clone(), ["print".clone(), "gui/${uid}/${label}".clone()])
+    let pinfo = curfew.scan.parse_launchctl_print(print_out.stdout.clone())
+    if print_out.ok && pinfo.state.len() > 0u64 { loaded = true }
+    if print_out.ok && opt_pid_is_some(pinfo.pid.clone()) && !opt_pid_is_some(pid.clone()) { pid = pinfo.pid }
+    if last_exit is .None { last_exit = pinfo.last_exit }
+    let runs = pinfo.runs
+    let dis_out = StartupTools.run("/bin/launchctl".clone(), ["print-disabled".clone(), "gui/${uid}".clone()])
+    if !dis_out.ok {
+        if is_permission_denied(dis_out.stderr.clone()) {
+            st.refusal = "refused:permission-denied".clone()
+            st.reason = "launchctl print-disabled denied: ${dis_out.stderr.trim()}".clone()
+        } else {
+            st.refusal = "refused:inspect-failed".clone()
+            st.reason = "launchctl print-disabled failed (exit ${dis_out.code}): ${dis_out.stderr.trim()}".clone()
+        }
+        return st
+    }
+    let lc_disabled = false
+    for (l, d) in curfew.scan.parse_print_disabled(dis_out.stdout.clone()) {
+        if l == label { lc_disabled = d }
+    }
+    let disabled = pj.disabled_flag || lc_disabled
+    let ps_out = StartupTools.run("/bin/ps".clone(), ["-axo".clone(), "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=".clone(), "-ww".clone()])
+    if !ps_out.ok {
+        if is_permission_denied(ps_out.stderr.clone()) {
+            st.refusal = "refused:permission-denied".clone()
+            st.reason = "ps denied: ${ps_out.stderr.trim()}".clone()
+        } else {
+            st.refusal = "refused:inspect-failed".clone()
+            st.reason = "ps failed (exit ${ps_out.code}): ${ps_out.stderr.trim()}".clone()
+        }
+        return st
+    }
+    let parsed = curfew.scan.parse_ps(ps_out.stdout.clone(), 0u64)
+    let anc = ancestors_from(parsed.procs.clone(), std.sys.Process.pid(), ctx.curfew_ancestors.clone())
+    match pid {
+        .Some(p) => {
+            if p > 0u32 && anc.contains(p) {
+                st.refusal = "refused:protected-ancestor".clone()
+                st.reason = "running pid ${p} is in Curfew's ancestor chain".clone()
+                return st
+            }
+            if p > 0u32 {
+                let seen = false
+                for proc in parsed.procs.clone() { if proc.pid == p { seen = true } }
+                if !seen {
+                    st.refusal = "refused:inspect-failed".clone()
+                    st.reason = "running pid ${p} was not found in the ps snapshot (odd state; fail closed)".clone()
+                    return st
+                }
+            }
+        }
+        .None => ()
+    }
+    let hold = holding_subtree(parsed.procs.clone(), pid)
+    let rss = hold.1
+    let disabled_source = if pj.disabled_flag { "plist".clone() } else if lc_disabled { "launchctl".clone() } else { "".clone() }
+    let fact = curfew.model.StartupFact {
+        kind: "agent".clone(), scope: "user".clone(), plist_path: pf.path.clone(),
+        label: label.clone(), name: label.clone(), program: program.clone(), args: args.clone(),
+        script_target: script.clone(), program_exists, script_exists,
+        loaded, pid, disabled, disabled_source, last_exit, runs,
+        run_at_load: pj.run_at_load, keep_alive: pj.keep_alive, interval: pj.interval,
+        calendar: pj.calendar.clone(), watch_paths: pj.watch_paths, queue_dirs: pj.queue_dirs,
+        mach_services: pj.mach_services, sockets: pj.sockets,
+        owner: owner.clone(), bundle_ids: pj.bundles.clone(), owner_app: owner_app.clone(),
+        plist_empty: pj.empty, plist_parse_error: false,
+        holding_pids: hold.0.clone(), holding_rss_bytes: rss, holding_ports: Vec.new<u16>(),
+        notes: Vec.new<str>(),
+    }
+    let item = curfew.model.startup_classify(fact.clone())
+    st.found = true
+    st.label = label.clone()
+    st.name = label.clone()
+    st.kind = "agent".clone()
+    st.scope = "user".clone()
+    st.plist_path = pf.path.clone()
+    st.program = item.program.clone()
+    st.args_raw = args.clone()
+    st.args_display = item.args.clone()
+    st.loaded = loaded
+    st.running = opt_pid_is_some(pid.clone())
+    st.pid = pid.clone()
+    st.rss_bytes = rss
+    st.runs = runs
+    st.last_exit = last_exit
+    st.disabled = disabled
+    st.lc_disabled = lc_disabled
+    st.plist_disabled_flag = pj.disabled_flag
+    st.run_at_load = pj.run_at_load
+    st.verdict = item.verdict.clone()
+    st.rule = item.rule.clone()
+    st.warning = item.warning.clone()
+    st.owner = item.owner.clone()
+    st.owner_app = item.owner_app.clone()
+    st.state = item.state.clone()
+    st.plist_bytes = pf.bytes
+    st.plist_mode = pf.mode
+    for n in item.notes.clone() { push_unique_str(mut st.notes, n.clone()) }
+    if item.warning.len() > 0u64 { push_unique_str(mut st.warnings, item.warning.clone()) }
+    st
+}
+
+fn find_login_app(home: str, name: str) -> str needs { std.sys.Fs } {
+    let found = "".clone()
+    for cand in ["/Applications/${name}.app".clone(), "${home}/Applications/${name}.app".clone(), "/System/Applications/${name}.app".clone()] {
+        if found.len() == 0u64 && fs_exists_plain(cand.clone()) { found = cand.clone() }
+    }
+    found
+}
+
+fn startup_inspect_login(ctx: curfew.model.ScanContext, target: str) -> TargetState needs { StartupTools, std.sys.Fs } {
+    let st = TargetState {}
+    st.is_login = true
+    st.kind = "login_item".clone()
+    st.scope = "login".clone()
+    st.name = target.clone()
+    st.label = target.clone()
+    if !valid_login_name(target.clone()) {
+        st.refusal = "refused:invalid-login-name".clone()
+        st.reason = "login item name must be non-empty, <=255 bytes, with no control chars, quotes or backslashes".clone()
+        return st
+    }
+    let lo = StartupTools.run("/usr/bin/osascript".clone(), ["-e".clone(), LOGIN_LIST_SCRIPT.clone()])
+    if !lo.ok {
+        if is_permission_denied(lo.stderr.clone()) {
+            st.refusal = "refused:apple-event-denied".clone()
+            st.reason = "System Events login item list denied: ${lo.stderr.trim()}".clone()
+        } else if is_timeout_out(lo.clone()) {
+            st.refusal = "refused:apple-event-denied".clone()
+            st.reason = "System Events login item list timed out".clone()
+        } else {
+            st.refusal = "refused:login-items-unavailable".clone()
+            st.reason = "System Events login item list failed (exit ${lo.code}): ${lo.stderr.trim()}".clone()
+        }
+        return st
+    }
+    let items = curfew.scan.parse_login_items(lo.stdout.clone())
+    let found = false
+    let raw = curfew.scan.LoginRaw {}
+    for li in items {
+        if li.name == target {
+            found = true
+            raw = li.clone()
+        }
+    }
+    if !found {
+        st.refusal = "refused:not-found".clone()
+        st.reason = "login item '${target}' is not in the System Events login item list".clone()
+        return st
+    }
+    let reported = raw.path_reported
+    let resolved = if reported { curfew.model.app_bundle_of(raw.path.clone()) } else { find_login_app(ctx.home.clone(), target.clone()) }
+    let program = if reported { raw.path.clone() } else { resolved.clone() }
+    let program_ok = if reported { fs_exists_plain(raw.path.clone()) } else { true }
+    let owner = curfew.model.startup_owner("".clone(), if reported { program.clone() } else { resolved.clone() }, Vec.new<str>())
+    let fact = curfew.model.StartupFact {
+        kind: "login_item".clone(), scope: "login".clone(), label: target.clone(), name: target.clone(),
+        program: program.clone(), program_exists: program_ok, loaded: true,
+        login_item: true, login_path_reported: reported,
+        owner: owner.clone(), owner_app: resolved.clone(),
+    }
+    let item = curfew.model.startup_classify(fact.clone())
+    // Fail-closed name / path guards (System Events items can hide their path).
+    if contains_ci(target.clone(), "hermes".clone()) || contains_ci(resolved.clone(), "hermes".clone())
+        || resolved.contains("/.hermes/") || contains_ci(raw.path.clone(), "hermes".clone())
+        || raw.path.contains("/.hermes/") {
+        st.refusal = "refused:protected-hermes".clone()
+        st.reason = "Hermes-owned login item is protected; never modified".clone()
+        return st
+    }
+    if target.starts_with("com.apple.") || resolved.starts_with("/System/") || raw.path.starts_with("/System/") {
+        st.refusal = "refused:protected-apple".clone()
+        st.reason = "Apple login item is protected".clone()
+        return st
+    }
+    if target == "Curfew" || target.starts_with("dev.curfew.") || resolved.contains("/Curfew.app") || raw.path.contains("/Curfew.app") {
+        st.refusal = "refused:protected-curfew-self".clone()
+        st.reason = "Curfew v2 self login item is protected".clone()
+        return st
+    }
+    st.found = true
+    st.program = program.clone()
+    st.owner = owner.clone()
+    st.owner_app = resolved.clone()
+    st.loaded = true
+    st.running = false
+    st.pid = .None
+    st.rss_bytes = 0u64
+    st.verdict = item.verdict.clone()
+    st.rule = item.rule.clone()
+    st.warning = item.warning.clone()
+    st.state = item.state.clone()
+    for n in item.notes.clone() { push_unique_str(mut st.notes, n.clone()) }
+    if item.warning.len() > 0u64 { push_unique_str(mut st.warnings, item.warning.clone()) }
+    push_unique_str(mut st.notes, "login item (System Events list)".clone())
+    if reported && !program_ok { push_unique_str(mut st.notes, "reported path missing: ${raw.path.clone()}".clone()) }
+    if !reported && resolved.len() > 0u64 { push_unique_str(mut st.notes, "resolved app: ${resolved}".clone()) }
+    if !reported && resolved.len() == 0u64 { push_unique_str(mut st.notes, "path not reported by System Events".clone()) }
+    st
+}
+
+// ---- plan components (commands, warnings, notes) ----
+
+fn cmd_of(program: str, args: Vec<str>) -> StartupCmd {
+    StartupCmd { program: program.clone(), args: args.clone(), display: display_argv(program.clone(), args.clone()) }
+}
+
+fn cmd_displays(cmds: Vec<StartupCmd>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for c in cmds { out.push(c.display.clone()) }
+    out
+}
+
+fn startup_plan_components(act: StartupAct, st: TargetState, uid: u32, store: Store, qid: str, stored: str) -> (Vec<StartupCmd>, Vec<str>, Vec<str>, bool, str) {
+    let cmds = Vec.new<StartupCmd>()
+    let warnings = Vec.new<str>()
+    let notes = Vec.new<str>()
+    for w in st.warnings.clone() { push_unique_str(mut warnings, w.clone()) }
+    for n in st.notes.clone() { push_unique_str(mut notes, n.clone()) }
+    let reversible = false
+    let reversible_by = "".clone()
+    let label = st.label.clone()
+    let target_arg = "gui/${uid}/${label}".clone()
+    if act is StartupAct.Disable {
+        cmds.push(cmd_of("/bin/launchctl".clone(), ["disable".clone(), target_arg.clone()]))
+        if st.loaded || st.running {
+            cmds.push(cmd_of("/bin/launchctl".clone(), ["bootout".clone(), target_arg.clone()]))
+        } else {
+            push_unique_str(mut notes, "bootout skipped: job is not loaded".clone())
+        }
+        if st.running {
+            match st.pid {
+                .Some(p) => push_unique_str(mut warnings, "stops running process pid ${p} (${fmt_bytes(st.rss_bytes)} RSS)".clone()),
+                .None => ()
+            }
+        }
+        reversible = true
+        reversible_by = "curfew startup enable ${label}".clone()
+    } else if act is StartupAct.Enable {
+        cmds.push(cmd_of("/bin/launchctl".clone(), ["enable".clone(), target_arg.clone()]))
+        if !st.loaded {
+            cmds.push(cmd_of("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), st.plist_path.clone()]))
+        } else {
+            push_unique_str(mut notes, "bootstrap skipped: job is already loaded".clone())
+        }
+        if st.plist_disabled_flag {
+            push_unique_str(mut notes, "plist Disabled flag is set; launchctl enable does not edit the plist".clone())
+        }
+        if st.running {
+            match st.pid {
+                .Some(p) => push_unique_str(mut notes, "job is currently running pid ${p}".clone()),
+                .None => ()
+            }
+        }
+        reversible = true
+        reversible_by = "curfew startup disable ${label}".clone()
+    } else if act is StartupAct.Quarantine {
+        if st.loaded || st.running {
+            cmds.push(cmd_of("/bin/launchctl".clone(), ["bootout".clone(), target_arg.clone()]))
+        } else {
+            push_unique_str(mut notes, "bootout skipped: job is not loaded".clone())
+        }
+        if st.running {
+            match st.pid {
+                .Some(p) => push_unique_str(mut warnings, "stops running process pid ${p} (${fmt_bytes(st.rss_bytes)} RSS)".clone()),
+                .None => ()
+            }
+        }
+        if qid.len() > 0u64 {
+            push_unique_str(mut notes, "quarantine id: ${qid}; stored: ${stored}".clone())
+            push_unique_str(mut notes, "restore with: curfew startup restore ${qid}".clone())
+        } else {
+            push_unique_str(mut notes, "moves the plist to ${store.root}/quarantine/<date>/<qid>/ with a manifest (restorable, never deleted; qid assigned on apply)".clone())
+        }
+        push_unique_str(mut warnings, "plist is moved (not deleted) to the Curfew quarantine; restore returns the same bytes and mode".clone())
+        reversible = true
+        reversible_by = if qid.len() > 0u64 { "curfew startup restore ${qid}".clone() } else { "curfew startup restore <qid> (qid printed on apply)".clone() }
+    } else if act is StartupAct.LoginRemove {
+        let script = "tell application \"System Events\" to delete login item \"${st.name}\"".clone()
+        cmds.push(cmd_of("/usr/bin/osascript".clone(), ["-e".clone(), script]))
+        push_unique_str(mut warnings, "removal is not auto-reversible: re-add the item in System Settings → General → Login Items; the app itself is not deleted".clone())
+        reversible = false
+        reversible_by = "not auto-reversible (re-add in System Settings → General → Login Items)".clone()
+    }
+    (cmds, warnings, notes, reversible, reversible_by)
+}
+
+fn startup_build_plan_doc(act: StartupAct, target: str, st: TargetState, uid: u32, store: Store, qid: str, stored: str) -> StartupActionDoc {
+    let (cmds, warnings, notes, rev, revby) = startup_plan_components(act, st.clone(), uid, store.clone(), qid.clone(), stored.clone())
+    StartupActionDoc {
+        action: startup_act_name(act),
+        mode: "dry-run".clone(),
+        target: target.clone(),
+        label: st.label.clone(),
+        name: st.name.clone(),
+        kind: st.kind.clone(),
+        scope: st.scope.clone(),
+        plist_path: st.plist_path.clone(),
+        program: st.program.clone(),
+        args: st.args_display.clone(),
+        loaded: st.loaded,
+        running: st.running,
+        pid: st.pid.clone(),
+        rss_bytes: st.rss_bytes,
+        runs: st.runs.clone(),
+        last_exit: st.last_exit.clone(),
+        disabled: st.disabled,
+        run_at_load: st.run_at_load,
+        verdict: st.verdict.clone(),
+        rule: st.rule.clone(),
+        warning: st.warning.clone(),
+        commands: cmd_displays(cmds),
+        reversible: rev,
+        reversible_by: revby,
+        warnings,
+        notes,
+        refused: false,
+        refusal: "".clone(),
+        reason: "".clone(),
+        ok: true,
+        verified: false,
+        result: "preview".clone(),
+        journal_id: "".clone(),
+        qid: qid.clone(),
+        stored_path: stored.clone(),
+        journal: journal_path(store.clone()),
+        errors: Vec.new<str>(),
+    }
+}
+
+fn refused_doc(act: StartupAct, target: str, st: TargetState, store: Store, refusal: str, reason: str) -> StartupActionDoc {
+    let known = st.found
+    StartupActionDoc {
+        action: startup_act_name(act),
+        mode: "dry-run".clone(),
+        target: target.clone(),
+        label: if st.label.len() > 0u64 { st.label.clone() } else { target.clone() },
+        name: if st.name.len() > 0u64 { st.name.clone() } else { target.clone() },
+        kind: if known { st.kind.clone() } else { "".clone() },
+        scope: if known { st.scope.clone() } else { "".clone() },
+        plist_path: if known { st.plist_path.clone() } else { "".clone() },
+        program: if known { st.program.clone() } else { "".clone() },
+        args: if known { st.args_display.clone() } else { Vec.new<str>() },
+        loaded: if known { st.loaded } else { false },
+        running: if known { st.running } else { false },
+        pid: if known { st.pid.clone() } else { .None },
+        rss_bytes: if known { st.rss_bytes } else { 0u64 },
+        runs: if known { st.runs.clone() } else { .None },
+        last_exit: if known { st.last_exit.clone() } else { .None },
+        disabled: if known { st.disabled } else { false },
+        run_at_load: if known { st.run_at_load } else { false },
+        verdict: if known { st.verdict.clone() } else { "".clone() },
+        rule: if known { st.rule.clone() } else { "".clone() },
+        warning: if known { st.warning.clone() } else { "".clone() },
+        refused: true,
+        refusal: refusal.clone(),
+        reason: reason.clone(),
+        ok: false,
+        verified: false,
+        result: refusal.clone(),
+        journal: journal_path(store.clone()),
+        notes: if known { st.notes.clone() } else { Vec.new<str>() },
+        warnings: if known { st.warnings.clone() } else { Vec.new<str>() },
+        errors: Vec.new<str>(),
+        commands: Vec.new<str>(),
+        reversible: false,
+        reversible_by: "".clone(),
+        journal_id: "".clone(),
+        qid: "".clone(),
+        stored_path: "".clone(),
+    }
+}
+
+fn startup_plan_internal(ctx: curfew.model.ScanContext, store: Store, uid: u32, act: StartupAct, target: str, roots: StartupRoots) -> (StartupActionDoc, TargetState) needs { StartupTools, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let st = TargetState {}
+    if act is StartupAct.Restore {
+        let (rdoc, _info) = startup_restore_plan_internal(ctx.clone(), store.clone(), uid, target.clone())
+        return (rdoc, st)
+    }
+    if uid == 0u32 {
+        let doc = refused_doc(act, target.clone(), st.clone(), store.clone(), "refused:root-not-allowed".clone(), "Curfew never runs as root (uid 0 refused)".clone())
+        return (doc, st)
+    }
+    let st2 = if act is StartupAct.LoginRemove {
+        startup_inspect_login(ctx.clone(), target.clone())
+    } else {
+        startup_inspect_label(ctx.clone(), uid, target.clone(), roots.clone())
+    }
+    if st2.refusal.len() > 0u64 {
+        let doc = refused_doc(act, target.clone(), st2.clone(), store.clone(), st2.refusal.clone(), st2.reason.clone())
+        return (doc, st2)
+    }
+    let doc = startup_build_plan_doc(act, target.clone(), st2.clone(), uid, store.clone(), "".clone(), "".clone())
+    (doc, st2)
+}
+
+/// Preview one startup action (dry-run; never writes a journal or mutates).
+pub fn startup_plan(ctx: curfew.model.ScanContext, store: Store, uid: u32, act: StartupAct, target: str, roots: StartupRoots) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let (doc, _st) = startup_plan_internal(ctx, store, uid, act, target, roots)
+    doc
+}
+
+// ---- apply (journal intent -> act -> verify -> journal outcome) ----
+
+fn append_intent(store: Store, seq: u64, entry_id: str, action: str, plan_json: str) -> AppendRes needs { std.sys.Fs, std.sys.Clock } {
+    append_record(store, JournalRecord {
+        seq, ts: now_secs(), kind: "intent".clone(), entry_id: entry_id.clone(), action: action.clone(),
+        plan: plan_json.clone(), result: "".clone(), verified: false,
+    })
+}
+
+fn append_outcome(doc_in: StartupActionDoc, store: Store, seq: u64, entry_id: str, action: str, plan_json: str, result: str, verified: bool) -> StartupActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let ar = append_record(store.clone(), JournalRecord {
+        seq: seq + 1u64, ts: now_secs(), kind: "outcome".clone(), entry_id: entry_id.clone(),
+        action: action.clone(), plan: plan_json.clone(), result: result.clone(), verified,
+    })
+    doc.result = result.clone()
+    doc.verified = verified
+    if !ar.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-outcome-failed".clone()
+        doc.errors.push("journal outcome failed: ${ar.err}".clone())
+    }
+    doc
+}
+
+fn rollback_quarantine_move(plist: str, stored: str, need_bootout: bool, uid: u32, in_notes: Vec<str>) -> (bool, Vec<str>) needs { std.sys.Fs, StartupTools } {
+    let notes = in_notes.clone()
+    if lexists_opt(stored.clone()) && !lexists_opt(plist.clone()) {
+        let mv = move_path(stored.clone(), plist.clone())
+        if mv.ok { push_unique_str(mut notes, "rollback: moved quarantined plist back to ${plist}".clone()) }
+        else { push_unique_str(mut notes, "rollback: move back failed: ${mv.err}".clone()) }
+    }
+    if need_bootout && lexists_opt(plist.clone()) {
+        let rb = StartupTools.run("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), plist.clone()])
+        if rb.ok { push_unique_str(mut notes, "rollback: launchctl bootstrap reloaded the job".clone()) }
+        else { push_unique_str(mut notes, "rollback: launchctl bootstrap failed (exit ${rb.code})".clone()) }
+    }
+    (lexists_opt(plist.clone()), notes)
+}
+
+fn exec_disable(doc_in: StartupActionDoc, st: TargetState, store: Store, uid: u32, seq: u64, entry_id: str, plan_json: str) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let label = st.label.clone()
+    let target_arg = "gui/${uid}/${label}".clone()
+    let action = "Disable".clone()
+    let d = StartupTools.run("/bin/launchctl".clone(), ["disable".clone(), target_arg.clone()])
+    if !d.ok {
+        doc.ok = false
+        doc.errors.push("launchctl disable failed (exit ${d.code}): ${d.stderr.trim()}".clone())
+        if is_permission_denied(d.stderr.clone()) {
+            doc.refused = true
+            doc.refusal = "refused:permission-denied".clone()
+            doc.reason = "launchctl disable denied: ${d.stderr.trim()}".clone()
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "refused:permission-denied".clone(), false)
+            o.ok = false
+            return o
+        }
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:disable(exit ${d.code})".clone(), false)
+        o.ok = false
+        return o
+    }
+    let need_bootout = st.loaded || st.running
+    if need_bootout {
+        let b = StartupTools.run("/bin/launchctl".clone(), ["bootout".clone(), target_arg.clone()])
+        if !b.ok {
+            if !st.lc_disabled {
+                let rb = StartupTools.run("/bin/launchctl".clone(), ["enable".clone(), target_arg.clone()])
+                if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl enable restored the disabled state".clone()) }
+                else { push_unique_str(mut doc.notes, "rollback: launchctl enable failed (exit ${rb.code})".clone()) }
+            }
+            doc.ok = false
+            doc.errors.push("launchctl bootout failed (exit ${b.code}): ${b.stderr.trim()}".clone())
+            let res = if is_permission_denied(b.stderr.clone()) { "refused:permission-denied".clone() } else { "failed:bootout(exit ${b.code})".clone() }
+            if res.starts_with("refused:") {
+                doc.refused = true
+                doc.refusal = res.clone()
+                doc.reason = "launchctl bootout denied: ${b.stderr.trim()}".clone()
+            }
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, res, false)
+            o.ok = false
+            return o
+        }
+    }
+    let after = read_launchctl_state(uid, label.clone())
+    let verified = after.ok && after.disabled && !opt_pid_is_some(after.pid.clone())
+    if verified {
+        doc.ok = true
+        doc.verified = true
+        if need_bootout {
+            push_unique_str(mut doc.notes, "verified: disabled and not running".clone())
+        } else {
+            push_unique_str(mut doc.notes, "verified: disabled; bootout skipped (was not loaded)".clone())
+        }
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "disabled".clone(), true)
+        if o.result == "journal-outcome-failed" { o.ok = false }
+        return o
+    }
+    if !st.lc_disabled {
+        let rb = StartupTools.run("/bin/launchctl".clone(), ["enable".clone(), target_arg.clone()])
+        if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl enable restored the disabled state".clone()) }
+        else { push_unique_str(mut doc.notes, "rollback: launchctl enable failed (exit ${rb.code})".clone()) }
+    }
+    if need_bootout && after.ok && !after.loaded {
+        let rb = StartupTools.run("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), st.plist_path.clone()])
+        if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl bootstrap reloaded the job".clone()) }
+        else { push_unique_str(mut doc.notes, "rollback: launchctl bootstrap failed (exit ${rb.code})".clone()) }
+    }
+    doc.ok = false
+    doc.verified = false
+    doc.errors.push("verify failed: disabled=${after.disabled}, pid present=${opt_pid_is_some(after.pid.clone())}".clone())
+    let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:verify".clone(), false)
+    o.ok = false
+    o
+}
+
+fn exec_enable(doc_in: StartupActionDoc, st: TargetState, store: Store, uid: u32, seq: u64, entry_id: str, plan_json: str) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let label = st.label.clone()
+    let target_arg = "gui/${uid}/${label}".clone()
+    let action = "Enable".clone()
+    let e = StartupTools.run("/bin/launchctl".clone(), ["enable".clone(), target_arg.clone()])
+    if !e.ok {
+        doc.ok = false
+        doc.errors.push("launchctl enable failed (exit ${e.code}): ${e.stderr.trim()}".clone())
+        if is_permission_denied(e.stderr.clone()) {
+            doc.refused = true
+            doc.refusal = "refused:permission-denied".clone()
+            doc.reason = "launchctl enable denied: ${e.stderr.trim()}".clone()
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "refused:permission-denied".clone(), false)
+            o.ok = false
+            return o
+        }
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:enable(exit ${e.code})".clone(), false)
+        o.ok = false
+        return o
+    }
+    if !st.loaded {
+        let b = StartupTools.run("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), st.plist_path.clone()])
+        if !b.ok {
+            if st.lc_disabled {
+                let rb = StartupTools.run("/bin/launchctl".clone(), ["disable".clone(), target_arg.clone()])
+                if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl disable restored the disabled state".clone()) }
+                else { push_unique_str(mut doc.notes, "rollback: launchctl disable failed (exit ${rb.code})".clone()) }
+            }
+            doc.ok = false
+            doc.errors.push("launchctl bootstrap failed (exit ${b.code}): ${b.stderr.trim()}".clone())
+            let res = if is_permission_denied(b.stderr.clone()) { "refused:permission-denied".clone() } else { "failed:bootstrap(exit ${b.code})".clone() }
+            if res.starts_with("refused:") {
+                doc.refused = true
+                doc.refusal = res.clone()
+                doc.reason = "launchctl bootstrap denied: ${b.stderr.trim()}".clone()
+            }
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, res, false)
+            o.ok = false
+            return o
+        }
+    }
+    let after = read_launchctl_state(uid, label.clone())
+    let running_ok = match after.pid.clone() {
+        .Some(p) => p > 0u32,
+        .None => !st.run_at_load || opt_u64_gt0(after.runs.clone()),
+    }
+    let verified = after.ok && !after.disabled && after.loaded && running_ok
+    if verified {
+        doc.ok = true
+        doc.verified = true
+        push_unique_str(mut doc.notes, "verified: enabled and loaded".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "enabled".clone(), true)
+        if o.result == "journal-outcome-failed" { o.ok = false }
+        return o
+    }
+    if st.lc_disabled {
+        let rb = StartupTools.run("/bin/launchctl".clone(), ["disable".clone(), target_arg.clone()])
+        if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl disable restored the disabled state".clone()) }
+        else { push_unique_str(mut doc.notes, "rollback: launchctl disable failed (exit ${rb.code})".clone()) }
+    }
+    if !st.loaded && after.ok && after.loaded {
+        let rb = StartupTools.run("/bin/launchctl".clone(), ["bootout".clone(), target_arg.clone()])
+        if rb.ok { push_unique_str(mut doc.notes, "rollback: launchctl bootout unloaded the job".clone()) }
+        else { push_unique_str(mut doc.notes, "rollback: launchctl bootout failed (exit ${rb.code})".clone()) }
+    }
+    doc.ok = false
+    doc.verified = false
+    doc.errors.push("verify failed: disabled=${after.disabled}, loaded=${after.loaded}, pid present=${opt_pid_is_some(after.pid.clone())}, running-ok=${running_ok}".clone())
+    let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:verify".clone(), false)
+    o.ok = false
+    o
+}
+
+fn exec_quarantine(doc_in: StartupActionDoc, st: TargetState, store: Store, uid: u32, seq: u64, entry_id: str, plan_json: str, now_s: u64) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let label = st.label.clone()
+    let target_arg = "gui/${uid}/${label}".clone()
+    let plist = st.plist_path.clone()
+    let qid = doc.qid.clone()
+    let stored = doc.stored_path.clone()
+    let action = "Quarantine".clone()
+    let need_bootout = st.loaded || st.running
+    if need_bootout {
+        let b = StartupTools.run("/bin/launchctl".clone(), ["bootout".clone(), target_arg.clone()])
+        if !b.ok {
+            doc.ok = false
+            doc.errors.push("launchctl bootout failed (exit ${b.code}): ${b.stderr.trim()}".clone())
+            let res = if is_permission_denied(b.stderr.clone()) { "refused:permission-denied".clone() } else { "failed:bootout(exit ${b.code})".clone() }
+            if res.starts_with("refused:") {
+                doc.refused = true
+                doc.refusal = res.clone()
+                doc.reason = "launchctl bootout denied: ${b.stderr.trim()}".clone()
+            }
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, res, false)
+            o.ok = false
+            return o
+        }
+        let after = read_launchctl_state(uid, label.clone())
+        if !after.ok || opt_pid_is_some(after.pid.clone()) {
+            doc.ok = false
+            doc.errors.push("verify failed: job still running after bootout or state unreadable".clone())
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:bootout-still-running".clone(), false)
+            o.ok = false
+            return o
+        }
+    }
+    let now_ns = now_ns()
+    let moves = Vec.new<PathMove>()
+    moves.push(PathMove { orig: plist.clone(), bytes: st.plist_bytes, kind: "launchagent-plist".clone() })
+    let pe0 = PlanEntry {
+        id: entry_id.clone(), action: .Quarantine, target: plist.clone(), bytes: st.plist_bytes,
+        reversible: true, rule: "startup.quarantine".clone(), paths: moves, qid: qid.clone(),
+    }
+    let pe = assign_quarantine(pe0, store.clone(), now_ns, now_s, seq)
+    let stored2 = pe.paths[0].stored.clone()
+    let qout = quarantine_finish(store.clone(), pe.clone(), now_s, "curfew startup quarantine".clone())
+    if !qout.ok {
+        let (rolled, notes_after) = rollback_quarantine_move(plist.clone(), stored2.clone(), need_bootout, uid, doc.notes.clone())
+        let _ = rolled
+        doc.notes = notes_after
+        doc.ok = false
+        doc.errors.push("quarantine failed: ${qout.result}".clone())
+        let res = if qout.result.starts_with("refused") { qout.result.clone() } else { "failed:quarantine-${qout.result}".clone() }
+        if res.starts_with("refused") {
+            doc.refused = true
+            doc.refusal = res.clone()
+            doc.reason = qout.result.clone()
+        }
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, res, false)
+        o.ok = false
+        return o
+    }
+    let before_mode = st.plist_mode
+    let stored_ok = lexists_opt(stored2.clone())
+    let orig_gone = !lexists_opt(plist.clone())
+    let mode_ok = match lstat_opt(stored2.clone()) {
+        .Some(s) => before_mode == 0u16 || s.mode == before_mode,
+        .None => false,
+    }
+    if !stored_ok || !orig_gone || !mode_ok {
+        let (rolled2, notes_after2) = rollback_quarantine_move(plist.clone(), stored2.clone(), need_bootout, uid, doc.notes.clone())
+        let _ = rolled2
+        doc.notes = notes_after2
+        let _ = remove_tree_no_follow(qout.dir.clone())
+        doc.ok = false
+        doc.errors.push("quarantine postcondition failed (stored=${stored_ok}, orig-gone=${orig_gone}, mode=${mode_ok})".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:postcondition".clone(), false)
+        o.ok = false
+        return o
+    }
+    let meta = StartupQuarantineMeta {
+        label: st.label.clone(), name: st.name.clone(), plist_path: plist.clone(),
+        loaded_before: st.loaded, pid: st.pid.clone(), rss_bytes: st.rss_bytes,
+        runs: st.runs.clone(), last_exit: st.last_exit.clone(), disabled_before: st.disabled,
+        run_at_load: st.run_at_load, mode: before_mode.to_u64(), bytes: st.plist_bytes,
+        warning: st.warning.clone(), verdict: st.verdict.clone(), rule: st.rule.clone(), created: now_s,
+    }
+    let meta_txt = std.json.encode(meta)
+    let mw = try { std.sys.Fs.write_atomic("${qout.dir}/startup.json", std.bytes.of_str(meta_txt))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mw || !lexists_opt(manifest_path(qout.dir.clone())) {
+        let (rolled3, notes_after3) = rollback_quarantine_move(plist.clone(), stored2.clone(), need_bootout, uid, doc.notes.clone())
+        let _ = rolled3
+        doc.notes = notes_after3
+        let _ = remove_tree_no_follow(qout.dir.clone())
+        doc.ok = false
+        doc.errors.push("quarantine metadata/manifest could not be written".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:manifest".clone(), false)
+        o.ok = false
+        return o
+    }
+    doc.ok = true
+    doc.verified = true
+    doc.stored_path = stored2.clone()
+    push_unique_str(mut doc.notes, "restore with: curfew startup restore ${qid}".clone())
+    let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "quarantined".clone(), true)
+    if o.result == "journal-outcome-failed" { o.ok = false }
+    o
+}
+
+fn exec_login_remove(doc_in: StartupActionDoc, st: TargetState, store: Store, seq: u64, entry_id: str, plan_json: str) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let name = st.name.clone()
+    let action = "LoginRemove".clone()
+    let script = "tell application \"System Events\" to delete login item \"${name}\"".clone()
+    let script = "${script}\"".clone()
+    let d = StartupTools.run("/usr/bin/osascript".clone(), ["-e".clone(), script])
+    if !d.ok {
+        doc.ok = false
+        if is_permission_denied(d.stderr.clone()) {
+            doc.refused = true
+            doc.refusal = "refused:apple-event-denied".clone()
+            doc.reason = "System Events delete denied: ${d.stderr.trim()}".clone()
+            doc.errors.push("osascript delete failed (exit ${d.code}): ${d.stderr.trim()}".clone())
+            let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "refused:apple-event-denied".clone(), false)
+            o.ok = false
+            return o
+        }
+        doc.errors.push("osascript delete failed (exit ${d.code}): ${d.stderr.trim()}".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:osascript(exit ${d.code})".clone(), false)
+        o.ok = false
+        return o
+    }
+    let lo = StartupTools.run("/usr/bin/osascript".clone(), ["-e".clone(), LOGIN_LIST_SCRIPT.clone()])
+    if !lo.ok {
+        doc.ok = false
+        doc.errors.push("verify failed: login item list unavailable (exit ${lo.code}): ${lo.stderr.trim()}".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:verify-unreadable".clone(), false)
+        o.ok = false
+        return o
+    }
+    let still = false
+    for li in curfew.scan.parse_login_items(lo.stdout.clone()) {
+        if li.name == name { still = true }
+    }
+    if still {
+        doc.ok = false
+        doc.errors.push("verify failed: login item still present: ${name}".clone())
+        let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "failed:still-present".clone(), false)
+        o.ok = false
+        return o
+    }
+    doc.ok = true
+    doc.verified = true
+    push_unique_str(mut doc.notes, "verified: login item no longer listed by System Events".clone())
+    let o = append_outcome(doc, store, seq, entry_id, action, plan_json, "login-item-removed".clone(), true)
+    if o.result == "journal-outcome-failed" { o.ok = false }
+    o
+}
+
+/// Apply one startup action: guards, journal intent, act, verify, journal
+/// outcome. Dry-run is the caller's choice (use startup_plan); this mutates.
+pub fn startup_apply(ctx: curfew.model.ScanContext, store: Store, uid: u32, act: StartupAct, target: str, roots: StartupRoots) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if act is StartupAct.Restore {
+        return startup_restore_apply(ctx, store, uid, target, roots)
+    }
+    let (plan_doc, st) = startup_plan_internal(ctx.clone(), store.clone(), uid, act, target.clone(), roots.clone())
+    let doc = plan_doc
+    doc.mode = "applied".clone()
+    if doc.refused || st.refusal.len() > 0u64 {
+        return doc
+    }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return doc
+    }
+    let seq = next_seq(jl.records.clone())
+    let now_s = now_secs()
+    let now_ns = now_ns()
+    let verb = startup_act_verb(act)
+    let entry_id = "startup:${verb}:${target}".clone()
+    let action = startup_act_name(act)
+    doc.journal_id = entry_id.clone()
+    if act is StartupAct.Quarantine {
+        let qid = qid_for(now_ns, seq)
+        let stored = stored_path(q_dir(store.clone(), now_s, qid.clone()), 0u64, st.plist_path.clone())
+        doc.qid = qid.clone()
+        doc.stored_path = stored.clone()
+        let doc2 = startup_build_plan_doc(act, target.clone(), st.clone(), uid, store.clone(), qid.clone(), stored.clone())
+        doc.commands = doc2.commands.clone()
+        doc.warnings = doc2.warnings.clone()
+        doc.notes = doc2.notes.clone()
+        doc.reversible = doc2.reversible
+        doc.reversible_by = doc2.reversible_by.clone()
+    }
+    let plan_json = std.json.encode(doc.clone())
+    let ir = append_intent(store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone())
+    if !ir.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-intent-failed".clone()
+        doc.errors.push("journal intent failed: ${ir.err}".clone())
+        return doc
+    }
+    if act is StartupAct.Disable {
+        return exec_disable(doc, st, store, uid, seq, entry_id, plan_json)
+    }
+    if act is StartupAct.Enable {
+        return exec_enable(doc, st, store, uid, seq, entry_id, plan_json)
+    }
+    if act is StartupAct.Quarantine {
+        return exec_quarantine(doc, st, store, uid, seq, entry_id, plan_json, now_s)
+    }
+    if act is StartupAct.LoginRemove {
+        return exec_login_remove(doc, st, store, seq, entry_id, plan_json)
+    }
+    doc
+}
+
+// ---- restore ----
+
+struct RestoreInfo {
+    qid: str = ""
+    dir: str = ""
+    orig: str = ""
+    stored: str = ""
+    label: str = ""
+    name: str = ""
+    manifest: Option<Manifest> = .None
+    meta: Option<StartupQuarantineMeta> = .None
+    loaded_before: bool = false
+    pid: Option<u32> = .None
+    rss_bytes: u64 = 0
+    runs: Option<u64> = .None
+    last_exit: Option<i64> = .None
+    disabled_before: bool = false
+    run_at_load: bool = false
+    warning: str = ""
+    verdict: str = ""
+    rule: str = ""
+    bytes: u64 = 0
+    mode: u64 = 0
+}
+
+fn find_after(s: str, needle: str) -> str {
+    let at = try { std.text.find(s.clone(), needle.clone())? } catch { NotFound { .. } => return "".clone() }
+    let rest = s[at + needle.len()..].clone()
+    let end = try { std.text.find(rest.clone(), "\"".clone())? } catch { NotFound { .. } => return "".clone() }
+    rest[0u64..end].clone()
+}
+
+fn resolve_restore_qid(store: Store, records: Vec<JournalRecord>, id: str) -> (str, str) needs { std.sys.Fs } {
+    let dir = find_q_dir(store.clone(), id.clone())
+    if dir.len() > 0u64 { return (id.clone(), dir) }
+    let n = records.len()
+    for k in 0..n {
+        let r = records[n - 1u64 - k].clone()
+        if r.action == "Quarantine" {
+            let q = find_after(r.plan.clone(), "\"QID\":\"".clone())
+            if q.len() > 0u64 && (r.entry_id == id || q == id) {
+                let d = find_q_dir(store.clone(), q.clone())
+                if d.len() > 0u64 { return (q.clone(), d) }
+            }
+        }
+    }
+    ("".clone(), "".clone())
+}
+
+fn label_from_plist(orig: str) -> str {
+    let base = curfew.model.basename(orig.clone())
+    if base.ends_with(".plist") && base.len() > 6u64 { return base[0u64..base.len() - 6u64].clone() }
+    base
+}
+
+fn startup_restore_plan_internal(ctx: curfew.model.ScanContext, store: Store, uid: u32, target: str) -> (StartupActionDoc, RestoreInfo) needs { std.sys.Fs, std.sys.Clock } {
+    let doc = StartupActionDoc {
+        action: "Restore".clone(), mode: "dry-run".clone(), target: target.clone(),
+        journal: journal_path(store.clone()), ok: false, verified: false,
+    }
+    let info = RestoreInfo {}
+    if uid == 0u32 {
+        doc.refused = true
+        doc.refusal = "refused:root-not-allowed".clone()
+        doc.reason = "Curfew never runs as root (uid 0 refused)".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    if !valid_restore_id(target.clone()) {
+        doc.refused = true
+        doc.refusal = "refused:invalid-id".clone()
+        doc.reason = "restore id must be 1-200 chars of [A-Za-z0-9._:-] with no slash or ..".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return (doc, info)
+    }
+    let (qid, dir) = resolve_restore_qid(store.clone(), jl.records.clone(), target.clone())
+    if dir.len() == 0u64 {
+        doc.refused = true
+        doc.refusal = "refused:not-found".clone()
+        doc.reason = "no such quarantine id or journal id: ${target}".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    info.qid = qid.clone()
+    info.dir = dir.clone()
+    doc.qid = qid.clone()
+    doc.journal_id = "startup:restore:${qid}".clone()
+    let man_opt = read_manifest(dir.clone())
+    if man_opt is .None {
+        doc.ok = false
+        doc.result = "failed:manifest-unreadable".clone()
+        doc.errors.push("quarantine manifest unreadable in ${dir}".clone())
+        return (doc, info)
+    }
+    let man = match man_opt.clone() {
+        .Some(m) => m,
+        .None => Manifest {},
+    }
+    info.manifest = man_opt.clone()
+    if man.entries.len() == 0u64 {
+        doc.ok = false
+        doc.result = "failed:empty-manifest".clone()
+        doc.errors.push("quarantine manifest has no entries".clone())
+        return (doc, info)
+    }
+    let ent = man.entries[0].clone()
+    info.orig = ent.orig.clone()
+    info.stored = ent.stored.clone()
+    info.bytes = ent.bytes
+    let (c_home, c_dir, dir_ref) = user_dir_check(ctx.clone())
+    let _ = c_home
+    if dir_ref.len() > 0u64 {
+        doc.refused = true
+        doc.refusal = "refused:path-escape".clone()
+        doc.reason = "user LaunchAgents dir is not a real directory inside home (symlink/escape)".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    let prefix = "${c_dir}/".clone()
+    let orig_ok = ent.orig.starts_with(prefix.clone()) && !curfew.model.has_dotdot(ent.orig.clone()) && ent.orig.ends_with(".plist")
+    let mut_rest = "".clone()
+    if orig_ok {
+        let rest = ent.orig[prefix.len()..].clone()
+        mut_rest = rest.clone()
+        if rest.len() == 0u64 || rest.contains("/") { orig_ok = false }
+    }
+    if !orig_ok {
+        doc.refused = true
+        doc.refusal = "refused:path-escape".clone()
+        doc.reason = "manifest origin is outside the user LaunchAgents dir: ${ent.orig}".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    let stored_ok = ent.stored.starts_with("${dir}/".clone()) && !curfew.model.has_dotdot(ent.stored.clone())
+    if !stored_ok {
+        doc.ok = false
+        doc.result = "failed:invalid-manifest".clone()
+        doc.errors.push("manifest stored path is outside the quarantine dir: ${ent.stored}".clone())
+        return (doc, info)
+    }
+    // metadata (optional)
+    let meta_opt: Option<StartupQuarantineMeta> = try {
+        .Some(std.json.decode<StartupQuarantineMeta>(std.sys.Fs.read_text("${dir}/startup.json".clone())?)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+    info.meta = meta_opt.clone()
+    match meta_opt.clone() {
+        .Some(m) => {
+            info.label = m.label.clone()
+            info.name = m.name.clone()
+            info.loaded_before = m.loaded_before
+            info.pid = m.pid.clone()
+            info.rss_bytes = m.rss_bytes
+            info.runs = m.runs.clone()
+            info.last_exit = m.last_exit.clone()
+            info.disabled_before = m.disabled_before
+            info.run_at_load = m.run_at_load
+            info.warning = m.warning.clone()
+            info.verdict = m.verdict.clone()
+            info.rule = m.rule.clone()
+            info.mode = m.mode
+        }
+        .None => {
+            info.label = label_from_plist(ent.orig.clone())
+            info.name = info.label.clone()
+        }
+    }
+    doc.label = info.label.clone()
+    doc.name = info.name.clone()
+    doc.kind = "agent".clone()
+    doc.scope = "user".clone()
+    doc.plist_path = info.orig.clone()
+    doc.loaded = info.loaded_before
+    doc.pid = info.pid.clone()
+    doc.running = opt_pid_is_some(info.pid.clone())
+    doc.rss_bytes = info.rss_bytes
+    doc.runs = info.runs.clone()
+    doc.last_exit = info.last_exit.clone()
+    doc.disabled = info.disabled_before
+    doc.run_at_load = info.run_at_load
+    doc.verdict = info.verdict.clone()
+    doc.rule = info.rule.clone()
+    doc.warning = info.warning.clone()
+    doc.stored_path = info.stored.clone()
+    if info.warning.len() > 0u64 { push_unique_str(mut doc.warnings, info.warning.clone()) }
+    push_unique_str(mut doc.notes, "restores ${info.orig} from ${info.stored} (same bytes and mode; destination must not exist)".clone())
+    if info.loaded_before && meta_opt is .Some(_) {
+        let boot = cmd_of("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), info.orig.clone()])
+        doc.commands.push(boot.display.clone())
+        push_unique_str(mut doc.notes, "optional bootstrap: re-loads the job because it was loaded when quarantined".clone())
+    } else if meta_opt is .Some(_) {
+        push_unique_str(mut doc.notes, "left unloaded: the job was not loaded when quarantined".clone())
+    } else {
+        push_unique_str(mut doc.notes, "no startup quarantine metadata; plist is restored and left unloaded".clone())
+    }
+    doc.reversible = true
+    doc.reversible_by = "curfew startup quarantine ${info.label}".clone()
+    // Marker wins: a completed restore is a no-op.
+    if lexists_opt(restored_marker(dir.clone())) {
+        doc.ok = true
+        doc.verified = true
+        doc.result = "already-restored".clone()
+        doc.refused = false
+        push_unique_str(mut doc.notes, "already restored (marker present)".clone())
+        return (doc, info)
+    }
+    if lexists_opt(info.orig.clone()) {
+        doc.refused = true
+        doc.refusal = "conflict:destination-exists".clone()
+        doc.reason = "restore destination already exists: ${info.orig}".clone()
+        doc.result = doc.refusal.clone()
+        return (doc, info)
+    }
+    if !lexists_opt(info.stored.clone()) {
+        doc.ok = false
+        doc.result = "failed:missing-payload".clone()
+        doc.errors.push("quarantine payload missing: ${info.stored}".clone())
+        return (doc, info)
+    }
+    doc.ok = true
+    doc.result = "preview".clone()
+    (doc, info)
+}
+
+pub fn startup_restore_apply(ctx: curfew.model.ScanContext, store: Store, uid: u32, target: str, roots: StartupRoots) -> StartupActionDoc needs { StartupTools, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let _ = roots
+    let (plan_doc, info) = startup_restore_plan_internal(ctx.clone(), store.clone(), uid, target.clone())
+    let doc = plan_doc
+    doc.mode = "applied".clone()
+    if doc.refused || info.dir.len() == 0u64 { return doc }
+    if doc.result == "already-restored" { return doc }
+    if doc.result.starts_with("failed:") { return doc }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return doc
+    }
+    let seq = next_seq(jl.records.clone())
+    let entry_id = "startup:restore:${info.qid}".clone()
+    doc.journal_id = entry_id.clone()
+    let plan_json = std.json.encode(doc.clone())
+    let ir = append_intent(store.clone(), seq, entry_id.clone(), "Restore".clone(), plan_json.clone())
+    if !ir.ok {
+        doc.ok = false
+        doc.result = "journal-intent-failed".clone()
+        doc.errors.push("journal intent failed: ${ir.err}".clone())
+        return doc
+    }
+    let man = match info.manifest.clone() {
+        .Some(m) => m,
+        .None => Manifest {},
+    }
+    let now_s = now_secs()
+    let r = restore_manifest(info.dir.clone(), man.clone(), ctx.clone(), now_s)
+    if !r.ok {
+        let res = if r.result.len() > 0u64 { r.result.clone() } else { "failed:restore".clone() }
+        doc.ok = false
+        doc.errors.push("restore failed: ${res}".clone())
+        if res.starts_with("conflict") || res.starts_with("refused") {
+            doc.refused = true
+            doc.refusal = res.clone()
+            doc.reason = res.clone()
+        }
+        let o = append_outcome(doc, store, seq, entry_id, "Restore".clone(), plan_json, res, false)
+        o.ok = false
+        return o
+    }
+    let orig_ok = lexists_opt(info.orig.clone())
+    let stored_gone = !lexists_opt(info.stored.clone())
+    let bytes_ok = match lstat_opt(info.orig.clone()) {
+        .Some(s) => info.bytes == 0u64 || s.len == info.bytes,
+        .None => false,
+    }
+    let mode_ok = match lstat_opt(info.orig.clone()) {
+        .Some(s) => info.mode == 0u64 || s.mode.to_u64() == info.mode,
+        .None => false,
+    }
+    if !orig_ok || !stored_gone || !bytes_ok || !mode_ok {
+        doc.ok = false
+        doc.verified = false
+        doc.errors.push("restore postcondition failed (orig=${orig_ok}, stored-gone=${stored_gone}, bytes=${bytes_ok}, mode=${mode_ok})".clone())
+        let o = append_outcome(doc, store, seq, entry_id, "Restore".clone(), plan_json, "failed:postcondition".clone(), false)
+        o.ok = false
+        return o
+    }
+    if info.loaded_before {
+        let b = StartupTools.run("/bin/launchctl".clone(), ["bootstrap".clone(), "gui/${uid}".clone(), info.orig.clone()])
+        if b.ok { push_unique_str(mut doc.notes, "bootstrapped: job reloaded".clone()) }
+        else { push_unique_str(mut doc.notes, "bootstrap failed (exit ${b.code}): left unloaded".clone()) }
+    }
+    doc.ok = true
+    doc.verified = true
+    push_unique_str(mut doc.notes, "restored ${info.orig} (bytes/mode preserved)".clone())
+    let o = append_outcome(doc, store, seq, entry_id, "Restore".clone(), plan_json, "restored".clone(), true)
+    if o.result == "journal-outcome-failed" { o.ok = false }
+    o
+}
+
+// ---- exit codes (0-6, matching the rest of the CLI) ----
+
+pub fn startup_action_exit_code(doc: StartupActionDoc) -> u8 {
+    if doc.refusal.len() > 0u64 {
+        if doc.refusal == "conflict:destination-exists" { return 4u8 }
+        if doc.refusal == "refused:not-found" { return 2u8 }
+        if doc.refusal == "refused:apple-event-denied" || doc.refusal == "refused:permission-denied" { return 3u8 }
+        if doc.refusal == "refused:unregistered" { return 6u8 }
+        return 4u8
+    }
+    if doc.mode == "dry-run" { return 0u8 }
+    if doc.result == "journal-unreadable" || doc.result == "journal-intent-failed" || doc.result == "journal-outcome-failed" { return 5u8 }
+    if doc.result == "already-restored" { return 0u8 }
+    if doc.ok && doc.verified { return 0u8 }
+    if doc.result.starts_with("conflict:") || doc.result.starts_with("refused:") { return 4u8 }
+    if doc.result.starts_with("failed:") { return 1u8 }
+    if doc.ok { return 0u8 }
+    1u8
+}
+
+/// Current uid via /usr/bin/id -u; 0 (refused by actions) when unknown.
+pub fn startup_live_uid() -> u32 needs { std.sys.Process } {
+    let o = run_tool("/usr/bin/id", ["-u".clone()])
+    if !o.ok { return 0u32 }
+    let t = o.stdout.trim().clone()
+    if t.len() == 0u64 { return 0u32 }
+    let v = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return 0u32 }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        if v > 4294967295u64 { return 0u32 }
+    }
+    v.to_u32()
+}
+

@@ -1,0 +1,1053 @@
+/// N1 startup actions tests: guard matrix, dry-run (no journal, no mutation),
+/// journaled apply via injected runner, quarantine/restore round-trip,
+/// login-item stub, exit matrix. Every action runs through the simulator layer
+/// below: no real launchctl/osascript mutation and no real store is touched.
+namespace curfew.tests
+
+// ---- simulator state helpers (TempDir only) ----
+
+fn sim_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+}
+
+fn sim_write(path: str, text: str) needs { std.sys.Fs } {
+    let p = curfew.exec.parent_of(path.clone())
+    if p.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(p.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn sim_append_line(path: str, line: str) needs { std.sys.Fs } {
+    let cur = sim_read(path.clone())
+    sim_write(path.clone(), "${cur}${line}\n")
+}
+
+fn sim_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for l in sim_read(path).lines() {
+        let t = l.trim()
+        if t.len() > 0u64 { out.push(t.clone()) }
+    }
+    out
+}
+
+fn sim_has_line(path: str, want: str) -> bool needs { std.sys.Fs } {
+    for l in sim_lines(path) { if l == want { return true } }
+    false
+}
+
+fn sim_exists(path: str) -> bool needs { std.sys.Fs } {
+    curfew.exec.lexists(path)
+}
+
+fn sim_remove_file(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn sim_remove_line(path: str, want: str) needs { std.sys.Fs } {
+    let out = "".clone()
+    for l in sim_read(path.clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 || t == want { continue }
+        out.push("${t}\n")
+    }
+    sim_write(path, out)
+}
+
+fn sim_add_unique_line(path: str, line: str) needs { std.sys.Fs } {
+    if !sim_has_line(path.clone(), line.clone()) { sim_append_line(path, line) }
+}
+
+fn sim_list_remove(path: str, label: str) needs { std.sys.Fs } {
+    let out = "".clone()
+    for l in sim_read(path.clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 { continue }
+        let parts = t.split("\t")
+        if parts.len() >= 3u64 && parts[2].trim() == label { continue }
+        out.push("${t}\n")
+    }
+    sim_write(path, out)
+}
+
+fn sim_set_list_row(sim_dir: str, label: str, pid_s: str, status_s: str) needs { std.sys.Fs } {
+    let p = "${sim_dir}/list.txt".clone()
+    sim_list_remove(p.clone(), label.clone())
+    sim_append_line(p, "${pid_s}\t${status_s}\t${label}".clone())
+}
+
+fn sim_list_has_label(sim_dir: str, label: str) -> bool needs { std.sys.Fs } {
+    for l in sim_read("${sim_dir}/list.txt".clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 { continue }
+        let parts = t.split("\t")
+        if parts.len() >= 3u64 && parts[2].trim() == label { return true }
+    }
+    false
+}
+
+fn sim_set_print(sim_dir: str, label: str, text: str) needs { std.sys.Fs } {
+    sim_write("${sim_dir}/prints/${label}.txt".clone(), text)
+}
+
+fn sim_print_text(label: str, state: str, runs: u64, pid_s: str, last_exit: str, path: str) -> str {
+    "gui/501/${label} = {\n\tstate = ${state}\n\truns = ${runs}\n\tpid = ${pid_s}\n\tlast exit code = ${last_exit}\n\tpath = ${path}\n}\n".clone()
+}
+
+fn sim_last_segment(s: str) -> str {
+    let at = 0u64
+    for i in 0..s.len() { if s.byte(i) == 47u8 { at = i + 1u64 } }
+    if at >= s.len() { return "".clone() }
+    s[at..].clone()
+}
+
+fn sim_label_from_plist(path: str) -> str {
+    let base = curfew.model.basename(path.clone())
+    if base.ends_with(".plist") && base.len() > 6u64 { return base[0u64..base.len() - 6u64].clone() }
+    base
+}
+
+fn sim_delete_name(script: str) -> str {
+    let needle = "delete login item \"".clone()
+    let at = try { std.text.find(script.clone(), needle.clone())? } catch { NotFound { .. } => return "".clone() }
+    let rest = script[at + needle.len()..].clone()
+    let end = try { std.text.find(rest.clone(), "\"".clone())? } catch { NotFound { .. } => return "".clone() }
+    rest[0u64..end].clone()
+}
+
+fn sim_ok_cmd(stdout: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: true, code: 0u64, stdout: stdout.clone(), stderr: "".clone() }
+}
+
+fn sim_err_cmd(code: u64, stderr: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: false, code, stdout: "".clone(), stderr: stderr.clone() }
+}
+
+fn sim_launchctl(sim_dir: str, args: Vec<str>) -> curfew.exec.CmdOut needs { std.sys.Fs } {
+    if args.len() == 0u64 { return sim_err_cmd(2u64, "sim launchctl: missing subcommand".clone()) }
+    let sub = args[0].clone()
+    if sub == "list" { return sim_ok_cmd(sim_read("${sim_dir}/list.txt".clone())) }
+    if sub == "print-disabled" {
+        let out = "\tdisabled services = {\n".clone()
+        for l in sim_lines("${sim_dir}/disabled.txt".clone()) {
+            out.push("\t\t\"${l}\" => disabled\n".clone())
+        }
+        out.push("\t}\n".clone())
+        return sim_ok_cmd(out)
+    }
+    if sub == "print" {
+        if args.len() < 2u64 { return sim_err_cmd(2u64, "sim print: missing target".clone()) }
+        let label = sim_last_segment(args[1].clone())
+        let p = "${sim_dir}/prints/${label}.txt".clone()
+        if sim_exists(p.clone()) { return sim_ok_cmd(sim_read(p)) }
+        return sim_err_cmd(113u64, "Could not find service \"${label}\" in domain".clone())
+    }
+    if sub == "disable" {
+        if args.len() < 2u64 { return sim_err_cmd(2u64, "sim disable: missing target".clone()) }
+        let label = sim_last_segment(args[1].clone())
+        sim_add_unique_line("${sim_dir}/disabled.txt".clone(), label)
+        return sim_ok_cmd("".clone())
+    }
+    if sub == "enable" {
+        if args.len() < 2u64 { return sim_err_cmd(2u64, "sim enable: missing target".clone()) }
+        let label = sim_last_segment(args[1].clone())
+        sim_remove_line("${sim_dir}/disabled.txt".clone(), label)
+        return sim_ok_cmd("".clone())
+    }
+    if sub == "bootout" {
+        if args.len() < 2u64 { return sim_err_cmd(2u64, "sim bootout: missing target".clone()) }
+        let label = sim_last_segment(args[1].clone())
+        sim_list_remove("${sim_dir}/list.txt".clone(), label.clone())
+        sim_remove_file("${sim_dir}/prints/${label}.txt".clone())
+        return sim_ok_cmd("".clone())
+    }
+    if sub == "bootstrap" {
+        if args.len() < 3u64 { return sim_err_cmd(2u64, "sim bootstrap: missing domain/plist".clone()) }
+        let plist = args[2].clone()
+        if !sim_exists(plist.clone()) { return sim_err_cmd(113u64, "Bootstrap failed: plist missing: ${plist}".clone()) }
+        let label = sim_label_from_plist(plist.clone())
+        sim_set_list_row(sim_dir.clone(), label.clone(), "-".clone(), "0".clone())
+        sim_set_print(sim_dir, label.clone(), sim_print_text(label.clone(), "not running".clone(), 0u64, "0".clone(), "0".clone(), plist))
+        return sim_ok_cmd("".clone())
+    }
+    sim_err_cmd(2u64, "sim launchctl: unsupported subcommand ${sub}".clone())
+}
+
+fn sim_plutil(args: Vec<str>) -> curfew.exec.CmdOut needs { std.sys.Fs } {
+    if args.len() == 0u64 { return sim_err_cmd(2u64, "sim plutil: missing path".clone()) }
+    let path = args[args.len() - 1u64].clone()
+    if sim_exists(path.clone()) { return sim_ok_cmd(sim_read(path)) }
+    sim_err_cmd(1u64, "sim plutil: no such file: ${path}".clone())
+}
+
+fn sim_denied() -> curfew.exec.CmdOut {
+    sim_err_cmd(1u64, "execution error: System Events got an error: osascript is not allowed assistive access. (-1743)".clone())
+}
+
+fn sim_osascript(sim_dir: str, args: Vec<str>) -> curfew.exec.CmdOut needs { std.sys.Fs } {
+    let script = if args.len() >= 2u64 { args[1].clone() } else { "".clone() }
+    if script.contains("name of every login item") {
+        if sim_exists("${sim_dir}/login_denied_list.txt".clone()) { return sim_denied() }
+        return sim_ok_cmd(sim_read("${sim_dir}/login_items.txt".clone()))
+    }
+    if script.contains("delete login item") {
+        if sim_exists("${sim_dir}/login_denied_delete.txt".clone()) { return sim_denied() }
+        let name = sim_delete_name(script.clone())
+        let p = "${sim_dir}/login_items.txt".clone()
+        let out = "".clone()
+        for l in sim_read(p.clone()).lines() {
+            let t = l.trim()
+            if t.len() == 0u64 { continue }
+            let parts = t.split("\t")
+            if parts.len() >= 1u64 && parts[0].trim() == name { continue }
+            out.push("${t}\n")
+        }
+        sim_write(p, out)
+        return sim_ok_cmd("".clone())
+    }
+    sim_err_cmd(2u64, "sim osascript: unsupported script".clone())
+}
+
+fn sim_ps(sim_dir: str) -> curfew.exec.CmdOut needs { std.sys.Fs, std.sys.Process } {
+    let txt = sim_read("${sim_dir}/ps.txt".clone())
+    let me = "${std.sys.Process.pid()}".clone()
+    sim_ok_cmd(txt.replace("@ME@".clone(), me))
+}
+
+priv layer SimStartupTools(sim_dir: str): curfew.exec.StartupTools needs { std.sys.Fs, std.sys.Process } {
+    fn run(program: str, args: Vec<str>) -> curfew.exec.CmdOut {
+        let argtxt = std.text.join(args.clone(), " ".clone())
+        let display = "${program} ${argtxt}".clone()
+        sim_append_line("${sim_dir}/calls.txt".clone(), display.clone())
+        for f in sim_lines("${sim_dir}/fail.txt".clone()) {
+            if f.len() > 0u64 && display.contains(f.clone()) {
+                return curfew.exec.CmdOut { ok: false, code: 1u64, stdout: "".clone(), stderr: "simulated failure: ${f}" }
+            }
+        }
+        if program == "/bin/launchctl" { return sim_launchctl(sim_dir.clone(), args.clone()) }
+        if program == "/usr/bin/plutil" { return sim_plutil(args.clone()) }
+        if program == "/usr/bin/osascript" { return sim_osascript(sim_dir.clone(), args.clone()) }
+        if program == "/bin/ps" { return sim_ps(sim_dir.clone()) }
+        curfew.exec.CmdOut { ok: false, code: 127u64, stdout: "".clone(), stderr: "sim: unsupported tool ${program}" }
+    }
+}
+
+// ---- fixture setup ----
+
+struct SimEnv {
+    base: str = ""
+    sim: str = ""
+    home: str = ""
+    store: curfew.exec.Store = curfew.exec.Store {}
+}
+
+fn sim_seed_ps(sim_dir: str, extra: str) needs { std.sys.Fs } {
+    let base = "1 0 0 0 00:00 0:00.00 S ?? 0 /sbin/launchd\n@ME@ 1 501 0 00:00 0:00.00 S ?? 0 test-runner\n"
+    sim_write("${sim_dir}/ps.txt".clone(), "${base}${extra}")
+}
+
+fn sim_setup(base: str) -> SimEnv needs { std.sys.Fs } {
+    let e = SimEnv {
+        base: base.clone(),
+        sim: "${base}/sim".clone(),
+        home: "${base}/home".clone(),
+        store: curfew.exec.store_at("${base}/store".clone(), "${base}/home".clone()),
+    }
+    sim_write("${e.sim}/list.txt".clone(), "".clone())
+    sim_write("${e.sim}/disabled.txt".clone(), "".clone())
+    sim_write("${e.sim}/login_items.txt".clone(), "".clone())
+    sim_write("${e.sim}/calls.txt".clone(), "".clone())
+    sim_seed_ps(e.sim.clone(), "".clone())
+    let _ = try { std.sys.Fs.make_dir_all("${e.home}/Library/LaunchAgents".clone())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.make_dir_all("${e.sim}/prints".clone())?; true } catch { std.sys.IoError { .. } => false }
+    e
+}
+
+fn sim_ctx(e: SimEnv) -> curfew.model.ScanContext {
+    curfew.model.ScanContext {
+        home: e.home.clone(), caller_uid: 501u32, current_cwd: "".clone(),
+        temp_root: "/tmp".clone(), captured_at: 1797940800u64,
+    }
+}
+
+fn sim_roots(e: SimEnv) -> curfew.exec.StartupRoots {
+    curfew.exec.StartupRoots {
+        system_agents: "${e.base}/sys-agents".clone(),
+        system_daemons: "${e.base}/sys-daemons".clone(),
+        apple_agents: "${e.base}/apple-agents".clone(),
+        apple_daemons: "${e.base}/apple-daemons".clone(),
+    }
+}
+
+fn sim_plist_text(label: str, program: str, run_at_load: bool) -> str {
+    let rt = if run_at_load { "true".clone() } else { "false".clone() }
+    "{\"Label\":\"${label}\",\"Program\":\"${program}\",\"ProgramArguments\":[\"${program}\"],\"RunAtLoad\":${rt}}".clone()
+}
+
+fn sim_put_plist(e: SimEnv, label: str, program: str, run_at_load: bool) -> str needs { std.sys.Fs } {
+    let path = "${e.home}/Library/LaunchAgents/${label}.plist".clone()
+    sim_write(path.clone(), sim_plist_text(label, program, run_at_load))
+    path
+}
+
+fn sim_canonical_plist(e: SimEnv, label: str) -> str needs { std.sys.Fs } {
+    let ch = curfew.exec.resolve_live(e.home.clone())
+    "${ch}/Library/LaunchAgents/${label}.plist".clone()
+}
+
+fn sim_calls(e: SimEnv) -> Vec<str> needs { std.sys.Fs } {
+    sim_lines("${e.sim}/calls.txt".clone())
+}
+
+fn sim_any_call_contains(e: SimEnv, needle: str) -> bool needs { std.sys.Fs } {
+    for c in sim_calls(e.clone()) { if c.contains(needle.clone()) { return true } }
+    false
+}
+
+fn sim_call_count(e: SimEnv) -> u64 needs { std.sys.Fs } {
+    sim_calls(e.clone()).len()
+}
+
+fn sim_set_fail(e: SimEnv, substr: str) needs { std.sys.Fs } {
+    sim_write("${e.sim}/fail.txt".clone(), "${substr}\n".clone())
+}
+
+// ---- guard matrix ----
+
+test "startup action guards: protected, admin, unregistered, missing, symlink, path escape, parse, mismatch, invalid, uid 0" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-guards")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let _ = sim_put_plist(e.clone(), "local.ok-agent".clone(), "/bin/echo".clone(), false)
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let store = e.store.clone()
+            let roots = sim_roots(e.clone())
+            // Prefix-protected labels refuse before running any tool.
+            let apple = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.apple.some-agent".clone(), roots.clone())
+            assert apple.refused && apple.refusal == "refused:protected-apple" && curfew.exec.startup_action_exit_code(apple.clone()) == 4u8
+            let hermes = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "ai.hermes.gateway".clone(), roots.clone())
+            assert hermes.refused && hermes.refusal == "refused:protected-hermes"
+            let self_item = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "dev.curfew.app".clone(), roots.clone())
+            assert self_item.refused && self_item.refusal == "refused:protected-curfew-self"
+            let bad = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "../evil".clone(), roots.clone())
+            assert bad.refused && bad.refusal == "refused:invalid-label" && curfew.exec.startup_action_exit_code(bad) == 4u8
+            let uid0 = curfew.exec.startup_plan(ctx.clone(), store.clone(), 0u32, curfew.exec.StartupAct.Disable, "local.ok-agent".clone(), roots.clone())
+            assert uid0.refused && uid0.refusal == "refused:root-not-allowed"
+            assert sim_call_count(e.clone()) == 0u64
+
+            // /Library job is Admin required (injected system root, never real /Library).
+            sim_write("${e.base}/sys-agents/com.example.admin.plist".clone(), "{}".clone())
+            let admin = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.example.admin".clone(), roots.clone())
+            assert admin.refused && admin.refusal == "refused:admin-required" && curfew.exec.startup_action_exit_code(admin) == 4u8
+            // Apple system plist path is protected.
+            sim_write("${e.base}/apple-agents/com.example.applejob.plist".clone(), "{}".clone())
+            let sysapple = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.example.applejob".clone(), roots.clone())
+            assert sysapple.refused && sysapple.refusal == "refused:protected-apple"
+
+            // Unregistered loaded label: inspect only.
+            sim_set_list_row(e.sim.clone(), "com.example.ghost".clone(), "-".clone(), "0".clone())
+            let unreg = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.example.ghost".clone(), roots.clone())
+            assert unreg.refused && unreg.refusal == "refused:unregistered"
+            assert curfew.exec.startup_action_exit_code(unreg) == 6u8
+
+            // Missing label -> exit 2.
+            let missing = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.example.missing".clone(), roots.clone())
+            assert missing.refused && missing.refusal == "refused:not-found" && curfew.exec.startup_action_exit_code(missing) == 2u8
+
+            // Symlink plist and symlinked LaunchAgents dir fail closed.
+            let real = "${e.base}/elsewhere.plist".clone()
+            sim_write(real.clone(), sim_plist_text("local.link-agent".clone(), "/bin/echo".clone(), false))
+            let link = "${e.home}/Library/LaunchAgents/local.link-agent.plist".clone()
+            let _ = try { std.sys.Fs.symlink(real.clone(), link.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let sym = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.link-agent".clone(), roots.clone())
+            assert sym.refused && sym.refusal == "refused:path-escape"
+
+            let home2 = "${e.base}/home2".clone()
+            let other = "${e.base}/outside".clone()
+            sim_write("${other}/local.dir-link.plist".clone(), sim_plist_text("local.dir-link".clone(), "/bin/echo".clone(), false))
+            let _ = try { std.sys.Fs.make_dir_all("${home2}/Library".clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.symlink(other.clone(), "${home2}/Library/LaunchAgents".clone())?; true } catch { std.sys.IoError { .. } => false }
+            let ctx2 = curfew.model.ScanContext { home: home2.clone(), caller_uid: 501u32, current_cwd: "".clone(), temp_root: "/tmp".clone(), captured_at: 1797940800u64 }
+            let dir_link = curfew.exec.startup_plan(ctx2, store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.dir-link".clone(), roots.clone())
+            assert dir_link.refused && dir_link.refusal == "refused:path-escape"
+
+            // Directory named *.plist is not a regular file.
+            let _ = try { std.sys.Fs.make_dir_all("${e.home}/Library/LaunchAgents/local.dir.plist".clone())?; true } catch { std.sys.IoError { .. } => false }
+            let notfile = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.dir".clone(), roots.clone())
+            assert notfile.refused && notfile.refusal == "refused:path-escape"
+
+            // Unparseable JSON plist.
+            sim_write("${e.home}/Library/LaunchAgents/local.bad.plist".clone(), "not json".clone())
+            let badplist = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.bad".clone(), roots.clone())
+            assert badplist.refused && badplist.refusal == "refused:plist-parse-error"
+
+            // Filename label vs internal Label mismatch.
+            sim_write("${e.home}/Library/LaunchAgents/local.mismatch.plist".clone(), sim_plist_text("local.other".clone(), "/bin/echo".clone(), false))
+            let mismatch = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.mismatch".clone(), roots.clone())
+            assert mismatch.refused && mismatch.refusal == "refused:label-mismatch"
+
+            // No mutation commands were ever issued.
+            for c in sim_calls(e.clone()) {
+                assert !c.contains("disable gui/") && !c.contains("bootout gui/") && !c.contains("bootstrap gui/")
+                assert !c.contains("osascript -e tell application \"System Events\" to delete")
+            }
+            // No journal written to the store for any refusal.
+            assert !curfew.exec.lexists(curfew.exec.journal_path(store.clone()))
+            assert !sim_exists("${e.store.root}/journal.jsonl".clone())
+        }
+    }
+}
+
+test "startup action ancestor guard: running pid in Curfew ancestor chain refused; normal pid preview warns" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-ancestor")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let p = sim_put_plist(e.clone(), "local.ancestor-agent".clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e.sim.clone(), "local.ancestor-agent".clone(), "4242".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), "local.ancestor-agent".clone(), sim_print_text("local.ancestor-agent".clone(), "running".clone(), 1u64, "4242".clone(), "0".clone(), p.clone()))
+        // @ME@'s parent is the target pid 4242.
+        sim_write("${e.sim}/ps.txt".clone(), "1 0 0 0 00:00 0:00.00 S ?? 0 /sbin/launchd\n4242 1 501 1024 00:00 0:00.00 S ?? 0 /bin/sleep 999\n@ME@ 4242 501 0 00:00 0:00.00 S ?? 0 test-runner\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.ancestor-agent".clone(), sim_roots(e.clone()))
+            assert doc.refused && doc.refusal == "refused:protected-ancestor"
+            assert curfew.exec.startup_action_exit_code(doc) == 4u8
+        }
+
+        // Normal running target: preview names pid, RSS and the stop warning.
+        let e2 = sim_setup("${e.base}/second".clone())
+        let p2 = sim_put_plist(e2.clone(), "local.run-agent".clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e2.sim.clone(), "local.run-agent".clone(), "2000".clone(), "0".clone())
+        sim_set_print(e2.sim.clone(), "local.run-agent".clone(), sim_print_text("local.run-agent".clone(), "running".clone(), 2u64, "2000".clone(), "0".clone(), p2.clone()))
+        sim_seed_ps(e2.sim.clone(), "2000 1 501 4096 00:00 0:00.00 S ?? 0 /bin/sleep 999\n".clone())
+        provide { SimStartupTools(e2.sim.clone()) } {
+            let ctx = sim_ctx(e2.clone())
+            let doc = curfew.exec.startup_plan(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Disable, "local.run-agent".clone(), sim_roots(e2.clone()))
+            assert !doc.refused && doc.ok && doc.mode == "dry-run"
+            assert doc.running && doc.pid is std.Option.Some(2000u32)
+            assert doc.rss_bytes == 4194304u64
+            assert doc.runs is std.Option.Some(2u64) && doc.last_exit is std.Option.Some(0i64)
+            let stop_warn = false
+            for w in doc.warnings.clone() { if w.contains("stops running process pid 2000") && w.contains("4 MB RSS") { stop_warn = true } }
+            assert stop_warn
+            assert curfew.exec.startup_action_exit_code(doc) == 0u8
+        }
+    }
+}
+
+// ---- dry-run preview: legacy Curfew, no journal, no mutation, no secrets ----
+
+test "startup action dry-run: legacy Curfew allowed with exact warning; preview fields; no journal; no mutation; no secrets" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-dry")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let legacy = "com.adelvillar1.curfew-menubar".clone()
+        let p = "${e.home}/Library/LaunchAgents/${legacy}.plist".clone()
+        // Legacy 0.2.1 label points at the installed v2 binary; secret-bearing
+        // environment/args must never reach the JSON.
+        sim_write(p.clone(), "{\"Label\":\"${legacy}\",\"Program\":\"/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew\",\"ProgramArguments\":[\"/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew\",\"--background\",\"API_TOKEN=FAKE-SECRET\"],\"RunAtLoad\":true,\"EnvironmentVariables\":{\"API_TOKEN\":\"FAKE-SECRET\"}}".clone())
+        sim_set_list_row(e.sim.clone(), legacy.clone(), "-".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), legacy.clone(), sim_print_text(legacy.clone(), "not running".clone(), 1u64, "0".clone(), "0".clone(), p.clone()))
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, legacy.clone(), sim_roots(e.clone()))
+            assert !doc.refused && doc.ok && doc.mode == "dry-run" && doc.result == "preview"
+            assert doc.verdict == "Retired app" && doc.rule == "startup.retired_app"
+            assert doc.warning == "legacy 0.2.1 label; this plist now points at the installed Curfew.app with --background; v2 does not use it; not running."
+            assert doc.loaded && !doc.running && doc.pid is .None
+            assert doc.runs is std.Option.Some(1u64) && doc.last_exit is std.Option.Some(0i64)
+            assert doc.reversible
+            assert doc.reversible_by == "curfew startup enable com.adelvillar1.curfew-menubar"
+            assert doc.commands == [
+                "/bin/launchctl disable gui/501/com.adelvillar1.curfew-menubar".clone(),
+                "/bin/launchctl bootout gui/501/com.adelvillar1.curfew-menubar".clone(),
+            ]
+            // secret redaction in args + JSON (no raw FAKE-SECRET)
+            assert doc.args.len() == 2u64
+            assert doc.args[0] == "--background" && doc.args[1] == "API_TOKEN=***"
+            let js = std.json.encode(doc.clone())
+            assert !js.contains("FAKE-SECRET") && js.contains("com.adelvillar1.curfew-menubar")
+            assert !js.contains("EnvironmentVariables")
+            // non-legacy labels containing "curfew" are not blanket-refused
+            let _ = sim_put_plist(e.clone(), "com.example.curfew-helper".clone(), "/bin/echo".clone(), false)
+            let other = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, "com.example.curfew-helper".clone(), sim_roots(e.clone()))
+            assert !other.refused && other.ok && other.verdict == "Normal"
+            assert curfew.exec.startup_action_exit_code(other) == 0u8
+            // no journal, store untouched
+            assert !sim_exists("${e.store.root}/journal.jsonl".clone())
+            let entries = try { std.sys.Fs.list(e.store.root.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+            assert entries.len() == 0u64
+            // dry-run never issued mutating commands
+            assert sim_any_call_contains(e.clone(), "disable gui/") == false
+            assert sim_any_call_contains(e.clone(), "bootout gui/") == false
+            assert sim_any_call_contains(e.clone(), "bootstrap gui/") == false
+        }
+    }
+}
+
+// ---- disable apply ----
+
+test "startup action disable apply: intent->outcome journal, disabled and booted out, old pid/RSS recorded" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-disable")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.demo-agent".clone()
+        let p = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e.sim.clone(), label.clone(), "2000".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), label.clone(), sim_print_text(label.clone(), "running".clone(), 2u64, "2000".clone(), "0".clone(), p.clone()))
+        sim_seed_ps(e.sim.clone(), "2000 1 501 4096 00:00 0:00.00 S ?? 0 /bin/sleep 999\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, label.clone(), sim_roots(e.clone()))
+            assert doc.mode == "applied" && doc.ok && doc.verified && doc.result == "disabled"
+            assert doc.journal_id == "startup:disable:local.demo-agent"
+            assert doc.pid is std.Option.Some(2000u32) && doc.rss_bytes == 4194304u64
+            assert doc.runs is std.Option.Some(2u64) && doc.last_exit is std.Option.Some(0i64)
+            assert curfew.exec.startup_action_exit_code(doc) == 0u8
+        }
+        // journal: intent then outcome, balanced
+        let jl = curfew.exec.load_journal(e.store.clone())
+        assert jl.ok && jl.records.len() == 2u64
+        assert jl.records[0].kind == "intent" && jl.records[0].action == "Disable" && jl.records[0].entry_id == "startup:disable:local.demo-agent"
+        assert jl.records[0].seq == 1u64 && !jl.records[0].verified
+        assert jl.records[0].plan.contains("\"Label\":\"local.demo-agent\"")
+        assert jl.records[0].plan.contains("\"PID\":2000") && jl.records[0].plan.contains("\"RSSBytes\":4194304")
+        assert jl.records[1].kind == "outcome" && jl.records[1].action == "Disable" && jl.records[1].seq == 2u64
+        assert jl.records[1].result == "disabled" && jl.records[1].verified
+        assert curfew.exec.journal_balanced(jl.records.clone())
+        assert curfew.exec.unresolved(jl.records.clone()).len() == 0u64
+        // state: disabled, unloaded, print gone; calls ordered disable then bootout
+        assert sim_has_line("${e.sim}/disabled.txt".clone(), label.clone())
+        assert !sim_list_has_label(e.sim.clone(), label.clone())
+        assert !sim_exists("${e.sim}/prints/local.demo-agent.txt".clone())
+        assert sim_any_call_contains(e.clone(), "launchctl disable gui/501/local.demo-agent")
+        assert sim_any_call_contains(e.clone(), "launchctl bootout gui/501/local.demo-agent")
+        // no real store under home
+        assert !sim_exists("${e.home}/Library/Application Support/Curfew/v2/journal.jsonl".clone())
+    }
+}
+
+test "startup action disable: not loaded skips bootout; bootout failure rolls back enable and leaves state unchanged" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-disable2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let idle = "local.idle-agent".clone()
+        let _ = sim_put_plist(e.clone(), idle.clone(), "/bin/echo".clone(), false)
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, idle.clone(), sim_roots(e.clone()))
+            assert doc.ok && doc.verified && doc.result == "disabled"
+            let skipped = false
+            for n in doc.notes.clone() { if n.contains("bootout skipped") { skipped = true } }
+            assert skipped
+            assert sim_any_call_contains(e.clone(), "disable gui/501/local.idle-agent")
+            assert !sim_any_call_contains(e.clone(), "bootout gui/501/local.idle-agent")
+            assert sim_has_line("${e.sim}/disabled.txt".clone(), idle.clone())
+        }
+
+        // Failure: bootout fails after disable -> rollback enable, state unchanged.
+        let e2 = sim_setup("${e.base}/fail".clone())
+        let label = "local.fail-agent".clone()
+        let p = sim_put_plist(e2.clone(), label.clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e2.sim.clone(), label.clone(), "2000".clone(), "0".clone())
+        sim_set_print(e2.sim.clone(), label.clone(), sim_print_text(label.clone(), "running".clone(), 1u64, "2000".clone(), "0".clone(), p.clone()))
+        sim_seed_ps(e2.sim.clone(), "2000 1 501 4096 00:00 0:00.00 S ?? 0 /bin/sleep 999\n".clone())
+        sim_set_fail(e2.clone(), "bootout".clone())
+        provide { SimStartupTools(e2.sim.clone()) } {
+            let ctx = sim_ctx(e2.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Disable, label.clone(), sim_roots(e2.clone()))
+            assert doc.mode == "applied" && !doc.ok && !doc.verified
+            assert doc.result.starts_with("failed:bootout")
+            assert curfew.exec.startup_action_exit_code(doc) == 1u8
+            let rolled = false
+            for n in doc.notes.clone() { if n.contains("rollback: launchctl enable") { rolled = true } }
+            assert rolled
+        }
+        // state unchanged: still enabled, still loaded/running, print present
+        assert !sim_has_line("${e2.sim}/disabled.txt".clone(), label.clone())
+        assert sim_list_has_label(e2.sim.clone(), label.clone())
+        assert sim_exists("${e2.sim}/prints/local.fail-agent.txt".clone())
+        assert sim_any_call_contains(e2.clone(), "launchctl enable gui/501/local.fail-agent")
+        let jl = curfew.exec.load_journal(e2.store.clone())
+        assert jl.ok && jl.records.len() == 2u64
+        assert jl.records[0].kind == "intent" && jl.records[1].kind == "outcome"
+        assert jl.records[1].result.starts_with("failed:bootout") && !jl.records[1].verified
+    }
+}
+
+// ---- enable apply ----
+
+test "startup action enable apply: enable + bootstrap when unloaded; bootstrap failure rolls back disable" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-enable")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.demo-agent".clone()
+        let _ = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        sim_write("${e.sim}/disabled.txt".clone(), "${label}\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            // Dry-run preview first: no journal, no mutation.
+            let prev = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Enable, label.clone(), sim_roots(e.clone()))
+            assert !prev.refused && prev.ok && prev.mode == "dry-run" && prev.verdict == "Disabled"
+            assert prev.disabled && prev.loaded == false
+            assert prev.commands == ["/bin/launchctl enable gui/501/local.demo-agent".clone(), "/bin/launchctl bootstrap gui/501 ${sim_canonical_plist(e.clone(), label.clone())}".clone()]
+            assert prev.reversible && prev.reversible_by == "curfew startup disable local.demo-agent"
+            assert !sim_exists("${e.store.root}/journal.jsonl".clone())
+            assert sim_has_line("${e.sim}/disabled.txt".clone(), label.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Enable, label.clone(), sim_roots(e.clone()))
+            assert doc.mode == "applied" && doc.ok && doc.verified && doc.result == "enabled"
+            assert doc.journal_id == "startup:enable:local.demo-agent"
+            assert doc.commands.len() == 2u64
+            assert curfew.exec.startup_action_exit_code(doc) == 0u8
+        }
+        assert !sim_has_line("${e.sim}/disabled.txt".clone(), label.clone())
+        assert sim_list_has_label(e.sim.clone(), label.clone())
+        assert sim_exists("${e.sim}/prints/local.demo-agent.txt".clone())
+        assert sim_any_call_contains(e.clone(), "launchctl enable gui/501/local.demo-agent")
+        assert sim_any_call_contains(e.clone(), "launchctl bootstrap gui/501")
+        let jl = curfew.exec.load_journal(e.store.clone())
+        assert jl.ok && jl.records.len() == 2u64
+        assert jl.records[0].action == "Enable" && jl.records[1].action == "Enable"
+        assert jl.records[1].result == "enabled" && jl.records[1].verified
+        assert curfew.exec.journal_balanced(jl.records.clone())
+
+        // Failure: bootstrap fails after enable -> rollback disable, state unchanged.
+        let e2 = sim_setup("${e.base}/fail".clone())
+        let label2 = "local.fail-enable".clone()
+        let _ = sim_put_plist(e2.clone(), label2.clone(), "/bin/echo".clone(), false)
+        sim_write("${e2.sim}/disabled.txt".clone(), "${label2}\n".clone())
+        sim_set_fail(e2.clone(), "bootstrap".clone())
+        provide { SimStartupTools(e2.sim.clone()) } {
+            let ctx = sim_ctx(e2.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Enable, label2.clone(), sim_roots(e2.clone()))
+            assert !doc.ok && !doc.verified && doc.result.starts_with("failed:bootstrap")
+            assert curfew.exec.startup_action_exit_code(doc) == 1u8
+            let rolled = false
+            for n in doc.notes.clone() { if n.contains("rollback: launchctl disable") { rolled = true } }
+            assert rolled
+        }
+        assert sim_has_line("${e2.sim}/disabled.txt".clone(), label2.clone())
+        assert !sim_list_has_label(e2.sim.clone(), label2.clone())
+        assert sim_any_call_contains(e2.clone(), "launchctl disable gui/501/local.fail-enable")
+        let jl2 = curfew.exec.load_journal(e2.store.clone())
+        assert jl2.ok && jl2.records.len() == 2u64
+        assert jl2.records[1].result.starts_with("failed:bootstrap") && !jl2.records[1].verified
+
+        // Verify failure (RunAtLoad=true but bootstrap leaves no pid/runs):
+        // rollback disable + bootout restores the original disabled/unloaded state.
+        let e3 = sim_setup("${e.base}/verify-fail".clone())
+        let label3 = "local.verify-enable".clone()
+        let _ = sim_put_plist(e3.clone(), label3.clone(), "/bin/echo".clone(), true)
+        sim_write("${e3.sim}/disabled.txt".clone(), "${label3}\n".clone())
+        provide { SimStartupTools(e3.sim.clone()) } {
+            let ctx = sim_ctx(e3.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e3.store.clone(), 501u32, curfew.exec.StartupAct.Enable, label3.clone(), sim_roots(e3.clone()))
+            assert !doc.ok && !doc.verified && doc.result == "failed:verify"
+            assert curfew.exec.startup_action_exit_code(doc) == 1u8
+            let rolled_disable = false
+            let rolled_bootout = false
+            for n in doc.notes.clone() {
+                if n.contains("rollback: launchctl disable") { rolled_disable = true }
+                if n.contains("rollback: launchctl bootout") { rolled_bootout = true }
+            }
+            assert rolled_disable && rolled_bootout
+        }
+        assert sim_has_line("${e3.sim}/disabled.txt".clone(), label3.clone())
+        assert !sim_list_has_label(e3.sim.clone(), label3.clone())
+        let jl3 = curfew.exec.load_journal(e3.store.clone())
+        assert jl3.ok && jl3.records.len() == 2u64
+        assert jl3.records[1].result == "failed:verify" && !jl3.records[1].verified
+    }
+}
+
+// ---- quarantine + restore round-trip ----
+
+test "startup action quarantine + restore: manifest/meta, bytes+mode preserved, dry-run no journal, optional bootstrap, already-restored" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-quar")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.demo-agent".clone()
+        let plist = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        let original = sim_read(plist.clone())
+        let orig_stat = std.sys.Fs.lstat(plist.clone())?
+        let orig_mode = orig_stat.mode
+        sim_set_list_row(e.sim.clone(), label.clone(), "-".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), label.clone(), sim_print_text(label.clone(), "not running".clone(), 1u64, "0".clone(), "0".clone(), plist.clone()))
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            // Dry-run preview: commands named, qid assigned at apply, no journal/mutation.
+            let prev = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, label.clone(), sim_roots(e.clone()))
+            assert !prev.refused && prev.ok && prev.mode == "dry-run"
+            assert prev.commands == ["/bin/launchctl bootout gui/501/local.demo-agent".clone()]
+            assert prev.qid == "" && prev.reversible && prev.reversible_by.contains("qid printed on apply")
+            let qnote = false
+            for n in prev.notes.clone() { if n.contains("qid assigned on apply") { qnote = true } }
+            assert qnote
+            assert !sim_exists("${e.store.root}/journal.jsonl".clone())
+            assert sim_exists(plist.clone())
+            let q = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, label.clone(), sim_roots(e.clone()))
+            assert q.mode == "applied" && q.ok && q.verified && q.result == "quarantined"
+            assert q.qid.len() > 0u64 && q.stored_path.len() > 0u64
+            assert q.loaded && !q.running && q.runs is std.Option.Some(1u64)
+            assert q.journal_id == "startup:quarantine:local.demo-agent"
+            assert curfew.exec.startup_action_exit_code(q.clone()) == 0u8
+            let qid = q.qid.clone()
+            let stored = q.stored_path.clone()
+            // plist moved (not deleted): original path gone, stored bytes+mode equal
+            assert !sim_exists(plist.clone())
+            assert sim_exists(stored.clone())
+            assert sim_read(stored.clone()) == original
+            let st_stored = std.sys.Fs.lstat(stored.clone())?
+            assert st_stored.mode == orig_mode
+            // manifest + startup.json next to payload
+            let qdir = curfew.exec.parent_of(curfew.exec.parent_of(stored.clone()))
+            assert sim_exists("${qdir}/manifest.json".clone())
+            assert sim_exists("${qdir}/startup.json".clone())
+            let man = curfew.exec.read_manifest(qdir.clone())
+            match man {
+                .Some(m) => {
+                    assert m.id == qid
+                    assert m.entries.len() == 1u64
+                    assert m.entries[0].orig == sim_canonical_plist(e.clone(), label.clone())
+                    assert m.entries[0].stored == stored
+                    assert m.entries[0].bytes == original.len()
+                }
+                .None => assert false
+            }
+            // bootout was issued because the job was loaded
+            assert sim_any_call_contains(e.clone(), "bootout gui/501/local.demo-agent")
+            assert !sim_list_has_label(e.sim.clone(), label.clone())
+            // journal: intent/outcome with QID in the plan
+            let jl = curfew.exec.load_journal(e.store.clone())
+            assert jl.ok && jl.records.len() == 2u64
+            assert jl.records[0].kind == "intent" && jl.records[0].action == "Quarantine"
+            assert jl.records[0].plan.contains("\"QID\":\"${qid}\"")
+            assert jl.records[1].kind == "outcome" && jl.records[1].result == "quarantined" && jl.records[1].verified
+            assert curfew.exec.journal_balanced(jl.records.clone())
+
+            // Restore dry-run: preview only, no journal, no bootstrap command run.
+            let calls_before = sim_call_count(e.clone())
+            let rp = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, qid.clone(), sim_roots(e.clone()))
+            assert !rp.refused && rp.ok && rp.mode == "dry-run" && rp.result == "preview"
+            assert rp.qid == qid && rp.loaded && rp.plist_path == sim_canonical_plist(e.clone(), label.clone())
+            assert rp.commands.len() == 1u64 && rp.commands[0].contains("launchctl bootstrap gui/501")
+            assert !sim_exists(plist.clone()) && sim_exists(stored.clone())
+            assert sim_call_count(e.clone()) == calls_before
+            assert curfew.exec.load_journal(e.store.clone()).records.len() == 2u64
+
+            // Restore by journal entry id (resolves to the qid) with apply.
+            let r = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, "startup:quarantine:local.demo-agent".clone(), sim_roots(e.clone()))
+            assert r.mode == "applied" && r.ok && r.verified && r.result == "restored"
+            assert r.journal_id == "startup:restore:${qid}"
+            assert curfew.exec.startup_action_exit_code(r.clone()) == 0u8
+            assert sim_exists(plist.clone()) && !sim_exists(stored.clone())
+            assert sim_read(plist.clone()) == original
+            let st_restored = std.sys.Fs.lstat(plist.clone())?
+            assert st_restored.mode == orig_mode
+            assert sim_exists("${qdir}/restored".clone())
+            // optional bootstrap ran because the job was loaded when quarantined
+            assert sim_any_call_contains(e.clone(), "launchctl bootstrap gui/501")
+            assert sim_list_has_label(e.sim.clone(), label.clone())
+            let jl2 = curfew.exec.load_journal(e.store.clone())
+            assert jl2.ok && jl2.records.len() == 4u64
+            assert jl2.records[2].kind == "intent" && jl2.records[2].action == "Restore"
+            assert jl2.records[3].kind == "outcome" && jl2.records[3].result == "restored" && jl2.records[3].verified
+            assert curfew.exec.journal_balanced(jl2.records.clone())
+
+            // Second restore by qid: already-restored no-op, journal unchanged.
+            let calls2 = sim_call_count(e.clone())
+            let again = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, qid.clone(), sim_roots(e.clone()))
+            assert again.ok && again.verified && again.result == "already-restored"
+            assert curfew.exec.startup_action_exit_code(again) == 0u8
+            assert curfew.exec.load_journal(e.store.clone()).records.len() == 4u64
+            assert sim_call_count(e.clone()) == calls2
+        }
+    }
+}
+
+test "startup action quarantine: bootout failure leaves plist+state unchanged; unloaded skips bootout and restore leaves unloaded" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-quar2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.fail-quar".clone()
+        let p = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e.sim.clone(), label.clone(), "2000".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), label.clone(), sim_print_text(label.clone(), "running".clone(), 1u64, "2000".clone(), "0".clone(), p.clone()))
+        sim_seed_ps(e.sim.clone(), "2000 1 501 4096 00:00 0:00.00 S ?? 0 /bin/sleep 999\n".clone())
+        sim_set_fail(e.clone(), "bootout".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, label.clone(), sim_roots(e.clone()))
+            assert doc.mode == "applied" && !doc.ok && !doc.verified
+            assert doc.result.starts_with("failed:bootout")
+            assert curfew.exec.startup_action_exit_code(doc) == 1u8
+        }
+        // state unchanged: plist present, still loaded/running, no quarantine dir
+        assert sim_exists(p.clone())
+        assert sim_list_has_label(e.sim.clone(), label.clone())
+        assert sim_exists("${e.sim}/prints/local.fail-quar.txt".clone())
+        assert !sim_exists("${e.store.root}/quarantine".clone())
+        let jl = curfew.exec.load_journal(e.store.clone())
+        assert jl.ok && jl.records.len() == 2u64
+        assert jl.records[1].result.starts_with("failed:bootout") && !jl.records[1].verified
+
+        // Unloaded job: no bootout; restore notes left unloaded and does not bootstrap.
+        let e2 = sim_setup("${e.base}/unloaded".clone())
+        let label2 = "local.unloaded-agent".clone()
+        let p2 = sim_put_plist(e2.clone(), label2.clone(), "/bin/echo".clone(), false)
+        provide { SimStartupTools(e2.sim.clone()) } {
+            let ctx = sim_ctx(e2.clone())
+            let q = curfew.exec.startup_apply(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, label2.clone(), sim_roots(e2.clone()))
+            assert q.ok && q.verified && q.result == "quarantined"
+            assert !sim_any_call_contains(e2.clone(), "bootout gui/")
+            assert q.commands.len() == 0u64
+            assert !sim_exists(p2.clone())
+            let rp = curfew.exec.startup_plan(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Restore, q.qid.clone(), sim_roots(e2.clone()))
+            assert rp.ok && !rp.refused && rp.commands.len() == 0u64
+            let left_unloaded = false
+            for n in rp.notes.clone() { if n.contains("left unloaded") { left_unloaded = true } }
+            assert left_unloaded
+            let r = curfew.exec.startup_apply(ctx.clone(), e2.store.clone(), 501u32, curfew.exec.StartupAct.Restore, q.qid.clone(), sim_roots(e2.clone()))
+            assert r.ok && r.verified && r.result == "restored"
+            assert sim_exists(p2.clone())
+            assert !sim_any_call_contains(e2.clone(), "bootstrap gui/")
+            assert !sim_list_has_label(e2.sim.clone(), label2.clone())
+        }
+    }
+}
+
+test "startup action restore guards: conflict leaves quarantine and destination, not-found, store isolation" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-restore-guards")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.demo-agent".clone()
+        let p = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        let original = sim_read(p.clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let q = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Quarantine, label.clone(), sim_roots(e.clone()))
+            assert q.ok && q.verified
+            // Conflict: a new file appears at the original path.
+            sim_write(p.clone(), "REPLACEMENT".clone())
+            let rp = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, q.qid.clone(), sim_roots(e.clone()))
+            assert rp.refused && rp.refusal == "conflict:destination-exists"
+            assert curfew.exec.startup_action_exit_code(rp) == 4u8
+            assert curfew.exec.load_journal(e.store.clone()).records.len() == 2u64
+            let ra = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, q.qid.clone(), sim_roots(e.clone()))
+            assert ra.refused && ra.refusal == "conflict:destination-exists" && !ra.ok
+            assert sim_read(p.clone()) == "REPLACEMENT"
+            assert sim_exists(q.stored_path.clone())
+            assert curfew.exec.load_journal(e.store.clone()).records.len() == 2u64
+            // Not found id -> exit 2, no journal.
+            let nf = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, "no-such-id".clone(), sim_roots(e.clone()))
+            assert nf.refused && nf.refusal == "refused:not-found" && curfew.exec.startup_action_exit_code(nf) == 2u8
+            // Invalid id.
+            let inv = curfew.exec.startup_plan(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, "../escape".clone(), sim_roots(e.clone()))
+            assert inv.refused && inv.refusal == "refused:invalid-id"
+            // --store isolation: another store does not see this quarantine id.
+            let other_store = curfew.exec.store_at("${e.base}/other-store".clone(), e.home.clone())
+            let iso = curfew.exec.startup_apply(ctx.clone(), other_store.clone(), 501u32, curfew.exec.StartupAct.Restore, q.qid.clone(), sim_roots(e.clone()))
+            assert iso.refused && iso.refusal == "refused:not-found"
+            assert !sim_exists("${other_store.root}/journal.jsonl".clone())
+            assert sim_exists(q.stored_path.clone()) && sim_read(p.clone()) == "REPLACEMENT"
+        }
+    }
+}
+
+// ---- login items ----
+
+test "startup action login-remove: exact name in System Events list, delete, verify gone; missing; invalid name; guards" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-login")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        sim_write("${e.sim}/login_items.txt".clone(), "Otter\tmissing value\tfalse\nComet\tmissing value\ttrue\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let store = e.store.clone()
+            let roots = sim_roots(e.clone())
+            // Dry-run preview: exact command, non-reversible warning, no delete call.
+            let p = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert !p.refused && p.ok && p.mode == "dry-run" && p.verdict == "Normal"
+            assert p.commands.len() == 1u64
+            assert p.commands[0] == "/usr/bin/osascript -e 'tell application \"System Events\" to delete login item \"Otter\"'"
+            assert !p.reversible && p.reversible_by.contains("not auto-reversible")
+            let warn_ok = false
+            for w in p.warnings.clone() { if w.contains("not auto-reversible") && w.contains("app itself is not deleted") { warn_ok = true } }
+            assert warn_ok
+            assert !sim_any_call_contains(e.clone(), "delete login item")
+            assert !sim_exists("${store.root}/journal.jsonl".clone())
+
+            // Apply: deletes Otter, verifies list, journals intent/outcome.
+            let d = curfew.exec.startup_apply(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert d.mode == "applied" && d.ok && d.verified && d.result == "login-item-removed"
+            assert d.journal_id == "startup:login-remove:Otter"
+            assert curfew.exec.startup_action_exit_code(d) == 0u8
+            assert !sim_read("${e.sim}/login_items.txt".clone()).contains("Otter")
+            assert sim_read("${e.sim}/login_items.txt".clone()).contains("Comet")
+            assert sim_any_call_contains(e.clone(), "delete login item \"Otter\"")
+            let jl = curfew.exec.load_journal(store.clone())
+            assert jl.ok && jl.records.len() == 2u64
+            assert jl.records[0].action == "LoginRemove" && jl.records[1].result == "login-item-removed" && jl.records[1].verified
+            assert curfew.exec.journal_balanced(jl.records.clone())
+
+            // Exact-name-only: Otter is gone from the list -> not-found.
+            let again = curfew.exec.startup_apply(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert again.refused && again.refusal == "refused:not-found" && curfew.exec.startup_action_exit_code(again) == 2u8
+            assert curfew.exec.load_journal(store.clone()).records.len() == 2u64
+
+            // Name injection / control chars refused before any osascript call.
+            let quote = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter\"".clone(), roots.clone())
+            assert quote.refused && quote.refusal == "refused:invalid-login-name"
+            let nl = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Bad\nName".clone(), roots.clone())
+            assert nl.refused && nl.refusal == "refused:invalid-login-name"
+            let bs = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Bad\\Name".clone(), roots.clone())
+            assert bs.refused && bs.refusal == "refused:invalid-login-name"
+
+            // Protected login items: Hermes, Curfew self, Apple.
+            sim_write("${e.sim}/login_items.txt".clone(), "Hermes Agent\t/Applications/Hermes Agent.app\tfalse\nCurfew\t/Applications/Curfew.app\tfalse\ncom.apple.Foo\t/System/Applications/Foo.app\tfalse\n".clone())
+            let h = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Hermes Agent".clone(), roots.clone())
+            assert h.refused && h.refusal == "refused:protected-hermes"
+            let c = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Curfew".clone(), roots.clone())
+            assert c.refused && c.refusal == "refused:protected-curfew-self"
+            let a = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "com.apple.Foo".clone(), roots.clone())
+            assert a.refused && a.refusal == "refused:protected-apple"
+        }
+    }
+}
+
+test "startup action login-remove: Apple Events denial refuses (list and delete), unchanged; guard denied leaves no journal" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-login-denied")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        sim_write("${e.sim}/login_items.txt".clone(), "Otter\tmissing value\tfalse\n".clone())
+        sim_write("${e.sim}/login_denied_list.txt".clone(), "denied\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let store = e.store.clone()
+            let roots = sim_roots(e.clone())
+            let p = curfew.exec.startup_plan(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert p.refused && p.refusal == "refused:apple-event-denied"
+            assert curfew.exec.startup_action_exit_code(p) == 3u8
+            assert !sim_exists("${store.root}/journal.jsonl".clone())
+            // list-denied cannot reach delete either
+            let d = curfew.exec.startup_apply(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert d.refused && d.refusal == "refused:apple-event-denied" && curfew.exec.startup_action_exit_code(d) == 3u8
+            assert !sim_exists("${store.root}/journal.jsonl".clone())
+            assert !sim_any_call_contains(e.clone(), "delete login item")
+        }
+
+        // Delete denied after a successful list: intent written, outcome refused, unchanged.
+        let e2 = sim_setup("${e.base}/delete-denied".clone())
+        sim_write("${e2.sim}/login_items.txt".clone(), "Otter\tmissing value\tfalse\n".clone())
+        sim_write("${e2.sim}/login_denied_delete.txt".clone(), "denied\n".clone())
+        provide { SimStartupTools(e2.sim.clone()) } {
+            let ctx = sim_ctx(e2.clone())
+            let store = e2.store.clone()
+            let roots = sim_roots(e2.clone())
+            let d = curfew.exec.startup_apply(ctx.clone(), store.clone(), 501u32, curfew.exec.StartupAct.LoginRemove, "Otter".clone(), roots.clone())
+            assert d.mode == "applied" && d.refused && d.refusal == "refused:apple-event-denied"
+            assert !d.ok && !d.verified
+            assert curfew.exec.startup_action_exit_code(d) == 3u8
+            let jl = curfew.exec.load_journal(store.clone())
+            assert jl.ok && jl.records.len() == 2u64
+            assert jl.records[1].result == "refused:apple-event-denied" && !jl.records[1].verified
+            assert sim_read("${e2.sim}/login_items.txt".clone()).contains("Otter")
+        }
+    }
+}
+
+// ---- exit matrix + JSON round trip + source safety ----
+
+test "startup action unreadable journal stops mutation before acting (exit 5)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("n1-journal")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = sim_setup(td.path())
+        let label = "local.demo-agent".clone()
+        let p = sim_put_plist(e.clone(), label.clone(), "/bin/echo".clone(), false)
+        sim_set_list_row(e.sim.clone(), label.clone(), "2000".clone(), "0".clone())
+        sim_set_print(e.sim.clone(), label.clone(), sim_print_text(label.clone(), "running".clone(), 1u64, "2000".clone(), "0".clone(), p.clone()))
+        sim_seed_ps(e.sim.clone(), "2000 1 501 4096 00:00 0:00.00 S ?? 0 /bin/sleep 999\n".clone())
+        sim_write("${e.store.root}/journal.jsonl".clone(), "not json\n".clone())
+        provide { SimStartupTools(e.sim.clone()) } {
+            let ctx = sim_ctx(e.clone())
+            let doc = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Disable, label.clone(), sim_roots(e.clone()))
+            assert doc.mode == "applied" && !doc.ok && !doc.verified && doc.result == "journal-unreadable"
+            assert curfew.exec.startup_action_exit_code(doc.clone()) == 5u8
+            assert doc.errors.len() > 0u64
+            let unreadable_errors = doc.errors[0].contains("journal unreadable")
+            assert unreadable_errors
+            // Nothing was mutated: no mutating command was issued, journal bytes unchanged.
+            assert !sim_any_call_contains(e.clone(), "disable gui/")
+            assert !sim_any_call_contains(e.clone(), "bootout gui/")
+            assert sim_has_line("${e.sim}/list.txt".clone(), "2000\t0\tlocal.demo-agent".clone())
+            assert !sim_has_line("${e.sim}/disabled.txt".clone(), label.clone())
+            assert sim_read("${e.store.root}/journal.jsonl".clone()) == "not json\n"
+            // Restore with an unreadable journal is refused the same way.
+            let rp = curfew.exec.startup_apply(ctx.clone(), e.store.clone(), 501u32, curfew.exec.StartupAct.Restore, "some-id".clone(), sim_roots(e.clone()))
+            assert !rp.ok && rp.result == "journal-unreadable" && curfew.exec.startup_action_exit_code(rp) == 5u8
+        }
+    }
+}
+
+test "startup action exit codes + JSON round trip + no sfltool in action sources" {
+    provide { std.sys.SystemFs } {
+        let base = curfew.exec.StartupActionDoc {}
+        let dry = curfew.exec.StartupActionDoc { mode: "dry-run".clone(), ok: true }
+        assert curfew.exec.startup_action_exit_code(dry) == 0u8
+        let prot = curfew.exec.StartupActionDoc { refused: true, refusal: "refused:protected-hermes".clone(), result: "refused:protected-hermes".clone() }
+        assert curfew.exec.startup_action_exit_code(prot) == 4u8
+        let nf = curfew.exec.StartupActionDoc { refused: true, refusal: "refused:not-found".clone(), result: "refused:not-found".clone() }
+        assert curfew.exec.startup_action_exit_code(nf) == 2u8
+        let denied = curfew.exec.StartupActionDoc { refused: true, refusal: "refused:apple-event-denied".clone(), result: "refused:apple-event-denied".clone() }
+        assert curfew.exec.startup_action_exit_code(denied) == 3u8
+        let perm = curfew.exec.StartupActionDoc { refused: true, refusal: "refused:permission-denied".clone(), result: "refused:permission-denied".clone() }
+        assert curfew.exec.startup_action_exit_code(perm) == 3u8
+        let conflict = curfew.exec.StartupActionDoc { refused: true, refusal: "conflict:destination-exists".clone(), result: "conflict:destination-exists".clone() }
+        assert curfew.exec.startup_action_exit_code(conflict) == 4u8
+        let okapplied = curfew.exec.StartupActionDoc { mode: "applied".clone(), ok: true, verified: true, result: "disabled".clone() }
+        assert curfew.exec.startup_action_exit_code(okapplied) == 0u8
+        let failed = curfew.exec.StartupActionDoc { mode: "applied".clone(), ok: false, verified: false, result: "failed:bootout(exit 1)".clone() }
+        assert curfew.exec.startup_action_exit_code(failed) == 1u8
+        let jbad = curfew.exec.StartupActionDoc { mode: "applied".clone(), ok: false, result: "journal-unreadable".clone() }
+        assert curfew.exec.startup_action_exit_code(jbad) == 5u8
+        let already = curfew.exec.StartupActionDoc { mode: "applied".clone(), ok: true, verified: true, result: "already-restored".clone() }
+        assert curfew.exec.startup_action_exit_code(already) == 0u8
+
+        // JSON round trip
+        let doc = curfew.exec.StartupActionDoc {
+            action: "Disable".clone(), mode: "applied".clone(), target: "local.demo".clone(),
+            label: "local.demo".clone(), ok: true, verified: true, result: "disabled".clone(),
+            commands: ["/bin/launchctl disable gui/501/local.demo".clone()],
+            pid: .Some(2000u32), rss_bytes: 4194304u64, runs: .Some(2u64), last_exit: .Some(0i64),
+        }
+        let js = std.json.encode(doc.clone())
+        let dec = std.json.decode<curfew.exec.StartupActionDoc>(js.clone())?
+        assert std.json.encode(dec.clone()) == js
+        assert dec.label == "local.demo" && dec.ok && dec.verified && dec.pid is std.Option.Some(2000u32)
+
+        // No BTM/sfltool in startup action sources; no network hooks.
+        let src = std.sys.Fs.read_text("packages/curfew.exec/startup_actions.blood")?
+        assert !src.contains("sfltool")
+        assert !src.contains("std.sys.net")
+        assert !src.contains("sfltool dumpbtm")
+        // base doc has neutral defaults
+        assert base.action == "" && base.mode == "dry-run" && !base.ok && !base.verified
+    }
+}
