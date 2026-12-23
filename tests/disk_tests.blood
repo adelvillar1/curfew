@@ -115,6 +115,14 @@ test "protected set refusals (C2): hermes, Curfew store, system, app bundle, git
 
         let held = need_item(r.clone(), "disk-live-held")?
         assert held.verdict is .Keep && held.rule == "disk.protected:live-held"
+        assert held.evidence.note.contains("held open write by pid 4099")
+
+        // Read-only/mapped holders are advisory only (KI-9): the fixture root stays
+        // Regenerable and selectable, with the read holder named in the note.
+        let read_held = need_item(r.clone(), "disk-read-held")?
+        assert read_held.verdict is .Regenerable && read_held.rule == "disk.regenerable"
+        assert read_held.evidence.note.contains("held open read by pid 4100")
+        assert curfew.model.is_selectable(read_held, [], ctx)
 
         let escape = need_item(r.clone(), "disk-symlink-escape")?
         assert escape.verdict is .Keep
@@ -226,7 +234,7 @@ test "totals reconcile exactly with the items (C3)" {
         assert keep == r.totals.keep
         assert procs == r.totals.processes && procs == 29u64
         assert ports == r.totals.ports && ports == 9u64
-        assert r.total == r.items.len() && r.total == 80u64
+        assert r.total == r.items.len() && r.total == 81u64
         assert r.totals.apps == r.apps.len() && r.totals.apps == 6u64
 
         // Hermes bytes never counted: the hermes disk item and session are 0.

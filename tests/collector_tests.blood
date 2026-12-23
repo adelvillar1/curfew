@@ -48,6 +48,20 @@ test "lsof files (-F pcn): cwd, open user files and holder names" {
     assert lf.owners[2] == 233u32
 }
 
+test "lsof files (-F pcfan): access modes classify write intent vs read-only/mapped; missing mode fails safe" {
+    let text = "p233\ncCmd\nfcwd\na \nn/Users/owner/Projects\nf3\naw\nn/Users/owner/.cache/uv/w.lock\nf4\nau\nn/Users/owner/.cache/uv/rw.log\nf5\nar\nn/Users/owner/.cache/uv/read.txt\nftxt\na \nn/Users/owner/Projects/a.txt\nf6\nn/Users/owner/.cache/uv/missing-mode.bin\n"
+    let lf = curfew.scan.parse_lsof_files(text.clone())
+    assert lf.names.len() == 6u64
+    assert lf.modes.len() == 6u64
+    // order as emitted: cwd, aw, au, ar, txt, missing-a
+    assert lf.modes[0] == "" && !curfew.scan.mode_is_write(lf.modes[0].clone())
+    assert lf.modes[1] == "w" && curfew.scan.mode_is_write(lf.modes[1].clone())
+    assert lf.modes[2] == "u" && curfew.scan.mode_is_write(lf.modes[2].clone())
+    assert lf.modes[3] == "r" && !curfew.scan.mode_is_write(lf.modes[3].clone())
+    assert lf.modes[4] == "" && !curfew.scan.mode_is_write(lf.modes[4].clone())
+    assert lf.modes[5] == "?" && curfew.scan.mode_is_write(lf.modes[5].clone())
+}
+
 test "launchctl list: running pid and loaded-not-running dash" {
     let text = "PID\tStatus\tLabel\n-\t0\tcom.apple.SafariHistoryServiceAgent\n88624\t-9\tcom.apple.progressd\n"
     let rows = curfew.scan.parse_launchctl_list(text.clone())

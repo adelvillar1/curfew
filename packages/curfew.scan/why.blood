@@ -82,12 +82,12 @@ pub fn collect_all_store(store: str) -> curfew.model.Corpus needs {
     collect_light("2.0.0-m5a2".clone(), store.clone())
 }
 
-/// Live file-holder query for `curfew why --file <path>`: `lsof -nP -F pcn --
-/// <path>` by absolute path (read-only). Empty when lsof reports no holder.
+/// Live file-holder query for `curfew why --file <path>`: `lsof -nP -F pcfan --
+/// <path>` by absolute path (read-only, access mode parsed; not scoped to writes).
 pub fn live_file_holders(path: str) -> Vec<u32> needs { std.sys.Process } {
     let out = Vec.new<u32>()
     if path.trim().len() == 0u64 { return out }
-    let o = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn", "--".clone(), path.clone()])
+    let o = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcfan", "--".clone(), path.clone()])
     if !o.ok && o.stdout.trim().len() == 0u64 { return out }
     let lf = parse_lsof_files(o.stdout.clone())
     for pid in lf.owners {

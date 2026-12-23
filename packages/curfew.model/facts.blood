@@ -95,6 +95,12 @@ pub struct DiskFact {
     uncommitted: u64 = 0
     live_held: bool = false
     file_holders: Vec<u32> = []
+    /// pids holding a write-intent descriptor (or unknown mode) under the path (KI-9)
+    write_holders: Vec<u32> = []
+    /// pids holding read-only/mapped descriptors under the path: advisory only
+    read_holders: Vec<u32> = []
+    /// write-held paths preserved when the parent is reclaimed (subtree scope, KI-9)
+    held_paths: Vec<str> = []
     is_symlink: bool = false
     symlink_target: str = ""
 }

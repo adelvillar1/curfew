@@ -67,6 +67,8 @@ pub struct Evidence {
     parent_exited: bool = false
     warnings: Vec<Warning> = []
     file_holders: Vec<u32> = []
+    /// write-held paths preserved when this item's root is reclaimed (KI-9 subtree scope)
+    held_paths: Vec<str> = []
 }
 
 @derive(std.Json)

@@ -19,6 +19,9 @@ pub struct LsofFiles {
     /// flat (path, owner pid) pairs for every absolute name lsof reported (file-holder scan)
     names: Vec<str> = []
     owners: Vec<u32> = []
+    /// access mode per names entry: "w" write, "u" read+write, "r" read-only,
+    /// "" mapped/cwd/txt (lsof `a ` blank), "?" no `a` field (unknown -> write, fail-safe)
+    modes: Vec<str> = []
 }
 
 pub struct JobRow {
@@ -224,24 +227,44 @@ pub fn last_colon(s: str) -> u64 {
     at
 }
 
-/// `/usr/sbin/lsof -nP -F pcn`: working directories and open user files per pid.
+/// Access mode from lsof `a` (KI-9 write-intent): only `r` and blank (mapped/cwd/txt)
+/// are read-only; `w`/`u` and any missing or unknown mode are write intent (fail-safe).
+pub fn mode_is_write(mode: str) -> bool {
+    if mode == "r" || mode == "" { return false }
+    true
+}
+
+/// `/usr/sbin/lsof -nP -F pcfan`: working directories and open user files per pid,
+/// with the `a` access mode (`r`/`w`/`u` or blank for mapped/cwd/txt) per name.
 pub fn parse_lsof_files(text: str) -> LsofFiles {
     let cwd = Map.new<u32, str>()
     let files = Map.new<u32, Vec<str>>()
     let names = Vec.new<str>()
     let owners = Vec.new<u32>()
+    let modes = Vec.new<str>()
     let pid = 0u32
     let fd = ""
+    let mode = ""
+    let saw_a = false
     for line in text.lines() {
         let l = line.trim()
         if l.len() == 0 { continue }
         if l.starts_with("p") {
             pid = num32(l[1u64..l.len()].clone())
             fd = ""
+            mode = ""
+            saw_a = false
             continue
         }
         if l.starts_with("f") {
             fd = l[1u64..l.len()].clone()
+            mode = ""
+            saw_a = false
+            continue
+        }
+        if l.starts_with("a") {
+            saw_a = true
+            mode = l[1u64..l.len()].trim().clone()
             continue
         }
         if l.starts_with("n") {
@@ -250,6 +273,7 @@ pub fn parse_lsof_files(text: str) -> LsofFiles {
             if name.starts_with("/") {
                 names.push(name.clone())
                 owners.push(pid)
+                modes.push(if saw_a { mode.clone() } else { "?".clone() })
             }
             if fd == "cwd" {
                 cwd.insert(pid, name.clone())
@@ -265,7 +289,7 @@ pub fn parse_lsof_files(text: str) -> LsofFiles {
             }
         }
     }
-    LsofFiles { cwd, files, names, owners }
+    LsofFiles { cwd, files, names, owners, modes }
 }
 
 /// `launchctl print gui/<uid>` or `launchctl print system`: the `services = {` block.

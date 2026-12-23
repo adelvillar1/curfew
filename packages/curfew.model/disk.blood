@@ -143,7 +143,9 @@ pub fn is_selectable(item: ResidueItem, symlinks: [SymlinkFact], ctx: ScanContex
     }
     if has_dotdot(path.clone()) { return false }
     let resolved = resolve_symlinks(path.clone(), symlinks, ctx)
-    if disk_protected_reason(resolved.clone(), ctx, false, item.evidence.file_holders).len() > 0 { return false }
+    // Live-held scope is decided per item verdict (a carved root stays selectable);
+    // evidence.file_holders is advisory and never blocks selection (KI-9).
+    if disk_protected_reason(resolved.clone(), ctx, false, []).len() > 0 { return false }
     path_is_safe(resolved, ctx)
 }
 
@@ -161,15 +163,41 @@ pub fn rebuild_cost(label: str) -> str {
     "deletion is permanent; rebuilds on demand"
 }
 
+fn pids_text(pids: Vec<u32>) -> str {
+    let out = ""
+    for i in 0..pids.len() {
+        if i > 0u64 { out = "${out}, " }
+        out = "${out}${pids[i]}"
+    }
+    out
+}
+
+fn paths_text(paths: Vec<str>) -> str {
+    let out = ""
+    for i in 0..paths.len() {
+        if i > 0u64 { out = "${out}, " }
+        out = "${out}${paths[i]}"
+    }
+    out
+}
+
 fn disk_evidence(d: DiskFact, resolved: str, source: Source, note: str) -> Evidence {
+    let full = note.clone()
+    if !d.live_held && d.held_paths.len() > 0u64 {
+        full = "${full}; write-held subtree(s) preserved: ${paths_text(d.held_paths.clone())}".clone()
+    }
+    if d.read_holders.len() > 0u64 {
+        full = "${full}; held open read by pid ${pids_text(d.read_holders.clone())} (advisory, not write intent)".clone()
+    }
     Evidence {
         path: .Some(resolved.clone()),
         bytes: .Some(d.bytes),
         mtime: .Some(d.mtime),
         repo_last_commit: if d.repo_last_commit > 0 { .Some(d.repo_last_commit) } else { .None },
         file_holders: d.file_holders.clone(),
+        held_paths: d.held_paths.clone(),
         source: source.clone(),
-        note: note.clone(),
+        note: full.clone(),
         ..Evidence { source: unknown_source("") }
     }
 }
@@ -181,9 +209,24 @@ fn disk_source(description: str) -> Source {
 pub fn disk_item(d: DiskFact, symlinks: [SymlinkFact], ctx: ScanContext) -> ResidueItem {
     let resolved = resolve_symlinks(d.path.clone(), symlinks, ctx)
     let title = d.path.clone()
-    let prot = disk_protected_reason(resolved.clone(), ctx, d.live_held, d.file_holders)
+    // Carved root (held_paths non-empty, live_held false) stays reclaimable; the
+    // held paths are preserved by safe-delete. Legacy/whole-root facts protect.
+    let protect_holders = if d.held_paths.len() > 0u64 && !d.live_held { Vec.new<u32>() } else { d.write_holders.clone() }
+    let prot = disk_protected_reason(resolved.clone(), ctx, d.live_held, protect_holders)
     if prot != "" {
         let note = "protected: ${prot}".clone()
+        if prot == "live-held" {
+            let wp = if d.write_holders.len() > 0u64 { d.write_holders.clone() } else { d.file_holders.clone() }
+            if wp.len() > 0u64 { note = "${note}; held open write by pid ${pids_text(wp)}".clone() }
+            let hp = if d.held_paths.len() > 0u64 {
+                d.held_paths.clone()
+            } else {
+                let one = Vec.new<str>()
+                one.push(d.path.clone())
+                one
+            }
+            note = "${note}: ${paths_text(hp)}".clone()
+        }
         if resolved != d.path { note = "${note}; symlink target ${resolved}".clone() }
         let counted_bytes = if prot == "hermes-protected" { 0u64 } else { d.bytes }
         if prot == "hermes-protected" { note = "${note}; never counted or swept".clone() }

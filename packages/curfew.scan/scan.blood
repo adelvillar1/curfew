@@ -70,13 +70,13 @@ fn collect_facts(home: str, tmp: str, now: u64, uid: u32, store: str) -> FactsOu
         incomplete.push("ports: /usr/sbin/lsof -iTCP -sTCP:LISTEN failed (${lout.code}): ${lout.stderr.trim()}".clone())
     }
 
-    // working directories + open files + file holders (one lsof pass)
-    let fout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn"])
+    // working directories + open files + file holders + access modes (one lsof pass)
+    let fout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcfan"])
     let lf = LsofFiles {}
     if fout.ok || fout.stdout.trim().len() > 0u64 {
         lf = parse_lsof_files(fout.stdout.clone())
     } else {
-        incomplete.push("file holders: /usr/sbin/lsof -F pcn failed (${fout.code}): ${fout.stderr.trim()}".clone())
+        incomplete.push("file holders: /usr/sbin/lsof -F pcfan failed (${fout.code}): ${fout.stderr.trim()}".clone())
     }
     out.lf = lf.clone()
 

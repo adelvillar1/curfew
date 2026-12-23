@@ -29,20 +29,47 @@ pub fn enrich(procs: Vec<curfew.model.ProcFact>, lf: LsofFiles, ports_by_pid: Ma
     out
 }
 
-fn holders_for(path: str, lf: LsofFiles) -> Vec<u32> {
-    let out = Vec.new<u32>()
+/// Write-intent classification of lsof names under a root (KI-9): write holders
+/// are `w`/`u`/missing-mode names; `r` and blank (mapped/cwd/txt) are read-only
+/// advisory holders and never keep a root.
+struct HolderScan {
+    write_pids: Vec<u32> = []
+    read_pids: Vec<u32> = []
+    write_paths: Vec<str> = []
+}
+
+fn scan_holders_for(path: str, lf: LsofFiles) -> HolderScan {
+    let out = HolderScan {}
     let prefix = "${path.clone()}/"
     for i in 0..lf.names.len() {
         let n = lf.names[i].clone()
         if n == path || n.starts_with(prefix.clone()) {
             let pid = lf.owners[i]
-            if !out.contains(pid) && out.len() < 8u64 { out.push(pid) }
+            let m = if i < lf.modes.len() { lf.modes[i].clone() } else { "?".clone() }
+            if curfew.scan.mode_is_write(m.clone()) {
+                if pid > 0u32 && !out.write_pids.contains(pid) && out.write_pids.len() < 16u64 { out.write_pids.push(pid) }
+                if !out.write_paths.contains(n.clone()) { out.write_paths.push(n.clone()) }
+            } else {
+                if pid > 0u32 && !out.read_pids.contains(pid) && out.read_pids.len() < 8u64 { out.read_pids.push(pid) }
+            }
         }
     }
     out
 }
 
+fn combined_holders(hs: HolderScan) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for pid in hs.write_pids {
+        if !out.contains(pid) && out.len() < 8u64 { out.push(pid) }
+    }
+    for pid in hs.read_pids {
+        if !out.contains(pid) && out.len() < 8u64 { out.push(pid) }
+    }
+    out
+}
+
 /// Disk facts joined with measured bytes, lstat age and live file holders.
+/// Write holders keep the root; read-only/mapped holders are advisory only.
 pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles, session_owner: Map<str, str>) -> Vec<curfew.model.DiskFact> needs { std.sys.Fs } {
     let out = Vec.new<curfew.model.DiskFact>()
     let kb_by_key = Map.new<str, u64>()
@@ -50,10 +77,11 @@ pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles,
     for r in roots {
         let kb = match kb_by_key.lookup(r.id.clone()) { .Some(v) => v, .None => 0u64 }
         let (mtime, _len) = lstat_secs(r.path.clone())
-        let holders = holders_for(r.path.clone(), lf)
+        let hs = scan_holders_for(r.path.clone(), lf)
+        let holders = combined_holders(hs.clone())
         let owner = match session_owner.lookup(r.id.clone()) { .Some(v) => v.clone(), .None => r.owner.clone() }
-        // A live process holding files under the path keeps it (model: live-held -> Keep).
-        let live = holders.len() > 0u64
+        // Only write intent (w/u or missing mode) keeps the root; read-only is advisory.
+        let live = hs.write_pids.len() > 0u64
         out.push(curfew.model.DiskFact {
             id: r.id.clone(),
             path: r.path.clone(),
@@ -66,6 +94,9 @@ pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles,
             uncommitted: r.uncommitted,
             live_held: live,
             file_holders: holders,
+            write_holders: hs.write_pids.clone(),
+            read_holders: hs.read_pids.clone(),
+            held_paths: hs.write_paths.clone(),
             is_symlink: false,
             symlink_target: "".clone(),
         })
