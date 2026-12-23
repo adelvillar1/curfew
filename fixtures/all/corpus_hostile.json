@@ -59,7 +59,7 @@
       "uid": 501,
       "start_time": 340,
       "age_secs": 5000,
-      "command": "/opt/tools/x \u2028sep\u2066iso\u2069\u061c",
+      "command": "/opt/tools/x \u2028sep\u2066iso\u2069\u061c\ufe0f\udb40\udc41\u2060\u0600\ud834\udd73",
       "exe": "/opt/tools/x"
     }
   ],

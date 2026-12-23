@@ -19,8 +19,13 @@ fn esc_byte(b: u8) -> str {
     "\\x${hex_digit(b >> 4u8)}${hex_digit(b)}"
 }
 
-/// `\uXXXX` for a code point (C1, zero-width, bidi, separators).
+/// `\uXXXX` for a BMP code point, `\UXXXXXXXX` for an astral one (tag
+/// characters and musical/format controls live above U+FFFF; a four-digit
+/// escape would collide with a real BMP code point, KI-42).
 fn esc_cp(cp: u32) -> str {
+    if cp > 0xFFFFu32 {
+        return "\\U${hex_digit((cp >> 28u32).to_u8())}${hex_digit((cp >> 24u32).to_u8())}${hex_digit((cp >> 20u32).to_u8())}${hex_digit((cp >> 16u32).to_u8())}${hex_digit((cp >> 12u32).to_u8())}${hex_digit((cp >> 8u32).to_u8())}${hex_digit((cp >> 4u32).to_u8())}${hex_digit(cp.to_u8())}"
+    }
     "\\u${hex_digit((cp >> 12u32).to_u8())}${hex_digit((cp >> 8u32).to_u8())}${hex_digit((cp >> 4u32).to_u8())}${hex_digit(cp.to_u8())}"
 }
 
@@ -54,18 +59,40 @@ fn decode_at(s: str, i: u64) -> (u32, u64) {
     (0x110000u32, 1u64)
 }
 
-/// C1 controls, DEL-adjacent C0 handled by the byte branch; hidden Unicode:
-/// zero-width, bidi controls/isolates, line/paragraph separators, BOM, soft
-/// hyphen (invisible), Mongolian vowel separator, interlinear annotations.
+/// C1 controls and the hidden / invisible code points that can carry text a
+/// terminal never shows (KI-39, KI-42):
+///   - C1 (U+0080–009F), soft hyphen U+00AD, ALM U+061C, MVS U+180E, BOM U+FEFF
+///   - zero-width U+200B–200F, bidi embeddings/overrides U+202A–202E,
+///     line/paragraph separators U+2028/2029
+///   - word joiner + invisible operators U+2060–2064, isolates U+2066–2069,
+///     unassigned U+2065 and the deprecated format controls U+206A–206F
+///   - Arabic/Syriac number and abbreviation signs U+0600–0605, U+06DD, U+070F,
+///     U+0890/0891, U+08E2
+///   - interlinear annotations U+FFF9–FFFB, Kaithi number signs U+110BD/110CD,
+///     Egyptian hieroglyph format controls U+13430–1343F,
+///     shorthand format controls U+1BCA0–1BCA3, musical format controls
+///     U+1D173–1D17A
+///   - variation selectors U+FE00–FE0F and U+E0100–E01EF (an emoji with U+FE0F
+///     therefore prints as `\ufe0f`)
+///   - tag characters U+E0000–E007F (include the deprecated language tag U+E0001)
 fn hidden_cp(cp: u32) -> bool {
     if cp >= 0x80u32 && cp <= 0x9Fu32 { return true }
     if cp == 0xADu32 || cp == 0x61Cu32 || cp == 0x180Eu32 || cp == 0xFEFFu32 { return true }
+    if cp >= 0x600u32 && cp <= 0x605u32 { return true }
+    if cp == 0x6DDu32 || cp == 0x70Fu32 || cp == 0x8E2u32 { return true }
+    if cp >= 0x890u32 && cp <= 0x891u32 { return true }
     if cp >= 0x200Bu32 && cp <= 0x200Fu32 { return true }
     if cp >= 0x202Au32 && cp <= 0x202Eu32 { return true }
     if cp == 0x2028u32 || cp == 0x2029u32 { return true }
-    if cp >= 0x2060u32 && cp <= 0x2064u32 { return true }
-    if cp >= 0x2066u32 && cp <= 0x2069u32 { return true }
-    cp >= 0xFFF9u32 && cp <= 0xFFFBu32
+    if cp >= 0x2060u32 && cp <= 0x206Fu32 { return true }
+    if cp >= 0xFE00u32 && cp <= 0xFE0Fu32 { return true }
+    if cp >= 0xFFF9u32 && cp <= 0xFFFBu32 { return true }
+    if cp == 0x110BDu32 || cp == 0x110CDu32 { return true }
+    if cp >= 0x13430u32 && cp <= 0x1343Fu32 { return true }
+    if cp >= 0x1BCA0u32 && cp <= 0x1BCA3u32 { return true }
+    if cp >= 0x1D173u32 && cp <= 0x1D17Au32 { return true }
+    if cp >= 0xE0000u32 && cp <= 0xE007Fu32 { return true }
+    cp >= 0xE0100u32 && cp <= 0xE01EFu32
 }
 
 /// Escape then cap. Idempotent: the escaped text contains no control or hidden

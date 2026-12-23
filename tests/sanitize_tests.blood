@@ -56,6 +56,66 @@ test "sanitize: zero-width, bidi, separators and BOM are escaped" {
     assert !raw_control(curfew.model.sanitize_text("${esc()}${c1_csi()}${zwsp()}${rlo()}${bom()}${lsep()}${lri()}${alm()}"))
 }
 
+test "sanitize: variation selectors, tag characters and format controls are escaped (KI-42)" {
+    // variation selectors (BMP and supplementary)
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0xFE0Fu32)}b") == "a\\ufe0fb"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0xFE00u32)}b") == "a\\ufe00b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0xE0100u32)}b") == "a\\U000e0100b"
+    // a heart with emoji presentation: the VS is escaped, the heart stays
+    assert curfew.model.sanitize_text("${std.text.from_scalar(0x2764u32)}${std.text.from_scalar(0xFE0Fu32)}") == "${std.text.from_scalar(0x2764u32)}\\ufe0f"
+    // tag characters (astral: eight-digit escape, never a BMP collision)
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0xE0041u32)}b") == "a\\U000e0041b"
+    assert curfew.model.sanitize_text("${std.text.from_scalar(0xE0001u32)}") == "\\U000e0001"
+    // word joiner, invisible operators, deprecated format controls and U+2065
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x2060u32)}b") == "a\\u2060b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x2064u32)}b") == "a\\u2064b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x2065u32)}b") == "a\\u2065b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x206Au32)}b") == "a\\u206ab"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x206Fu32)}b") == "a\\u206fb"
+    // Arabic/Syriac number and abbreviation signs
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x600u32)}b") == "a\\u0600b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x605u32)}b") == "a\\u0605b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x6DDu32)}b") == "a\\u06ddb"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x70Fu32)}b") == "a\\u070fb"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x890u32)}b") == "a\\u0890b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x8E2u32)}b") == "a\\u08e2b"
+    // musical, shorthand, Kaithi and Egyptian format controls
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x1D173u32)}b") == "a\\U0001d173b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x1D17Au32)}b") == "a\\U0001d17ab"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x1BCA0u32)}b") == "a\\U0001bca0b"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x110BDu32)}b") == "a\\U000110bdb"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x110CDu32)}b") == "a\\U000110cdb"
+    assert curfew.model.sanitize_text("a${std.text.from_scalar(0x13430u32)}b") == "a\\U00013430b"
+
+    // the escaped form is pure ASCII, idempotent, and clean text stays byte-identical
+    let family = "a${std.text.from_scalar(0xFE0Fu32)}${std.text.from_scalar(0xE0041u32)}${std.text.from_scalar(0x2060u32)}${std.text.from_scalar(0x600u32)}${std.text.from_scalar(0x1D173u32)}b"
+    let once = curfew.model.sanitize_text(family.clone())
+    assert once == "a\\ufe0f\\U000e0041\\u2060\\u0600\\U0001d173b"
+    assert curfew.model.sanitize_text(once.clone()) == once
+    assert !raw_control(once.clone())
+    let clean = "Café — ok 日本語 /Users/owner/bin/tool --flag=1"
+    assert curfew.model.sanitize_text(clean.clone()) == clean
+}
+
+test "sanitize: hostile fixture carries the new hidden characters through all/why (KI-42)" {
+    provide { std.sys.SystemFs } {
+        let c = hostile_fixture()?
+        let rows = curfew.model.all_rows_safe(c.clone(), curfew.model.AllFilters {})
+        let saw = false
+        for r in rows.clone() {
+            if r.pid == 2005u32 {
+                assert r.command.contains("\\ufe0f") && r.command.contains("\\U000e0041")
+                assert r.command.contains("\\u2060") && r.command.contains("\\u0600") && r.command.contains("\\U0001d173")
+                saw = true
+            }
+        }
+        assert saw
+        let got = std.json.encode(curfew.model.all_doc_processes(c, curfew.model.AllFilters {}))
+        assert got.contains("\\ufe0f") && got.contains("\\U000e0041") && got.contains("\\U0001d173")
+        assert !raw_control(got)
+    }
+}
+
 test "sanitize: clean UTF-8 passes through, the pass is idempotent, long text is capped" {
     let clean = "Café — ok 日本語 /Users/owner/bin/tool --flag=1"
     assert curfew.model.sanitize_text(clean.clone()) == clean
