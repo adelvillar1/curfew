@@ -67,6 +67,7 @@ struct Args {
     all: bool = false
     stop: bool = false
     quarantine_install: bool = false
+    help: bool = false
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -223,6 +224,8 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.stop = true
                 } else if v == "--quarantine-install" {
                     a.quarantine_install = true
+                } else if v == "--help" || v == "-h" {
+                    a.help = true
                 } else if v.starts_with("--") {
                     a.ok = false
                 } else if a.verb == "" {
@@ -1109,6 +1112,10 @@ pub fn main() -> u8 needs {
                 say("${std.json.encode(msg)}\n")
             }
         }
+        return 0u8
+    }
+    if args.help {
+        usage()
         return 0u8
     }
     if !args.ok {

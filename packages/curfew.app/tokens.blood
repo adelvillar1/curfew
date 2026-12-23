@@ -229,6 +229,11 @@ pub fn plural(n: u64, word: str) -> str {
     if n == 1u64 { word.clone() } else { "${word}s" }
 }
 
+/// Counted label with agreement: `1 path`, `0 paths`, `13 paths` (KI-85: no "(s)").
+pub fn numer(n: u64, word: str) -> str {
+    if n == 1u64 { "1 ${word}" } else { "${n} ${word}s" }
+}
+
 pub fn base_name(path: str) -> str {
     let cut: u64 = loop (i: u64 = path.len()) {
         if i == 0u64 { break 0u64 }

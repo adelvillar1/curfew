@@ -218,13 +218,13 @@ fn draw_content(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw
     if s.report.scan != "complete" {
         let n = s.report.errors.len()
         let first = if n > 0u64 { s.report.errors[0].clone() } else { "an unreadable path".clone() }
-        banner(mut v, p, sk, "Scan incomplete — totals are lower bounds", "${n} path(s) could not be read (permission): ${ellip(first, 70)}", p.amber)
+        banner(mut v, p, sk, "Scan incomplete — totals are lower bounds", "${numer(n, "path")} could not be read (permission): ${ellip(first, 70)}", p.amber)
         v.spacer("b1", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
     }
     if s.report.errors.len() > 0u64 && s.report.scan == "complete" {
         v.row("notes", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             dot(mut v, "d", p.amber, 6.0)
-            v.text("nt", ellip("${s.report.errors.len()} unreadable path(s) named in the scan. Totals are lower bounds.", (cw / 6.5).to_u64()), sk.tiny_muted)
+            v.text("nt", ellip("${numer(s.report.errors.len(), "unreadable path")} named in the scan. Totals are lower bounds.", (cw / 6.5).to_u64()), sk.tiny_muted)
         }
         v.spacer("b2", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
     }
@@ -425,7 +425,7 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
                     } else if plan_n == 1u64 && s.uninstall_plan.entries.len() == 1u64 {
                         let e = s.uninstall_plan.entries[0]
                         let n_certain = if e.paths.len() > 0u64 { e.paths.len() - 1u64 } else { 0u64 }
-                        v.text("uplan", "Plan: Uninstall ${e.id} · bundle + ${n_certain} certain residue path(s) · ${fmt_bytes(e.bytes)} · restorable · rule ${e.rule}", sk.mono_tiny)
+                        v.text("uplan", "Plan: Uninstall ${e.id} · bundle + ${numer(n_certain, "certain residue path")} · ${fmt_bytes(e.bytes)} · restorable · rule ${e.rule}", sk.mono_tiny)
                         for note in s.uninstall_plan.notes { v.text("unote", ellip(note.clone(), 84u64), sk.tiny_muted) }
                     }
                     if s.uninstall_done && s.uninstall_result.outcomes.len() > 0u64 {
@@ -498,7 +498,7 @@ fn restore_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                     v.row("rhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         v.col("rht", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                             v.text("t", "Restore quarantine ${ellip(q.id.clone(), 28u64)}", sk.h2)
-                            v.text("s", "Move ${q.paths.len()} path(s) back to their original locations. Nothing is overwritten.", sk.small_muted)
+                            v.text("s", "Move ${numer(q.paths.len(), "path")} back to their original locations. Nothing is overwritten.", sk.small_muted)
                         }
                         btn(mut v, "rclose", p, "×", false, true, msg0(.CloseOverlay))
                     }
@@ -517,7 +517,7 @@ fn restore_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                     v.row("racts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                         v.text("note", "A path that exists again is a conflict and stops the restore.", sk.tiny)
                         v.space()
-                        btn(mut v, "rconfirm", p, "Restore ${q.paths.len()} path(s)", true, true, msg(.RestoreConfirm, s.restore_idx))
+                        btn(mut v, "rconfirm", p, "Restore ${numer(q.paths.len(), "path")}", true, true, msg(.RestoreConfirm, s.restore_idx))
                         btn(mut v, "rcancel", p, "Cancel", false, true, msg0(.CloseOverlay))
                     }
                 }

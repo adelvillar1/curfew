@@ -141,9 +141,9 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     let clear_txt = if dg.disk_clear > 0u64 { "${fmt_bytes(dg.disk_clear)} is clear to reclaim" } else { "Nothing is clear to reclaim right now".clone() }
     let regen_txt = if dg.disk_regen > 0u64 { "${fmt_bytes(dg.disk_regen)} of cache can be regenerated" } else { "no cache is offered as regenerable".clone() }
     let body = if ts.len() > 0u64 {
-        "${ts.len()} ${plural(ts.len(), "session tree")} live with ${helpers} helpers recorded. ${mut_orphans} orphan candidate(s) right now. ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
+        "${ts.len()} ${plural(ts.len(), "session tree")} live with ${numer(helpers, "helper")} recorded. ${numer(mut_orphans, "orphan candidate")} right now. ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
     } else {
-        "No live agent session tree is recorded. ${mut_orphans} orphan candidate(s). ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
+        "No live agent session tree is recorded. ${numer(mut_orphans, "orphan candidate")}. ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
     }
     let body_chars = ((cw - 260.0) / 6.3).to_u64()
     v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
@@ -405,7 +405,7 @@ fn view_processes(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, 
         else if o == "app" { n_apps = n_apps + 1u64 }
         else if o == "orphan" || o == "omp" { n_orph = n_orph + 1u64 }
     }
-    let body = "${allp.len()} processes on this Mac · ${n_launchd} launchd-supervised · ${n_apps} app-owned · ${n_session} session-owned · ${n_orph} orphan candidate(s). Launchd services and app children are shown but never offered for reaping."
+    let body = "${allp.len()} processes on this Mac · ${n_launchd} launchd-supervised · ${n_apps} app-owned · ${n_session} session-owned · ${numer(n_orph, "orphan candidate")}. Launchd services and app children are shown but never offered for reaping."
     let body_chars = ((cw - 220.0) / 6.3).to_u64()
     v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
         v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>

@@ -4,11 +4,35 @@
 /// Commands list is rendered as numbered human plan steps (not a shell block, KI-78).
 namespace curfew.app
 
+fn wrap_rows(text: str, chars: u64, max_lines: u64) -> u64 {
+    let ls = wrap_lines(text.clone(), chars)
+    if ls.len() > max_lines { max_lines } else { ls.len() }
+}
+
 fn wrap_emit(mut v: ui.View<Msg>, key: str, text: str, chars: u64, max_lines: u64, st_id: ui.StyleId) {
     let ls = wrap_lines(text.clone(), chars)
     let cap = if ls.len() > max_lines { max_lines } else { ls.len() }
     for i in 0..cap { v.text("${key}_${i}", ls[i].clone(), st_id) }
-    if ls.len() > cap { v.text("${key}_more", "… +${ls.len() - cap} line(s)", st_id) }
+    if ls.len() > cap { v.text("${key}_more", "… +${numer(ls.len() - cap, "more line")}", st_id) }
+}
+
+// KI-87 (N5a): the preview body scrolls inside the window and the footer buttons stay
+// pinned. `chrome` is the fixed height around the body (modal padding 32 + title block
+// ~46 + two hairlines + footer row ~34 + the scroll hint row 20 + child gaps ~30).
+// The body line box is ~20 px (10.5–11.5 px font + the 6 px column gap), measured on the
+// 1280×880 and 1024×768 captures.
+fn modal_body_cap(win_h: f32, chrome: f32) -> f32 {
+    let cap = win_h - chrome
+    if cap < 240.0 { 240.0 } else { cap }
+}
+
+fn modal_rows_fit(win_h: f32, chrome: f32) -> u64 {
+    (modal_body_cap(win_h, chrome) / 20.0).to_u64()
+}
+
+fn modal_scroll_hint(rows: u64, fits: u64) -> str {
+    if rows > fits { "The preview is taller than the window — scroll this panel for the rest; the buttons below stay pinned.".clone() }
+    else { "".clone() }
 }
 
 fn mode_octal(m: u64) -> str {
@@ -79,6 +103,58 @@ fn startup_outcome_text(d: curfew.exec.StartupActionDoc, p: Pal, sk: Skins, char
     for n in d.notes.clone() { v.text("sn", ellip("note: ${n}", chars), sk.tiny_muted) }
 }
 
+/// KI-88 (N5a): a refused preview's plan doc carries no item facts (the exec guard refuses
+/// before the item is described), so the header takes kind/scope/state from the inventory
+/// item instead of printing the doc's default "unloaded". With no inventory item the state
+/// is omitted rather than invented.
+fn startup_modal_meta(s: State, d: curfew.exec.StartupActionDoc) -> str {
+    if d.kind != "" {
+        let state_txt = if d.running {
+            match d.pid { .Some(p) => "running pid ${p} · ${fmt_bytes(d.rss_bytes)}".clone(), .None => "running".clone() }
+        } else if d.loaded { "loaded idle".clone() } else { "unloaded".clone() }
+        let dis_txt = if d.disabled { " · disabled" } else { "" }.clone()
+        let state_part = if d.kind == "login_item" { "" } else { " · ${state_txt}${dis_txt}" }.clone()
+        return "${d.kind} ${d.scope} · ${d.label}${state_part}".clone()
+    }
+    for it in s.startup_doc.items.clone() {
+        if startup_target_of(it.clone()) == s.startup_ask_target {
+            let state_part = if it.kind == "login_item" || it.state == "" { "" } else { " · ${startup_state_cell(it.clone())}" }.clone()
+            return "${it.kind} ${it.scope} · ${startup_target_of(it.clone())}${state_part}".clone()
+        }
+    }
+    if d.action != "" { return d.label.clone() }
+    "${s.startup_ask_target} · planning the preview…".clone()
+}
+
+/// Body rows the Startup preview occupies at `chars`: the same wrap calls the render makes,
+/// so the scroll hint appears exactly when the body is taller than the window (KI-87).
+fn startup_body_rows(s: State, d: curfew.exec.StartupActionDoc, chars: u64) -> u64 {
+    let planning = s.startup_planning || (d.action == "" && !s.startup_busy && !s.startup_done)
+    if planning { return 1u64 }
+    if d.refused {
+        let rows = wrap_rows("Refused — ${d.refusal}: ${d.reason}", chars, 99u64) + 2u64
+        let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+        for i in 0..capn { rows = rows + wrap_rows("· ${d.notes[i]}", chars, 3u64) }
+        return rows
+    }
+    let rows = 3u64
+    if d.warning.len() > 0u64 { rows = rows + wrap_rows(d.warning.clone(), chars, 99u64) + 1u64 }
+    let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
+    rows = rows + capc
+    if d.commands.len() > capc { rows = rows + 1u64 }
+    let capw = if d.warnings.len() > 5u64 { 5u64 } else { d.warnings.len() }
+    for i in 0..capw { rows = rows + wrap_rows("warning: ${d.warnings[i]}", chars, 2u64) }
+    let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+    for i in 0..capn { rows = rows + wrap_rows("note: ${d.notes[i]}", chars, 3u64) }
+    if d.notes.len() > capn { rows = rows + 1u64 }
+    let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
+    rows = rows + wrap_rows(rev, chars, 2u64)
+    rows = rows + wrap_rows(startup_guard_text(s.clone()), chars, 2u64)
+    if s.startup_from_fixture { rows = rows + 1u64 }
+    if s.startup_done { rows = rows + 8u64 }
+    rows
+}
+
 pub fn startup_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("startup_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
@@ -100,57 +176,57 @@ pub fn startup_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                 let planning = s.startup_planning || (d.action == "" && !s.startup_busy && !s.startup_done)
                 let can_confirm = !planning && !d.refused && d.ok && d.action != "" && d.commands.len() > 0u64
                     && !s.startup_busy && !s.startup_done && !s.startup_from_fixture
+                let chrome = 190.0
+                let body_cap = modal_body_cap(s.win_h, chrome)
+                let body_rows = startup_body_rows(s.clone(), d.clone(), chars)
+                let scroll_hint = modal_scroll_hint(body_rows, modal_rows_fit(s.win_h, chrome))
                 v.col("sbox", ui.Box { style: box_st, w: .Fixed(600.0), h: .Hug, gap: 6.0 }) { mut v =>
                     v.row("shead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         v.col("sht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                             v.text("t", startup_modal_title(s.clone()), sk.h2)
-                            let meta = if d.action != "" {
-                                let state_txt = if d.running {
-                                    match d.pid { .Some(p) => "running pid ${p} · ${fmt_bytes(d.rss_bytes)}".clone(), .None => "running".clone() }
-                                } else if d.loaded { "loaded idle".clone() } else { "unloaded".clone() }
-                                let dis_txt = if d.disabled { " · disabled" } else { "" }.clone()
-                                let state_part = if d.kind == "login_item" { "" } else { " · ${state_txt}${dis_txt}" }.clone()
-                                "${d.kind} ${d.scope} · ${d.label}${state_part}".clone()
-                            } else {
-                                "${s.startup_ask_target} · planning the preview…".clone()
-                            }
-                            v.text("m", ellip(meta, chars), sk.mono_tiny)
+                            v.text("m", ellip(startup_modal_meta(s.clone(), d.clone()), chars), sk.mono_tiny)
                         }
                         btn(mut v, "sclose", p, "×", false, true, msg0(.CloseOverlay))
                     }
                     hairline(mut v, "shr", p)
-                    if planning {
-                        v.text("plan", "Planning the exact preview through the N1 planner…", sk.small_muted)
-                    } else if d.refused {
-                        info_box(mut v, p, "ref", "Refused — ${d.refusal}: ${d.reason}", chars, true)
-                        v.text("rnote", "Nothing is changed; the refusal comes from the exec guard before any command runs.", sk.tiny_muted)
-                        for n in d.notes.clone() { wrap_emit(mut v, "rn${n.len()}", "· ${n}", chars, 2u64, sk.tiny_muted) }
-                    } else {
-                        v.row("planline", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                            chip(mut v, "cv", 11.0, p, d.verdict.clone(), startup_verdict_color(p, d.verdict.clone()))
-                            v.text("pl", ellip("plan: ${d.action} · ${d.kind} ${d.scope} · ${d.label}", chars - 26u64), sk.mono_tiny)
+                    // KI-87: the preview body scrolls inside the window, so the title row and the
+                    // footer buttons stay visible at 1280×880 and 1024×768.
+                    v.scroll("sbody", ui.Box { w: .Fill, h: .Hug, max_h: body_cap, gap: 6.0 }) { mut v =>
+                        if planning {
+                            v.text("plan", "Planning the exact preview through the N1 planner…", sk.small_muted)
+                        } else if d.refused {
+                            info_box(mut v, p, "ref", "Refused — ${d.refusal}: ${d.reason}", chars, true)
+                            v.text("rnote", "Nothing is changed; the refusal comes from the exec guard before any command runs.", sk.tiny_muted)
+                            // KI-88: a refused note gets 3 wrapped lines (was 2, which cut the fixture note)
+                            for n in d.notes.clone() { wrap_emit(mut v, "rn${n.len()}", "· ${n}", chars, 3u64, sk.tiny_muted) }
+                        } else {
+                            v.row("planline", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                chip(mut v, "cv", 11.0, p, d.verdict.clone(), startup_verdict_color(p, d.verdict.clone()))
+                                v.text("pl", ellip("plan: ${d.action} · ${d.kind} ${d.scope} · ${d.label}", chars - 26u64), sk.mono_tiny)
+                            }
+                            v.text("plist", ellip_mid("plist: ${pretty_rel(d.plist_path.clone(), home.clone())}", chars), sk.mono_tiny)
+                            if d.warning.len() > 0u64 { info_box(mut v, p, "warn", d.warning.clone(), chars, true) }
+                            v.text("cmdh", "Commands (planned — the preview is the contract):", sk.tiny_muted)
+                            let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
+                            for i in 0..capc {
+                                v.text("cmd${i}", ellip_mid("${i + 1u64}. ${d.commands[i]}", chars), sk.mono_tiny)
+                            }
+                            if d.commands.len() > capc { v.text("cmdmore", "… and ${numer(d.commands.len() - capc, "more command")}", sk.tiny_muted) }
+                            let capw = if d.warnings.len() > 5u64 { 5u64 } else { d.warnings.len() }
+                            for i in 0..capw { wrap_emit(mut v, "w${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber)) }
+                            let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+                            for i in 0..capn { wrap_emit(mut v, "n${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
+                            if d.notes.len() > capn { v.text("nmore", "… and ${numer(d.notes.len() - capn, "more note")}", sk.tiny_muted) }
+                            let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
+                            wrap_emit(mut v, "rev", rev, chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, if d.reversible { p.sage } else { p.amber }))
+                            wrap_emit(mut v, "guard", startup_guard_text(s.clone()), chars, 2u64, sk.mono_tiny)
+                            if s.startup_from_fixture {
+                                v.text("fxnote", "Preview only — QA fixture data: the apply step is disabled (no launchctl/System Events call).", sk.tiny_muted)
+                            }
+                            if s.startup_done { startup_outcome_text(d.clone(), p, sk, chars, home.clone(), s.store_override.clone(), mut v) }
                         }
-                        v.text("plist", ellip_mid("plist: ${pretty_rel(d.plist_path.clone(), home.clone())}", chars), sk.mono_tiny)
-                        if d.warning.len() > 0u64 { info_box(mut v, p, "warn", d.warning.clone(), chars, true) }
-                        v.text("cmdh", "Commands (planned — the preview is the contract):", sk.tiny_muted)
-                        let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
-                        for i in 0..capc {
-                            v.text("cmd${i}", ellip_mid("${i + 1u64}. ${d.commands[i]}", chars), sk.mono_tiny)
-                        }
-                        if d.commands.len() > capc { v.text("cmdmore", "… and ${d.commands.len() - capc} more command(s)", sk.tiny_muted) }
-                        let capw = if d.warnings.len() > 5u64 { 5u64 } else { d.warnings.len() }
-                        for i in 0..capw { wrap_emit(mut v, "w${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber)) }
-                        let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
-                        for i in 0..capn { wrap_emit(mut v, "n${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
-                        if d.notes.len() > capn { v.text("nmore", "… and ${d.notes.len() - capn} more note(s)", sk.tiny_muted) }
-                        let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
-                        wrap_emit(mut v, "rev", rev, chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, if d.reversible { p.sage } else { p.amber }))
-                        wrap_emit(mut v, "guard", startup_guard_text(s.clone()), chars, 2u64, sk.mono_tiny)
-                        if s.startup_from_fixture {
-                            v.text("fxnote", "Preview only — QA fixture data: the apply step is disabled (no launchctl/System Events call).", sk.tiny_muted)
-                        }
-                        if s.startup_done { startup_outcome_text(d.clone(), p, sk, chars, home.clone(), s.store_override.clone(), mut v) }
                     }
+                    if scroll_hint.len() > 0u64 { v.text("shint", ellip(scroll_hint, chars), sk.tiny_muted) }
                     hairline(mut v, "shr2", p)
                     v.row("sacts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                         let note = if planning { "Planning…".clone() }
@@ -184,6 +260,72 @@ fn mcp_modal_confirm_ok(s: State, d: curfew.exec.McpActionDoc) -> bool {
     d.ok && !d.refused && d.action != "" && d.harnesses.len() + (if d.pids.len() > 0u64 { 1u64 } else { 0u64 }) > 0u64
 }
 
+/// The standing MCP modal note (shared by the render and the row estimate, KI-87).
+fn mcp_modal_note() -> str {
+    "Selected config harnesses' running pids are stopped after their entry is removed: pid identity re-checked, SIGTERM only, wait up to 5 s, no SIGKILL. No harness or gateway is restarted — a new session picks the change up; the Hermes runtime/cache is never touched. There is no --no-stop: a selected config harness always has its pids stopped. Config backups are whole-file, mode 0600, inside a 0700 quarantine dir, and are never printed.".clone()
+}
+
+/// Body rows the MCP preview occupies at `chars`: the same wrap calls the render makes,
+/// so the scroll hint appears exactly when the body is taller than the window (KI-87).
+fn mcp_body_rows(s: State, e: curfew.model.McpServerEntry, opts: Vec<str>, d: curfew.exec.McpActionDoc, chars: u64) -> u64 {
+    let planning = s.mcp_planning || (d.action == "" && !s.mcp_busy && !s.mcp_done)
+    let rows = 2u64
+    if opts.len() > 0u64 {
+        rows = rows + 1u64 + opts.len()
+        if opts.len() > 1u64 { rows = rows + 1u64 }
+    } else if e.status == curfew.model.MV_ORPHANED {
+        rows = rows + 1u64
+    } else {
+        rows = rows + wrap_rows("No editable config references this server — the planner refuses (observed only / read-only manual).", chars, 99u64)
+    }
+    for u in e.used_by.clone() {
+        if u.harness == "launchd" || u.harness == "app-managed" { continue }
+        if !opts.contains(u.harness.clone()) {
+            rows = rows + wrap_rows("${harness_name(u.harness.clone())} — observed only (${u.source}): read-only/manual, no editable config; its pids are not stopped", chars, 2u64)
+        }
+    }
+    let inst_ok = e.install_source.starts_with("user-local")
+    rows = rows + 1u64
+    rows = rows + wrap_rows(if inst_ok { "Install dir (${e.install_source}) — moved to quarantine, never deleted; off means it stays in place".clone() } else { "Install source: ${e.install_source} — not a user-local versioned dir (~/.local/share/<tool>/<version>); never moved".clone() }, chars, 2u64)
+    rows = rows + wrap_rows(mcp_modal_note(), chars, 99u64) + 2u64
+    if planning { return rows + 1u64 }
+    if d.refused {
+        rows = rows + wrap_rows("Refused — ${d.refusal}: ${d.reason}", chars, 99u64) + 3u64
+        let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+        for i in 0..capn { rows = rows + wrap_rows("· ${d.notes[i]}", chars, 2u64) }
+        return rows
+    }
+    rows = rows + 1u64
+    if d.backups.len() > 0u64 {
+        let capb = if d.backups.len() > 4u64 { 4u64 } else { d.backups.len() }
+        rows = rows + 1u64 + 2u64 * capb
+    } else {
+        rows = rows + 1u64
+    }
+    if d.processes.len() > 0u64 {
+        let capp = if d.processes.len() > 6u64 { 6u64 } else { d.processes.len() }
+        rows = rows + 1u64 + capp
+        if e.pids.len() > d.processes.len() { rows = rows + 1u64 }
+    } else {
+        rows = rows + 1u64
+    }
+    if d.install_quarantine || d.install_dir.len() > 0u64 { rows = rows + 1u64 }
+    let capw = if d.warnings.len() > 4u64 { 4u64 } else { d.warnings.len() }
+    for i in 0..capw { rows = rows + wrap_rows("warning: ${d.warnings[i]}", chars, 2u64) }
+    let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+    for i in 0..capn { rows = rows + wrap_rows("note: ${d.notes[i]}", chars, 3u64) }
+    if d.notes.len() > capn { rows = rows + 1u64 }
+    let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
+    rows = rows + wrap_rows(rev, chars, 2u64)
+    rows = rows + 1u64
+    let capc = if d.commands.len() > 8u64 { 8u64 } else { d.commands.len() }
+    for i in 0..capc { rows = rows + wrap_rows("${i + 1u64}. ${d.commands[i]}", chars, 2u64) }
+    if d.commands.len() > capc { rows = rows + 1u64 }
+    if s.mcp_from_fixture { rows = rows + 1u64 }
+    if s.mcp_done { rows = rows + 8u64 }
+    rows
+}
+
 pub fn mcp_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     if mcp_modal_entry(s.clone()) is .Some(e) {
         mcp_modal_body(mut v, s, p, sk, e.clone())
@@ -212,6 +354,10 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                 let opts = mcp_modal_options(s)
                 let planning = s.mcp_planning || (d.action == "" && !s.mcp_busy && !s.mcp_done)
                 let can_confirm = mcp_modal_confirm_ok(s.clone(), d.clone())
+                let chrome = 190.0
+                let body_cap = modal_body_cap(s.win_h, chrome)
+                let body_rows = mcp_body_rows(s.clone(), e.clone(), opts.clone(), d.clone(), chars)
+                let scroll_hint = modal_scroll_hint(body_rows, modal_rows_fit(s.win_h, chrome))
                 v.col("mbox", ui.Box { style: box_st, w: .Fixed(620.0), h: .Hug, gap: 6.0 }) { mut v =>
                     v.row("mhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         v.col("mht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
@@ -224,9 +370,12 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                         btn(mut v, "mclose", p, "×", false, true, msg0(.CloseOverlay))
                     }
                     hairline(mut v, "mhr1", p)
+                    // KI-87: the preview body scrolls inside the window, so the title row and the
+                    // footer buttons stay visible at 1280×880 and 1024×768.
+                    v.scroll("mbody", ui.Box { w: .Fill, h: .Hug, max_h: body_cap, gap: 6.0 }) { mut v =>
                     // harness selection
                     if opts.len() > 0u64 {
-                        v.text("pickh", "Remove '${e.name}' from which harness config(s)?", sk.small_ink2)
+                        v.text("pickh", "Remove '${e.name}' from which config(s)?", sk.small_ink2)
                         for i in 0..opts.len() {
                             let h = opts[i].clone()
                             let cfg_path = match mcp_ref_for_harness(e.clone(), h.clone()) {
@@ -274,7 +423,7 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                         v.text("h", if inst_ok { "Quarantine install dir (opt-in, second explicit confirmation)" } else { "Install quarantine off — applies only to a user-local versioned dir" }.clone(), if inst_ok { sk.small_ink2 } else { sk.tiny_muted })
                     }
                     wrap_emit(mut v, "instd", if inst_ok { "Install dir (${e.install_source}) — moved to quarantine, never deleted; off means it stays in place".clone() } else { "Install source: ${e.install_source} — not a user-local versioned dir (~/.local/share/<tool>/<version>); never moved".clone() }, chars, 2u64, sk.tiny_muted)
-                    info_box(mut v, p, "mnote", "Selected config harnesses' running pids are stopped after their entry is removed: pid identity re-checked, SIGTERM only, wait up to 5 s, no SIGKILL. No harness or gateway is restarted — a new session picks the change up; the Hermes runtime/cache is never touched. There is no --no-stop: a selected config harness always has its pids stopped. Config backups are whole-file, mode 0600, inside a 0700 quarantine dir, and are never printed.", chars, false)
+                    info_box(mut v, p, "mnote", mcp_modal_note(), chars, false)
                     hairline(mut v, "mhr2", p)
                     if planning {
                         v.text("plan", "Planning the exact preview through the N3 planner…", sk.small_muted)
@@ -303,7 +452,7 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                                 v.text("p${i}", ellip("· pid ${pr.pid} (${harness_name(pr.harness.clone())}) · ${fmt_bytes(pr.rss_bytes)} · wait ≤ 5 s", chars), sk.mono_tiny)
                             }
                             if e.pids.len() > d.processes.len() {
-                                v.text("pnote", ellip("Only the selected harness stops: ${d.processes.len()} of ${e.pids.len()} running pid(s); other harness/observed pids are left untouched.", chars), sk.tiny_muted)
+                                v.text("pnote", ellip("Only the selected harness stops: ${d.processes.len()} of ${numer(e.pids.len(), "running pid")}; other harness/observed pids are left untouched.", chars), sk.tiny_muted)
                             }
                         } else {
                             v.text("p0", "2. No process is signalled.", sk.tiny)
@@ -317,13 +466,13 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                         for i in 0..capw { wrap_emit(mut v, "w${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber)) }
                         let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
                         for i in 0..capn { wrap_emit(mut v, "n${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
-                        if d.notes.len() > capn { v.text("nmore", "… and ${d.notes.len() - capn} more note(s)", sk.tiny_muted) }
+                        if d.notes.len() > capn { v.text("nmore", "… and ${numer(d.notes.len() - capn, "more note")}", sk.tiny_muted) }
                         let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
                         wrap_emit(mut v, "rev", rev, chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, if d.reversible { p.sage } else { p.amber }))
                         v.text("stepsh", "Plan steps (human steps, not a shell block):", sk.tiny_muted)
                         let capc = if d.commands.len() > 8u64 { 8u64 } else { d.commands.len() }
                         for i in 0..capc { wrap_emit(mut v, "cmd${i}", "${i + 1u64}. ${d.commands[i]}", chars, 2u64, sk.mono_tiny) }
-                        if d.commands.len() > capc { v.text("cmdmore", "… and ${d.commands.len() - capc} more plan step(s)", sk.tiny_muted) }
+                        if d.commands.len() > capc { v.text("cmdmore", "… and ${numer(d.commands.len() - capc, "more plan step")}", sk.tiny_muted) }
                         if s.mcp_from_fixture {
                             v.text("fxnote", if s.qa_mcp_home != "" { "Preview only — QA fixture home in TempDir: apply disabled (no config edited, no process signalled).".clone() } else { "Preview only — QA fixture data: apply disabled (no config edited, no process signalled).".clone() }, sk.tiny_muted)
                         }
@@ -334,7 +483,8 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                             v.text("mres", ellip("${word} · ${d.result} · verified=${d.verified} · journal ${d.journal_id}", chars), st(mut v, 11.5, ui.FACE_SEMIBOLD, col))
                             if d.qid.len() > 0u64 {
                                 let inst_part = if d.install_quarantine { " and the install dir" } else { "" }.clone()
-                                let r = "Restore: curfew mcp restore ${d.qid} — puts the config backup(s)${inst_part} back; a second restore is a no-op (already-restored).".clone()
+                                let bword = if d.backups.len() == 1u64 { "backup" } else { "backups" }.clone()
+                                let r = "Restore: curfew mcp restore ${d.qid} — puts the config ${bword}${inst_part} back; a second restore is a no-op (already-restored).".clone()
                                 wrap_emit(mut v, "mrest", r, chars, 2u64, sk.mono_tiny)
                                 v.text("mqid", ellip_mid("quarantine id ${d.qid} · backups 0600 under ${pretty_any(d.journal.clone(), home.clone(), store.clone())} store", chars), sk.tiny_muted)
                             } else {
@@ -343,6 +493,8 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                             for e2 in d.errors.clone() { v.text("merr", ellip("error: ${e2}", chars), sk.tiny_muted) }
                         }
                     }
+                    }
+                    if scroll_hint.len() > 0u64 { v.text("mhint", ellip(scroll_hint, chars), sk.tiny_muted) }
                     hairline(mut v, "mhr3", p)
                     v.row("macts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                         let note = if planning { "Planning…".clone() }

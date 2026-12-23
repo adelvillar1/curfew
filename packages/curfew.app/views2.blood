@@ -116,7 +116,11 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
     let b = dg.buckets[bidx]
     let cols: [ui.GridTrack; 7] = [ui.GridTrack.Fixed { pt: 20.0 }, ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 80.0 }, ui.GridTrack.Fixed { pt: 54.0 }, ui.GridTrack.Fixed { pt: 100.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fixed { pt: 70.0 }]
     let title_c = ((w - 560.0) / 6.4).to_u64()
-    let sub_c = ((w - 300.0) / 6.2).to_u64()
+    // KI-86: the subtitle width follows the real Fr-1.7 cell (fixed cols 20+80+54+100+70,
+    // 6 gaps of 8, pad 30) so a note ellipsizes on one line instead of wrapping mid-word.
+    let c1w = if w > 460.0 { (w - 402.0) * 1.7 / 2.7 } else { 140.0 }
+    let sub_raw = (c1w / 6.2).to_u64()
+    let sub_c = if sub_raw > 2u64 { sub_raw - 2u64 } else { 16u64 }
     v.col("dlist", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.grid("dlhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 7.0 } }, cols) { mut v =>
             v.text("c0", "", sk.tiny_muted)
@@ -151,7 +155,7 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
                     v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                     v.text_box("c3", fmt_age(c.age_secs), .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
                     v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
-                    v.text("c5", ellip(c.rule.clone(), 18u64), sk.mono_tiny)
+                    v.text("c5", ellip(c.rule.clone(), 16u64), sk.mono_tiny)
                     v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
                         btn(mut v, "ib", p, "Inspect", false, true, msg(.PickChild, i))
                     }
@@ -167,12 +171,12 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
                     }
                     v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         v.text("t", "$$TMPDIR scratch (${dg.temp_count} items)", sk.body_bold)
-                        v.text("s", ellip("temp root, older than 48 h, no owner: clear now beats Regenerable", if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
+                        v.text("s", ellip("temp root · 48h+ · no owner", if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
                     }
                     v.text_box("c2", fmt_bytes(dg.temp_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                     v.text_box("c3", "2d+", .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
                     v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, .ClearNow) }
-                    v.text("c5", "disk.temp_precedence", sk.mono_tiny)
+                    v.text("c5", ellip("disk.temp_precedence", 16u64), sk.mono_tiny)
                     v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
                         btn(mut v, "pb", p, "Preview", false, true, msg(.Go, 6u64))
                     }
@@ -205,7 +209,7 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
                     v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                     v.text_box("c3", fmt_age(c.age_secs), .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
                     v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
-                    v.text("c5", ellip(c.rule.clone(), 18u64), sk.mono_tiny)
+                    v.text("c5", ellip(c.rule.clone(), 16u64), sk.mono_tiny)
                     v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
                         if c.verdict is .ClearNow {
                             btn(mut v, "pb", p, "Preview", false, true, msg(.Go, 6u64))
@@ -227,7 +231,7 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
         for r in dg.disk_rows.clone() { if str_in(s.checked.clone(), r.key.clone()) { mut_sel_n = mut_sel_n + 1u64 } }
         let temp_note = if dg.temp_count > 0u64 { " (+ ${dg.temp_count} temp clear-now items, aggregated above)" } else { "".clone() }
         v.row("abar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 9.0, right: 15.0, bottom: 10.0 } }) { mut v =>
-            v.text("s", "${mut_sel_n} listed row(s) selected${temp_note} · only clear-now items are preselected", sk.small_muted)
+            v.text("s", "${numer(mut_sel_n, "listed row")} selected${temp_note} · only clear-now items are preselected", sk.small_muted)
             v.space()
             btn(mut v, "prev2", p, "Preview sweep", true, true, msg(.Go, 6u64))
         }
@@ -457,7 +461,7 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
                     caps.push("observed".clone())
                     tss.push(ts)
                 } else if ev.kind == "root-live" {
-                    rows.push("${harness_name(ev.harness.clone())} root ${ev.root_pid} live · ${ev.samples} sample(s) · ${ellip(ev.root_cmd.clone(), 34)}".clone())
+                    rows.push("${harness_name(ev.harness.clone())} root ${ev.root_pid} live · ${numer(ev.samples, "sample")} · ${ellip(ev.root_cmd.clone(), 34)}".clone())
                     caps.push("observed".clone())
                     tss.push(ts)
                 } else {
@@ -467,7 +471,7 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
                 }
             }
             if s.witness_events.len() > 8u64 {
-                rows.push("${s.witness_events.len() - 8u64} more witness event(s) in the ledger".clone())
+                rows.push("${numer(s.witness_events.len() - 8u64, "more witness event")} in the ledger".clone())
                 caps.push("ledger".clone())
                 tss.push(s.report.captured_at)
             }

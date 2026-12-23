@@ -188,7 +188,13 @@ fn tile_at(mut v: ui.View<Msg>, p: Pal, key: str, t: TileV, w: f32, h: f32, sele
             }
             v.space()
             if h >= 30.0 {
-                v.text("sz", t.size, sz_st)
+                // KI-86: a tile too short for a separate verdict row folds the verdict word
+                // into the size line, so the verdict is never carried by color alone.
+                if w >= 96.0 && h < 56.0 {
+                    v.text("szv", ellip("${t.size} · ${verdict_word(t.verdict)}", chars), vd_st)
+                } else {
+                    v.text("sz", t.size, sz_st)
+                }
             }
             if w >= 96.0 && h >= 56.0 {
                 v.row("vd", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>

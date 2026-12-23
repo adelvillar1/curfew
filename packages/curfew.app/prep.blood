@@ -438,7 +438,7 @@ pub fn witness_rail_title(st: curfew.witness.WStatus) -> str {
 pub fn witness_rail_sub(st: curfew.witness.WStatus) -> str {
     if st.state == "fresh" {
         if st.orphans > 0u64 {
-            "last ${st.age_secs}s ago · ${st.orphans} orphan candidate(s)".clone()
+            "last ${st.age_secs}s ago · ${numer(st.orphans, "orphan candidate")}".clone()
         } else {
             "last ${st.age_secs}s ago · ${st.tracked} tracked".clone()
         }
