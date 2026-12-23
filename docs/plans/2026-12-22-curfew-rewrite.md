@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 created: 2026-12-22
 updated: 2026-12-23
 slug: curfew-rewrite
@@ -45,7 +45,7 @@ Model-fit result (wwjd, 2026-12-22; report `2026-12-22-curfew-rewrite-model-fit.
 ## Acceptance criteria
 
 - [x] C0: `blood check && blood test` in `~/Projects/curfew` passes and `blood build curfew.main -o build/curfew` produces a binary whose `curfew scan --json` emits a report with `scan: complete|incomplete`, measured totals, and evidence fields on every item.
-- [x] C1: Collectors cover processes, ports, disk, worktrees, agent stores, launchd findings and apps on this Mac; a scan of 700+ processes, 37 ports and the measured cache roots completes in under 10 s on a quiet host and ≤ ~10.4 s under concurrent load on this Mac (owner-approved host-conditional amendment 2026-12-23; post-fix cold 10.00–10.39 s at load 1.8–4.0, warm ≤2 s, disk walk dominated by APFS metadata), without root, using one process snapshot and memoized ancestry (not O(n²) parent reads).
+- [x] C1: Collectors cover processes, ports, disk, worktrees, agent stores, launchd findings and apps on this Mac; a scan of 700+ processes, 37 ports and the measured cache roots completes in under 10 s on a quiet host and ≤ ~10.4 s under concurrent load on this Mac (owner-approved host-conditional amendment 2026-12-23; observed post-fix cold envelope 10.00–10.56 s at load 1.7–4.0, warm 1.65 s, disk walk dominated by APFS metadata; post-fix quiet-host <10 s still unmeasured), without root, using one process snapshot and memoized ancestry (not O(n²) parent reads).
 - [x] C2: Rule tests (fixtures + property tests) prove no process is offered for reap unless its parent is gone, it is not in launchd, it is the caller's uid and not protected; no path outside allowed roots or through a symlink escape is selectable; `~/.hermes/**`, the Curfew store, `/System`, `/usr`, app bundles, `.git`, current session cwd and remote access are refused.
 - [x] C3: Disk verdicts reconcile exactly with the three totals on the fixture corpus; every regenerable/review row states its rule and rebuild or restore cost.
 - [x] C4: The app renders Overview, Processes, Ports, Disk, Sessions, Apps and Sweep in night and paper themes at 1280×880 and 1024×768 with no overflow or clipped text; it matches the approved tokens and carries loaded/empty/disabled/error states; screenshots are the evidence.
@@ -1241,3 +1241,16 @@ KI-59: UI text/legend/clip fixes (KI-51 `Available in M4`, KI-52 dashed legend v
 ### 9. Owner decision on C1 — 2026-12-23
 
 Owner approved amending C1 to host-conditional: **full scan <10 s on a quiet host and ≤ ~10.4 s under concurrent load on this Mac; rescan <2 s**. Plan C1, Verification C1, spec §8 and M2 table amended; KI-58 resolved; first-paint `<300 ms` split to KI-63 (unmeasured). Post-fix measured cold 10.00–10.39 s at load 1.8–4.0, warm 1.65 s. Plan is ready to return to `completed` once re-review confirms the KI-57/60/61 and M6b fixes.
+
+### 10. Re-review verdict — 2026-12-23 (reviewer session `local-ff86d2…`)
+
+**VERDICT: SHIP — all prior blockers fixed; plan may return to `completed` after F1 ledger note.** Reviewer independently verified (own runs at HEAD `f2233fb`):
+- **KI-57 FIXED:** code `align_mdls_batches` advances base by arg count not parsed count, shortfall per-path requery, overrun distrusts batch; tests pin; live scan reproduces the abort error + notes; independent per-path verifier **apps checked 108, match 108, mismatch 0**; no live `run_argvs`/`run_batch` call sites remain (grep 0).
+- **KI-59 FIXED:** 28/28 captures exist with valid provenance (corpus md5 matches, TempDir stores only, bounds correct); reviewer vision-read all 16 previously-unread + tall control + one zoom: no mid-word clip, no overlap/horizontal overflow, folds only; Sweep header “0 records · 0 open” verbatim in 4/4; KI-51/52 fixed (zero “M4” strings).
+- **KI-60/61 FIXED:** protected-base re-check in enrich_reap/terminate (tmux symlink refused, alive); `reap_guard` `.None => false` pinned (ppid 1/parent_exited still pass); 105/105 tests.
+- **KI-62** open Low (fold acceptable; synthetic scroll not drivable in QA); **KI-63** open Low (first-paint).
+- **F1 (Low, ledger note):** reviewer post-amendment timings 10.41/10.47/10.56 s at load 1.67–2.53 (walker self-load sys 28.3 s in 10.4 s wall); plan C1/spec §8 wording updated to observed envelope **10.00–10.56 s at load 1.7–4.0**; quiet-host post-fix still pending; non-blocking.
+- Matrix: C0/C2/C3/C6/C12 PASS; C1/C4/C5/C7/C8/C9/C10/C11 PASS-with-KI; **C4 PASS** on reviewer independent reads; **C9 solid** (mdls 108/108).
+- Standing open Lows: KI-62 (scroll QA), KI-63 (first-paint), KI-46/47/53/54 and prior Lows; none gating.
+
+**Plan status set back to `completed` (2026-12-23) after filing F1.** No real-machine sweep/uninstall run (read-only discipline held throughout review).

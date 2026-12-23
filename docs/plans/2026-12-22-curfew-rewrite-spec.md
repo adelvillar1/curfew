@@ -461,10 +461,11 @@ Record gaps and choose fallback per gap; no M2 work until the gate passes.
   absolute helper paths; no env/secret leakage.
 - **UI**: headless render of each view; visual gate via screenshots in night + paper at 1280×880 and
   1024×768; owner reads the captures.
-- **Performance**: full scan under 10 s on a quiet host and ≤ ~10.4 s under concurrent load
-  on this Mac (owner-approved host-conditional amendment 2026-12-23; 739 procs, 37 ports,
-  100+ GB cache roots) using metadata only; rescan < 2 s; UI first paint < 300 ms from
-  snapshot (not yet measured — KI-63).
+- **Performance**: full scan under 10 s on a quiet host (post-fix quiet measurement pending) and
+  ≤ ~10.4 s under concurrent load on this Mac (owner-approved host-conditional amendment
+  2026-12-23; observed post-fix cold envelope 10.00–10.56 s at load 1.7–4.0; 739 procs,
+  37 ports, 100+ GB cache roots) using metadata only; rescan < 2 s (1.65 s); UI first paint
+  < 300 ms from snapshot (not yet measured — KI-63).
 
 ---
 
