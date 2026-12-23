@@ -15,10 +15,11 @@ fn local_uid() -> u32 needs { std.sys.Process } {
 }
 
 fn find_rec_plan(records: Vec<curfew.exec.JournalRecord>, id: str) -> str {
+    let out = "".clone()
     for r in records {
-        if r.entry_id == id && r.kind == "intent" { return r.plan.clone() }
+        if r.entry_id == id && r.kind == "intent" { out = r.plan.clone() }
     }
-    "".clone()
+    out
 }
 
 test "exec: dry-run plan writes no journal; apply journals intent before outcome and deletes only selected paths" {
@@ -324,6 +325,7 @@ test "exec: protected set, outside roots and symlink escape are refused on delet
 
         // Symlink escape: a symlink under an allowed root pointing at ~/.hermes is refused.
         plant("${base}/.hermes/keep.txt", "keep")
+        plant("${base}/tmp/.keep", "x")
         std.sys.Fs.symlink("${base}/.hermes".clone(), "${base}/tmp/escape".clone())?
         let esc = curfew.exec.PlanEntry {
             id: "disk:escape", action: .Reclaim, target: "${base}/tmp/escape".clone(), bytes: 1u64, reversible: false, rule: "disk.regenerable".clone(),
@@ -408,15 +410,23 @@ test "exec: uninstall eligibility refusals and bundle + certain residue quaranti
         assert curfew.exec.lexists(res_certain.clone())
         assert curfew.exec.lexists(res_uncertain.clone())
 
-        // A running app is refused even if the plan is forced at apply time.
+        // A protected bundle is refused even if the plan is forced at apply time.
         let forced = curfew.exec.PlanEntry {
-            id: "app:Busy".clone(), action: .Uninstall,
-            target: "${base}/Applications/Busy.app".clone(), reversible: true,
+            id: "app:Hermes".clone(), action: .Uninstall,
+            target: "/Applications/Hermes.app".clone(), reversible: true,
             rule: "app.uninstall".clone(),
-            paths: [curfew.exec.PathMove { orig: "${base}/Applications/Busy.app".clone(), bytes: 1u64, kind: "app-bundle".clone() }],
+            paths: [curfew.exec.PathMove { orig: "/Applications/Hermes.app".clone(), bytes: 1u64, kind: "app-bundle".clone() }],
         }
         let refused = curfew.exec.uninstall_refusal(forced, ctx.clone())
-        assert refused.contains("Applications")
+        assert refused.contains("protected")
+        let forced_sys = curfew.exec.PlanEntry {
+            id: "app:Safari".clone(), action: .Uninstall,
+            target: "/System/Applications/Safari.app".clone(), reversible: true,
+            rule: "app.uninstall".clone(),
+            paths: [curfew.exec.PathMove { orig: "/System/Applications/Safari.app".clone(), bytes: 1u64, kind: "app-bundle".clone() }],
+        }
+        let refused_sys = curfew.exec.uninstall_refusal(forced_sys, ctx.clone())
+        assert refused_sys.contains("system")
     }
 }
 

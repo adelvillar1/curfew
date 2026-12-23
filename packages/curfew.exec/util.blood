@@ -57,6 +57,7 @@ pub fn hex_u64(v: u64) -> str {
 }
 
 /// FNV-1a 64-bit command hash; used for reap identity, never a secret.
+@overflow(wrap)
 pub fn cmd_hash(s: str) -> str {
     let h = 14695981039346656037u64
     for i in 0..s.len() {
