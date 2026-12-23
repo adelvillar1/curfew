@@ -39,6 +39,9 @@ pub struct ProcFact {
     launchd_keepalive: bool = false
     launchd_trigger: str = ""
     launchd_logs: Option<str> = .None
+    /// true when the collector confirmed launchd membership across both domains
+    /// (or a fixture asserts it); false keeps a ppid==1 process `unknown` (KI-3).
+    launchd_checked: bool = true
     ports: Vec<u16> = []
     open_files: Vec<str> = []
     age_secs: u64 = 0

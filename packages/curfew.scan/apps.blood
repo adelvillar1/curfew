@@ -1,0 +1,196 @@
+/// Installed-app discovery (spec §3.7): bundle id/version, Spotlight last-used
+/// (null -> Never, never guessed), residue map with certainty, running pids.
+namespace curfew.scan
+
+pub struct ResidueDraft {
+    path: str = ""
+    kind: str = ""
+    match_kind: str = ""
+    key: str = ""
+}
+
+pub struct AppDraft {
+    name: str = ""
+    bundle_path: str = ""
+    bundle_id: str = ""
+    version: str = ""
+    last_used: Option<u64> = .None
+    bundle_key: str = ""
+    residue: Vec<ResidueDraft> = []
+    running_pids: Vec<u32> = []
+    system: bool = false
+    package_manager: bool = false
+    protected_app: bool = false
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    st is std.Option.Some(_)
+}
+
+fn app_dirs(home: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("/Applications".clone())
+    out.push("${home}/Applications".clone())
+    out.push("/Applications/Utilities".clone())
+    out.push("/System/Applications".clone())
+    out
+}
+
+fn bundle_info(bundle_path: str) -> (str, str) needs { std.sys.Process } {
+    let info = "${bundle_path}/Contents/Info.plist"
+    let out = run_tool("/usr/bin/plutil", ["-convert", "json", "-o", "-", info.clone()])
+    if !out.ok { return ("".clone(), "".clone()) }
+    let c = std.json.Cursor.new(std.bytes.of_str(out.stdout.clone()))
+    let id: std.Option<str> = try { c.opt_str("CFBundleIdentifier")? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    let ver: std.Option<str> = try { c.opt_str("CFBundleShortVersionString")? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    let a = match id { std.Option.Some(v) => v, std.Option.None => "" }
+    let b = match ver { std.Option.Some(v) => v, std.Option.None => "" }
+    (a.clone(), b.clone())
+}
+
+fn is_protected_name(name: str) -> bool {
+    name == "Hermes" || name == "Hermes Agent" || name == "Curfew" || name == "Curfew-v2-spike"
+}
+
+/// Residue candidates for one app, matched by bundle id (certain) and display name (name-only).
+pub struct ResidueCand {
+    path: str = ""
+    kind: str = ""
+    match_kind: str = ""
+}
+
+fn push_cand(mut out: Vec<ResidueCand>, path: str, kind: str, match_kind: str) {
+    for c in out {
+        if c.path == path { return }
+    }
+    out.push(ResidueCand { path: path.clone(), kind: kind.clone(), match_kind: match_kind.clone() })
+}
+
+fn residue_candidates(home: str, bid: str, name: str) -> Vec<ResidueCand> {
+    let out = Vec.new<ResidueCand>()
+    if bid.len() > 0u64 {
+        push_cand(mut out, "${home}/Library/Application Support/${bid}".clone(), "application-support".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Caches/${bid}".clone(), "cache".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Preferences/${bid}.plist".clone(), "preferences".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Saved Application State/${bid}.savedState".clone(), "saved-state".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/LaunchAgents/${bid}.plist".clone(), "launch-agent".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Containers/${bid}".clone(), "container".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/HTTPStorages/${bid}".clone(), "http-storage".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/WebKit/${bid}".clone(), "webkit".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Application Scripts/${bid}".clone(), "application-scripts".clone(), "bundle-id".clone())
+        push_cand(mut out, "${home}/Library/Cookies/${bid}.binarycookies".clone(), "cookies".clone(), "bundle-id".clone())
+    }
+    if name.len() > 0u64 && name != bid {
+        push_cand(mut out, "${home}/Library/Application Support/${name}".clone(), "application-support".clone(), "name".clone())
+        push_cand(mut out, "${home}/Library/Caches/${name}".clone(), "cache".clone(), "name".clone())
+        push_cand(mut out, "${home}/Library/Preferences/${name}.plist".clone(), "preferences".clone(), "name".clone())
+        push_cand(mut out, "${home}/Library/Logs/${name}".clone(), "logs".clone(), "name".clone())
+    }
+    out
+}
+
+/// Enumerate installed apps and build residue drafts + the du roots they need.
+pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<DiskRoot>, mut errors: Vec<str>, mut notes: Vec<str>) -> Vec<AppDraft> needs { std.sys.Fs, std.sys.Process } {
+    let drafts = Vec.new<AppDraft>()
+    let paths = Vec.new<str>()
+    for dir in app_dirs(home.clone()) {
+        let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+        for e in entries {
+            if !e.name.ends_with(".app") { continue }
+            let bundle = "${dir}/${e.name}"
+            let name = e.name[0u64..e.name.len() - 4u64].clone()
+            let (bid, ver) = bundle_info(bundle.clone())
+            let idx = drafts.len()
+            let d = AppDraft {
+                name: name.clone(),
+                bundle_path: bundle.clone(),
+                bundle_id: bid.clone(),
+                version: ver.clone(),
+                bundle_key: "app:${idx}".clone(),
+                system: dir.starts_with("/System/"),
+                package_manager: bundle.starts_with("/opt/homebrew/Caskroom") || name == "Homebrew",
+                protected_app: is_protected_name(name.clone()),
+            }
+            drafts.push(d)
+            paths.push(bundle.clone())
+            roots.push(DiskRoot { key: "app:${idx}".clone(), path: bundle.clone(), label: "app-bundle".clone() })
+        }
+    }
+    // Spotlight last-used dates, batched (one mdls call per 40 apps, order preserved).
+    let dates = Vec.new<Option<u64>>()
+    loop (start: u64 = 0u64) {
+        if start >= paths.len() { break }
+        let end = if start + 40u64 > paths.len() { paths.len() } else { start + 40u64 }
+        let args = Vec.new<str>()
+        args.push("-name".clone())
+        args.push("kMDItemLastUsedDate".clone())
+        for i in start..end { args.push(paths[i].clone()) }
+        let out = run_tool("/usr/bin/mdls", args)
+        if !out.ok && out.stdout.trim().len() == 0u64 {
+            errors.push("mdls failed for ${end - start} app bundle(s): ${out.stderr.trim()}".clone())
+        }
+        let batch = parse_mdls_dates(out.stdout.clone())
+        for d in batch { dates.push(d) }
+        continue(end)
+    }
+    let nulls = 0u64
+    for i in 0..drafts.len() {
+        if i < dates.len() {
+            match dates[i] {
+                .Some(ts) => { drafts[i].last_used = .Some(ts) }
+                .None => { drafts[i].last_used = .None; nulls += 1u64 }
+            }
+        }
+        // running pids: executable or command under the bundle
+        let prefix = "${drafts[i].bundle_path}/".clone()
+        for p in procs {
+            if p.exe.starts_with(prefix.clone()) || p.command.starts_with(prefix.clone()) {
+                drafts[i].running_pids.push(p.pid)
+            }
+        }
+        // residue paths that exist, with certainty by match kind (system apps excluded)
+        if drafts[i].system { continue }
+        let cands = residue_candidates(home.clone(), drafts[i].bundle_id.clone(), drafts[i].name.clone())
+        for c in cands {
+            if !exists(c.path.clone()) { continue }
+            let rid = drafts[i].residue.len()
+            let key = "res:${i}:${rid}".clone()
+            drafts[i].residue.push(ResidueDraft { path: c.path.clone(), kind: c.kind.clone(), match_kind: c.match_kind.clone(), key: key.clone() })
+            roots.push(DiskRoot { key: key.clone(), path: c.path.clone(), label: "app-residue".clone() })
+        }
+    }
+    if nulls > 0u64 {
+        notes.push("mdls: ${nulls} app bundle(s) returned no Spotlight last-used date (shown as Never, never guessed)".clone())
+    }
+    let _ = notes
+    drafts
+}
+
+/// Combine app drafts with measured bytes into model facts.
+pub fn app_facts(drafts: Vec<AppDraft>, measured: Vec<Measured>) -> Vec<curfew.model.AppFact> {
+    let by_key = Map.new<str, u64>()
+    for m in measured { by_key.insert(m.key.clone(), m.kb * 1024u64) }
+    let out = Vec.new<curfew.model.AppFact>()
+    for d in drafts {
+        let residue = Vec.new<curfew.model.ResidueFact>()
+        for r in d.residue {
+            let bytes = by_key.lookup(r.key.clone()) ?? 0u64
+            residue.push(curfew.model.ResidueFact { path: r.path.clone(), bytes, kind: r.kind.clone(), match_kind: r.match_kind.clone() })
+        }
+        out.push(curfew.model.AppFact {
+            name: d.name.clone(),
+            bundle_path: d.bundle_path.clone(),
+            bundle_id: d.bundle_id.clone(),
+            version: d.version.clone(),
+            last_used: d.last_used,
+            bundle_bytes: by_key.lookup(d.bundle_key.clone()) ?? 0u64,
+            residue,
+            running_pids: d.running_pids.clone(),
+            system: d.system,
+            package_manager: d.package_manager,
+            protected_app: d.protected_app,
+        })
+    }
+    out
+}

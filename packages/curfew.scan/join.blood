@@ -1,0 +1,181 @@
+/// Enrichment helpers for the M2 collectors (pure struct assembly + fact joins).
+namespace curfew.scan
+
+pub fn enrich(procs: Vec<curfew.model.ProcFact>, lf: LsofFiles, ports_by_pid: Map<u32, Vec<u16>>, home: str) -> Vec<curfew.model.ProcFact> {
+    let out = Vec.new<curfew.model.ProcFact>()
+    for p in procs {
+        let q = p.clone()
+        match lf.cwd.lookup(q.pid) {
+            .Some(c) => { q.cwd = c.clone() }
+            .None => ()
+        }
+        match lf.files.lookup(q.pid) {
+            .Some(files) => {
+                let kept = Vec.new<str>()
+                for f in files {
+                    if kept.len() >= 16u64 { break }
+                    if is_user_path(f.clone(), home.clone()) { kept.push(f.clone()) }
+                }
+                q.open_files = kept
+            }
+            .None => ()
+        }
+        match ports_by_pid.lookup(q.pid) {
+            .Some(list) => { q.ports = list.clone() }
+            .None => ()
+        }
+        out.push(q)
+    }
+    out
+}
+
+fn holders_for(path: str, lf: LsofFiles) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    let prefix = "${path.clone()}/"
+    for i in 0..lf.names.len() {
+        let n = lf.names[i].clone()
+        if n == path || n.starts_with(prefix.clone()) {
+            let pid = lf.owners[i]
+            if !out.contains(pid) && out.len() < 8u64 { out.push(pid) }
+        }
+    }
+    out
+}
+
+/// Disk facts joined with measured bytes, lstat age and live file holders.
+pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles, session_owner: Map<str, str>) -> Vec<curfew.model.DiskFact> needs { std.sys.Fs } {
+    let out = Vec.new<curfew.model.DiskFact>()
+    let kb_by_key = Map.new<str, u64>()
+    for x in m.measured { kb_by_key.insert(x.key.clone(), x.kb) }
+    for r in roots {
+        let kb = match kb_by_key.lookup(r.id.clone()) { .Some(v) => v, .None => 0u64 }
+        let (mtime, _len) = lstat_secs(r.path.clone())
+        let holders = holders_for(r.path.clone(), lf)
+        let owner = match session_owner.lookup(r.id.clone()) { .Some(v) => v.clone(), .None => r.owner.clone() }
+        // A live process holding files under the path keeps it (model: live-held -> Keep).
+        let live = holders.len() > 0u64
+        out.push(curfew.model.DiskFact {
+            id: r.id.clone(),
+            path: r.path.clone(),
+            bytes: kb * 1024u64,
+            age_secs: if now > mtime && mtime > 0u64 { now - mtime } else { 0u64 },
+            owner: owner.clone(),
+            label: r.label.clone(),
+            mtime,
+            repo_last_commit: r.repo_last_commit,
+            uncommitted: r.uncommitted,
+            live_held: live,
+            file_holders: holders,
+            is_symlink: false,
+            symlink_target: "".clone(),
+        })
+    }
+    out
+}
+
+pub fn worktree_facts(facts: Vec<curfew.model.WorktreeFact>, m: DiskMeasure) -> Vec<curfew.model.WorktreeFact> {
+    let kb_by_key = Map.new<str, u64>()
+    for x in m.measured { kb_by_key.insert(x.key.clone(), x.kb) }
+    let out = Vec.new<curfew.model.WorktreeFact>()
+    for w in facts {
+        let q = w.clone()
+        q.bytes = (kb_by_key.lookup(q.id.clone()) ?? 0u64) * 1024u64
+        out.push(q)
+    }
+    out
+}
+
+pub fn session_facts(plans: Vec<SessionPlan>, m: DiskMeasure) -> Vec<curfew.model.SessionFact> {
+    let kb_by_key = Map.new<str, u64>()
+    for x in m.measured { kb_by_key.insert(x.key.clone(), x.kb) }
+    let out = Vec.new<curfew.model.SessionFact>()
+    for p in plans {
+        let key = "sess:${p.id}".clone()
+        let bytes = (kb_by_key.lookup(key) ?? 0u64) * 1024u64
+        out.push(curfew.model.SessionFact {
+            id: p.id.clone(),
+            harness: p.harness.clone(),
+            root_pid: p.root_pid,
+            store_path: p.store.clone(),
+            bytes: if p.harness == "hermes" { 0u64 } else { bytes },
+            live: p.root_pid is std.Option.Some(_),
+            last_used: 0u64,
+            witness_events: 0u64,
+            logged_events: p.logged_events,
+            child_pids: p.children.clone(),
+        })
+    }
+    out
+}
+
+/// Port facts: one per listening port (public address wins), socket-job resolution
+/// for PID 1 listeners, dead-job / unowned / missing-owner handled by the model.
+pub fn port_facts(port_list: Vec<u16>, port_pid: Map<u16, u32>, port_addr: Map<u16, str>, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdState, uid: u32) -> Vec<curfew.model.PortFact> needs { std.sys.Process } {
+    let out = Vec.new<curfew.model.PortFact>()
+    for port in port_list {
+        let pid = port_pid.lookup(port) ?? 0u32
+        let addr = port_addr.lookup(port) ?? "".clone()
+        let dead: std.Option<str> = .None
+        let jobs = Vec.new<curfew.model.SocketJobFact>()
+        if pid == 1u32 {
+            for c in socket_claims(lstate, port, uid, 80u64) {
+                jobs.push(curfew.model.SocketJobFact {
+                    label: c.label.clone(), plist: c.plist.clone(), program: c.program.clone(), sock_service: c.sock_service.clone(),
+                })
+            }
+        } else {
+            match curfew.model.find_proc(procs, pid) {
+                .Some(p) => {
+                    if p.launchd_label is std.Option.None {
+                        match dead_job_for(p.exe.clone(), lstate) {
+                            .Some(l) => { dead = .Some(l) }
+                            .None => ()
+                        }
+                    }
+                }
+                .None => ()
+            }
+        }
+        out.push(curfew.model.PortFact { port, address: addr, pid: .Some(pid), dead_label: dead, socket_jobs: jobs })
+    }
+    out
+}
+
+pub fn session_of(procs: Vec<curfew.model.ProcFact>, pid: u32) -> str {
+    for p in procs {
+        if p.pid == pid { return p.session_id.clone() }
+    }
+    ""
+}
+
+/// Attribute processes to a live harness session via their working directory
+/// (logged evidence: cwd under the session's store path). Nothing else is claimed.
+pub fn attribute_logged(procs: Vec<curfew.model.ProcFact>, plans: Vec<SessionPlan>) -> Vec<curfew.model.ProcFact> {
+    let out = Vec.new<curfew.model.ProcFact>()
+    for p in procs {
+        let q = p.clone()
+        for plan in plans {
+            if plan.root_pid is std.Option.None { continue }
+            if plan.store.len() == 0u64 { continue }
+            let prefix = "${plan.store.clone()}/"
+            if q.cwd == plan.store || q.cwd.starts_with(prefix.clone()) {
+                q.logged_session = .Some(plan.id.clone())
+                break
+            }
+        }
+        out.push(q)
+    }
+    out
+}
+
+/// One live session id per equipped store for disk facts that a session owns.
+pub fn session_owners(plans: Vec<SessionPlan>) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for plan in plans {
+        if plan.root_pid is std.Option.Some(_) && plan.store.len() > 0u64 {
+            // session store has a live root: its disk fact is owned (model: Keep)
+            out.insert("sess:${plan.id}".clone(), plan.id.clone())
+        }
+    }
+    out
+}

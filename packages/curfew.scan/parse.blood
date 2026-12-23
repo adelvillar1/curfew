@@ -16,6 +16,9 @@ pub struct PortOwner {
 pub struct LsofFiles {
     cwd: Map<u32, str> = Map.new<u32, str>()
     files: Map<u32, Vec<str>> = Map.new<u32, Vec<str>>()
+    /// flat (path, owner pid) pairs for every absolute name lsof reported (file-holder scan)
+    names: Vec<str> = []
+    owners: Vec<u32> = []
 }
 
 pub struct JobRow {
@@ -188,29 +191,20 @@ fn split_ws(s: str) -> Vec<str> {
     out
 }
 
-/// `/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN`
+/// `/usr/sbin/lsof -nP -F pcPn -iTCP -sTCP:LISTEN` (one p<pid> block per socket).
 pub fn parse_lsof_listen(text: str) -> Vec<PortOwner> {
     let out = Vec.new<PortOwner>()
+    let pid = 0u32
     for line in text.lines() {
         let l = line.trim()
-        if l.len() == 0 || l.starts_with("COMMAND") { continue }
-        let toks = split_ws(l.clone())
-        if toks.len() < 9u64 { continue }
-        let pid = num32(toks[1].clone())
+        if l.len() == 0 { continue }
+        if l.starts_with("p") {
+            pid = num32(l[1u64..l.len()].clone())
+            continue
+        }
+        if !l.starts_with("n") { continue }
         if pid == 0u32 { continue }
-        let name0 = toks[toks.len() - 1u64].clone()
-        let name1 = if name0 == "(LISTEN)" && toks.len() >= 10u64 {
-            toks[toks.len() - 2u64].clone()
-        } else {
-            name0
-        }
-        // strip a trailing "(LISTEN)" that rode along with the name
-        let name = if name1.contains("(LISTEN)") {
-            let parts = name1.split("(")
-            if parts.len() > 0u64 { parts[0].trim().clone() } else { name1.clone() }
-        } else {
-            name1.clone()
-        }
+        let name = l[1u64..l.len()].clone()
         let colon = last_colon(name.clone())
         if colon == 0u64 { continue }
         let addr = name[0u64..colon].clone()
@@ -225,7 +219,7 @@ pub fn parse_lsof_listen(text: str) -> Vec<PortOwner> {
 pub fn last_colon(s: str) -> u64 {
     let at = 0u64
     for i in 0..s.len() {
-        if s.byte(i) == 58u8 { at = i + 1u64 }
+        if s.byte(i) == 58u8 { at = i }
     }
     at
 }
@@ -234,6 +228,8 @@ pub fn last_colon(s: str) -> u64 {
 pub fn parse_lsof_files(text: str) -> LsofFiles {
     let cwd = Map.new<u32, str>()
     let files = Map.new<u32, Vec<str>>()
+    let names = Vec.new<str>()
+    let owners = Vec.new<u32>()
     let pid = 0u32
     let fd = ""
     for line in text.lines() {
@@ -251,6 +247,10 @@ pub fn parse_lsof_files(text: str) -> LsofFiles {
         if l.starts_with("n") {
             let name = l[1u64..l.len()].clone()
             if pid == 0u32 || name.len() == 0 { continue }
+            if name.starts_with("/") {
+                names.push(name.clone())
+                owners.push(pid)
+            }
             if fd == "cwd" {
                 cwd.insert(pid, name.clone())
                 continue
@@ -265,7 +265,7 @@ pub fn parse_lsof_files(text: str) -> LsofFiles {
             }
         }
     }
-    LsofFiles { cwd, files }
+    LsofFiles { cwd, files, names, owners }
 }
 
 /// `launchctl print gui/<uid>` or `launchctl print system`: the `services = {` block.

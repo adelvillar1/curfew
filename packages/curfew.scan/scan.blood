@@ -1,0 +1,146 @@
+/// M2 read-only scan: run every collector once and return the model's Corpus.
+namespace curfew.scan
+
+pub fn collect() -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks
+} {
+    let now = now_secs()
+    let home = home_dir()
+    let tmp = temp_root()
+    let uid = caller_uid()
+    let host = host_name()
+    let booted = parse_boottime(run_tool("/usr/sbin/sysctl", ["-n", "kern.boottime"]).stdout.clone())
+    let errors = Vec.new<str>()
+    let notes = Vec.new<str>()
+    let incomplete = Vec.new<str>()
+
+    // launchd membership across both domains + agent plist index
+    let lstate = collect_launchd(home.clone(), uid)
+    for e in lstate.errors { if errors.len() < 200u64 { errors.push(e.clone()) } }
+    if !lstate.membership_checked {
+        notes.push("launchd membership could not be checked on one domain: unlabeled ppid==1 processes stay unknown (KI-3)".clone())
+    }
+
+    // one process snapshot
+    let psout = run_tool("/bin/ps", ["-axo", "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=", "-ww"])
+    let procs0 = Vec.new<curfew.model.ProcFact>()
+    if psout.ok {
+        let parsed = parse_ps(psout.stdout.clone(), now)
+        procs0 = parsed.procs
+        if parsed.bad > 0u64 { notes.push("ps: ${parsed.bad} line(s) did not start with a numeric pid".clone()) }
+    } else {
+        incomplete.push("processes: /bin/ps failed (${psout.code}): ${psout.stderr.trim()}".clone())
+    }
+
+    // listening TCP ports
+    let lout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcPn", "-iTCP", "-sTCP:LISTEN"])
+    let listeners = Vec.new<PortOwner>()
+    if lout.ok || lout.stdout.trim().len() > 0u64 {
+        listeners = parse_lsof_listen(lout.stdout.clone())
+    } else {
+        incomplete.push("ports: /usr/sbin/lsof -iTCP -sTCP:LISTEN failed (${lout.code}): ${lout.stderr.trim()}".clone())
+    }
+
+    // working directories + open files + file holders (one lsof pass)
+    let fout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn"])
+    let lf = LsofFiles {}
+    if fout.ok || fout.stdout.trim().len() > 0u64 {
+        lf = parse_lsof_files(fout.stdout.clone())
+    } else {
+        incomplete.push("file holders: /usr/sbin/lsof -F pcn failed (${fout.code}): ${fout.stderr.trim()}".clone())
+    }
+
+    // ports: one fact per port, public bind address preferred
+    let port_pid = Map.new<u16, u32>()
+    let port_addr = Map.new<u16, str>()
+    let port_list = Vec.new<u16>()
+    for l in listeners {
+        if !port_list.contains(l.port) { port_list.push(l.port) }
+        match port_pid.lookup(l.port) {
+            .None => {
+                port_pid.insert(l.port, l.pid)
+                port_addr.insert(l.port, l.address.clone())
+            }
+            .Some(_) => {
+                if curfew.model.is_public_addr(l.address.clone()) {
+                    port_pid.insert(l.port, l.pid)
+                    port_addr.insert(l.port, l.address.clone())
+                }
+            }
+        }
+    }
+    let ports_by_pid = Map.new<u32, Vec<u16>>()
+    for l in listeners {
+        let list = match ports_by_pid.lookup(l.pid) { .Some(v) => v.clone(), .None => Vec.new<u16>() }
+        if !list.contains(l.port) {
+            list.push(l.port)
+            ports_by_pid.insert(l.pid, list)
+        }
+    }
+
+    let procs1 = enrich(procs0, lf, ports_by_pid, home.clone())
+    let procs2 = fill_launchd(procs1, lstate, 220u64)
+
+    let mypid = std.sys.Process.pid()
+    let ancestors = ancestors_of(procs2, mypid)
+    let my_sess = session_of(procs2, mypid)
+
+    // sessions, worktrees, apps, disk roots
+    let sess = scan_sessions(home.clone(), procs2, lstate)
+    let wt = scan_worktrees(home.clone(), now, mut errors)
+    let app_roots = Vec.new<DiskRoot>()
+    let drafts = scan_apps(home.clone(), procs2, mut app_roots, mut errors, mut notes)
+    let facts_roots = disk_roots(home.clone(), tmp.clone(), now, mut errors, mut notes)
+
+    let measure = Vec.new<DiskRoot>()
+    for r in facts_roots { measure.push(DiskRoot { key: r.id.clone(), path: r.path.clone(), label: r.label.clone() }) }
+    for r in sess.roots { measure.push(r.clone()) }
+    for r in wt.roots { measure.push(r.clone()) }
+    for r in app_roots { measure.push(r.clone()) }
+
+    let m = measure_roots(measure)
+    for e in m.errors { if errors.len() < 300u64 { errors.push(e.clone()) } }
+    if m.errors.len() > 0u64 {
+        notes.push("disk totals are lower bounds: ${m.errors.len()} unreadable path(s) named in Errors (KI-7)".clone())
+    }
+
+    let owners = session_owners(sess.plans)
+    let disk = disk_facts(facts_roots, m, now, lf, owners)
+    let wts = worktree_facts(wt.facts, m)
+    let sessions = session_facts(sess.plans, m)
+    let apps = app_facts(drafts, m.measured)
+    let ports = port_facts(port_list, port_pid, port_addr, procs2, lstate, uid)
+    let procs = attribute_logged(procs2, sess.plans)
+
+    let scan = if incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() }
+    notes.push("collectors: M2 real scan (one ps snapshot, lsof, launchctl list/print, plutil, mdls, git, du metadata walk); read-only, no root, no network".clone())
+
+    curfew.model.Corpus {
+        meta: curfew.model.ScanMeta {
+            captured_at: now,
+            hostname: host,
+            version: "2.0.0-m2".clone(),
+            booted_at: booted,
+            home: home.clone(),
+            caller_uid: uid,
+            current_session_id: my_sess,
+            current_cwd: "".clone(),
+            temp_root: tmp.clone(),
+            curfew_ancestors: ancestors,
+            live_sessions: sess.live_ids.clone(),
+            ended_sessions: sess.ended_ids.clone(),
+            scan,
+            incomplete_reasons: incomplete.clone(),
+            unreadable_paths: [],
+            errors,
+            notes,
+        },
+        processes: procs,
+        ports,
+        disk,
+        worktrees: wts,
+        sessions,
+        apps,
+        symlinks: m.symlinks.clone(),
+    }
+}

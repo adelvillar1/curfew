@@ -1,0 +1,188 @@
+/// Launchd membership (both domains), plist metadata and socket-activated jobs.
+namespace curfew.scan
+
+pub struct PlistRef {
+    label: str = ""
+    path: str = ""
+    is_daemon: bool = false
+}
+
+pub struct LaunchdState {
+    /// pid -> job label for every running launchd job we could confirm.
+    label_by_pid: Map<u32, str> = Map.new<u32, str>()
+    running_pairs: Vec<(u32, str)> = []
+    /// true only when both the user and the system domain were read successfully.
+    membership_checked: bool = false
+    /// Loaded jobs (running or not) for dead-job detection.
+    loaded: Vec<str> = []
+    /// Loaded but not running labels.
+    not_running: Vec<str> = []
+    plists: Vec<PlistRef> = []
+    errors: Vec<str> = []
+}
+
+pub fn launchd_dirs(home: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("${home}/Library/LaunchAgents".clone())
+    out.push("/Library/LaunchAgents".clone())
+    out.push("/Library/LaunchDaemons".clone())
+    out.push("/System/Library/LaunchAgents".clone())
+    out.push("/System/Library/LaunchDaemons".clone())
+    out
+}
+
+fn is_daemon_dir(dir: str) -> bool {
+    dir.contains("LaunchDaemons")
+}
+
+fn add_jobs(mut state: LaunchdState, rows: Vec<JobRow>) {
+    for r in rows {
+        state.loaded.push(r.label.clone())
+        if r.pid == 0u32 {
+            state.not_running.push(r.label.clone())
+        } else if !state.label_by_pid.contains(r.pid) {
+            state.label_by_pid.insert(r.pid, r.label.clone())
+            state.running_pairs.push((r.pid, r.label.clone()))
+        }
+    }
+}
+
+pub fn collect_launchd(home: str, uid: u32) -> LaunchdState needs { std.sys.Process, std.sys.Fs } {
+    let st = LaunchdState {}
+    let lc = run_tool("/bin/launchctl", ["list"])
+    let user_ok = lc.ok
+    if lc.ok {
+        add_jobs(mut st, parse_launchctl_list(lc.stdout.clone()))
+    } else {
+        st.errors.push("launchctl list failed (${lc.code}): ${lc.stderr.trim()}".clone())
+    }
+    let sysp = run_tool("/bin/launchctl", ["print", "system"])
+    let sys_ok = sysp.ok
+    if sysp.ok {
+        add_jobs(mut st, parse_launchd_services(sysp.stdout.clone()))
+    } else {
+        st.errors.push("launchctl print system failed (${sysp.code}): ${sysp.stderr.trim()}".clone())
+    }
+    st.membership_checked = user_ok && sys_ok
+
+    // Plist index by filename (`<Label>.plist`); user dirs first, first hit wins.
+    for dir in launchd_dirs(home.clone()) {
+        let entries = try { std.sys.Fs.list(dir.clone())? } catch {
+            std.sys.IoError { .. } => {
+                if dir.contains("${home}/") { st.errors.push("launchd plist dir unreadable: ${dir}".clone()) }
+                Vec.new<std.sys.DirEntry>()
+            }
+        }
+        for e in entries {
+            if !e.name.ends_with(".plist") { continue }
+            let label = e.name[0u64..e.name.len() - 6u64].clone()
+            let seen = false
+            for p in st.plists {
+                if p.label == label { seen = true; break }
+            }
+            if seen { continue }
+            st.plists.push(PlistRef { label: label.clone(), path: "${dir}/${e.name}".clone(), is_daemon: is_daemon_dir(dir.clone()) })
+        }
+    }
+    st
+}
+
+pub fn find_plist(st: LaunchdState, label: str) -> Option<str> {
+    for p in st.plists {
+        if p.label == label { return .Some(p.path.clone()) }
+    }
+    .None
+}
+
+pub fn plist_meta(path: str) -> PlistMeta needs { std.sys.Process } {
+    let out = run_tool("/usr/bin/plutil", ["-convert", "json", "-o", "-", path.clone()])
+    if !out.ok {
+        return PlistMeta { label: "", parse_error: true, no_label: false }
+    }
+    parse_plist_meta(out.stdout.clone())
+}
+
+/// Fill launchd membership and plist metadata onto the process facts.
+/// `budget` caps plutil conversions (the M2 scan stays inside its time budget);
+/// processes past the cap keep their label but report no plist metadata.
+pub fn fill_launchd(procs: Vec<curfew.model.ProcFact>, st: LaunchdState, budget: u64) -> Vec<curfew.model.ProcFact> needs { std.sys.Process } {
+    let out = Vec.new<curfew.model.ProcFact>()
+    let parsed = Vec.new<str>()
+    let converted = 0u64
+    for p in procs {
+        let q = p.clone()
+        q.launchd_checked = st.membership_checked
+        match st.label_by_pid.lookup(q.pid) {
+            .None => ()
+            .Some(label) => {
+                q.launchd_label = .Some(label.clone())
+                // metadata parse: once per label, within budget
+                if !parsed.contains(label.clone()) && converted < budget {
+                    match find_plist(st, label.clone()) {
+                        .Some(path) => {
+                            let m = plist_meta(path.clone())
+                            if !m.parse_error {
+                                q.launchd_plist = .Some(path.clone())
+                                q.launchd_keepalive = m.keep_alive
+                                q.launchd_trigger = m.trigger.clone()
+                                if m.logs.len() > 0u64 { q.launchd_logs = .Some(m.logs.clone()) }
+                            }
+                            parsed.push(label.clone())
+                            converted += 1u64
+                        }
+                        .None => ()
+                    }
+                }
+            }
+        }
+        out.push(q)
+    }
+    out
+}
+
+/// Socket-activated launchd job for a port held by PID 1 (spec §3.3).
+/// Only called when a listener is owned by PID 1; exactly one claim resolves.
+pub struct SocketClaim {
+    label: str = ""
+    plist: str = ""
+    program: str = ""
+    sock_service: str = ""
+}
+
+pub fn socket_claims(st: LaunchdState, port: u16, uid: u32, budget: u64) -> Vec<SocketClaim> needs { std.sys.Process } {
+    let out = Vec.new<SocketClaim>()
+    let checked = 0u64
+    for p in st.plists {
+        if checked >= budget { break }
+        let m = plist_meta(p.path.clone())
+        checked += 1u64
+        if m.parse_error || m.no_label || m.sock_service.len() == 0u64 { continue }
+        let claimed = num16(m.sock_service.clone())
+        if claimed != port { continue }
+        // confirm with launchctl print <domain>/<label>
+        let domain = if p.is_daemon { "system".clone() } else { "gui/${uid}".clone() }
+        let target = "${domain}/${p.label}"
+        let conf = run_tool("/bin/launchctl", ["print", target])
+        if !conf.ok { continue }
+        out.push(SocketClaim {
+            label: p.label.clone(),
+            plist: p.path.clone(),
+            program: m.program.clone(),
+            sock_service: m.sock_service.clone(),
+        })
+    }
+    out
+}
+
+/// A loaded-but-not-running job whose label tail equals the executable name
+/// (exact match only; conservative, used for the dead-job port rule).
+pub fn dead_job_for(exe: str, st: LaunchdState) -> Option<str> {
+    let base = curfew.model.basename(exe.clone())
+    if base.len() < 4u64 { return .None }
+    for label in st.not_running {
+        let parts = label.split(".")
+        let tail = parts[parts.len() - 1u64].clone()
+        if tail == base { return .Some(label.clone()) }
+    }
+    .None
+}

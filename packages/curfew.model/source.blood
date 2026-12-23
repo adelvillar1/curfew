@@ -276,6 +276,15 @@ pub fn resolve_source(target: ProcFact, refs: [ProcessRef], procs: [ProcFact], c
         }
     }
     if target.ppid == 1 && target.launchd_label is .None && !chain.unreadable {
+        if !target.launchd_checked {
+            let details = detail_map([("why", "launchd-membership-unconfirmed")])
+            return Source {
+                kind: .Unknown,
+                name: "unknown",
+                description: "parent is PID 1 (launchd) and launchd membership could not be checked",
+                details,
+            }
+        }
         let details = detail_map([("why", "parent-exited")])
         return Source {
             kind: .Init,

@@ -32,6 +32,18 @@ pub fn is_temp_root(path: str, ctx: ScanContext) -> bool {
         || (ctx.temp_root != "" && path_under(path, ctx.temp_root))
 }
 
+/// A real app bundle: inside `.app/Contents`, or a direct child of an Applications
+/// directory. A cache directory that merely ends in `.app` (`~/Library/Caches/<id>.app`)
+/// is not a bundle.
+fn is_app_bundle_path(p: str) -> bool {
+    if p.contains(".app/Contents") { return true }
+    if !p.ends_with(".app") { return false }
+    if p.starts_with("/Applications/") || p.starts_with("/System/Applications/") { return true }
+    let at = try { std.text.find(p.clone(), "/Applications/")? } catch { NotFound { .. } => return false }
+    let tail = p[at + 14u64..p.len()].clone()
+    !tail.contains("/")
+}
+
 /// Protected set is code, not config (spec §5.5): ~/.hermes/**, Curfew store,
 /// /System, /usr, app bundles, .git, current session cwd, remote access, live-held.
 pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_holders: [u32]) -> str {
@@ -40,7 +52,7 @@ pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_
     if path_under(p, "${home}/.hermes") { return "hermes-protected" }
     if path_under(p, "${home}/Library/Application Support/Curfew") { return "curfew-store" }
     if path_under(p, "/System") || path_under(p, "/usr") { return "system-path" }
-    if p.ends_with(".app") || p.contains(".app/") { return "app-bundle" }
+    if is_app_bundle_path(p.clone()) { return "app-bundle" }
     if path_under(p, "${home}/.ssh") || path_under(p, "/etc/ssh")
         || path_under(p, "/Library/Application Support/Tailscale")
         || path_under(p, "${home}/Library/Application Support/Tailscale") {

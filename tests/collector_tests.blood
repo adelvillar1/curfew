@@ -1,0 +1,132 @@
+/// M2 collector parser tests (recorded tool output) + KI-3 and app-bundle rule checks.
+namespace curfew.tests
+
+test "ps: etime/cpu formats, session, stat, command with spaces" {
+    let text = "    1     0     0  21088 04-07:57:12  33:55.08 Ss   ??      0     /sbin/launchd\n  197     1     0    336       51:21   0:00.02 S+   ttys001 4501 /usr/libexec/keybagd -t 15  extra\n  500   400   501   2048     1:05   1:02:03 Z    ??      0     node /Users/x/app.js\nbogus line\n"
+    let r = curfew.scan.parse_ps(text.clone(), 1000000u64)
+    assert r.procs.len() == 3u64
+    assert r.bad == 1u64
+    let pf = r.procs[0].clone()
+    assert pf.pid == 1u32 && pf.ppid == 0u32 && pf.uid == 0u32
+    assert pf.rss_bytes == 21088u64 * 1024u64
+    assert pf.age_secs == 4u64 * 86400u64 + 7u64 * 3600u64 + 57u64 * 60u64 + 12u64
+    assert pf.cpu_secs == 33u64 * 60u64 + 55u64
+    assert pf.session_id == "" && pf.tty == "" && !pf.zombie_or_stopped
+    assert pf.exe == "/sbin/launchd"
+    let k = r.procs[1].clone()
+    assert k.tty == "ttys001" && k.session_id == "4501" && !k.zombie_or_stopped
+    assert k.command == "/usr/libexec/keybagd -t 15  extra"
+    let z = r.procs[2].clone()
+    assert z.exe == "" && z.cpu_secs == 3723u64 && z.age_secs == 65u64
+    assert z.zombie_or_stopped && z.app_owned == false
+}
+
+test "ps: misaligned pid is rejected, not guessed" {
+    let r = curfew.scan.parse_ps("not-a-pid 1 0 1 1:00 0:00 S ?? 0 /bin/x\n", 1000u64)
+    assert r.procs.len() == 0u64
+    assert r.bad == 1u64
+}
+
+test "lsof listen (-F pcPn): pid and address:port pairs" {
+    let text = "p651\ncrapportd\nf12\nPTCP\nn*:65317\nf15\nPTCP\nn*:65317\np1063\ncIPNExtens\nf15\nPTCP\nn127.0.0.1:49206\nf16\nPTCP\nn[::1]:8080\n"
+    let rows = curfew.scan.parse_lsof_listen(text.clone())
+    assert rows.len() == 4u64
+    assert rows[0].pid == 651u32 && rows[0].port == 65317u16 && rows[0].address == "*"
+    assert rows[2].pid == 1063u32 && rows[2].port == 49206u16 && rows[2].address == "127.0.0.1"
+    assert rows[3].address == "[::1]" && rows[3].port == 8080u16
+    assert curfew.model.is_public_addr(rows[0].address.clone())
+    assert !curfew.model.is_public_addr(rows[2].address.clone())
+}
+
+test "lsof files (-F pcn): cwd, open user files and holder names" {
+    let text = "p233\ncSetStore\nfcwd\nn/\nftxt\nn/usr/lib/dyld\nf3\nn/Users/owner/Projects/a.txt\np400\nfcwd\nn/Users/owner/Projects\nf4\nn/tmp/scratch.log\n"
+    let lf = curfew.scan.parse_lsof_files(text.clone())
+    assert (lf.cwd.lookup(233u32) ?? "") == "/"
+    assert (lf.cwd.lookup(400u32) ?? "") == "/Users/owner/Projects"
+    assert (lf.files.lookup(233u32) ?? Vec.new<str>()).len() == 1u64
+    assert lf.names.len() == 5u64
+    assert lf.owners[2] == 233u32
+}
+
+test "launchctl list: running pid and loaded-not-running dash" {
+    let text = "PID\tStatus\tLabel\n-\t0\tcom.apple.SafariHistoryServiceAgent\n88624\t-9\tcom.apple.progressd\n"
+    let rows = curfew.scan.parse_launchctl_list(text.clone())
+    assert rows.len() == 2u64
+    assert rows[0].pid == 0u32 && rows[0].label == "com.apple.SafariHistoryServiceAgent"
+    assert rows[1].pid == 88624u32 && rows[1].label == "com.apple.progressd"
+}
+
+test "launchctl print services block: pids and labels, stops at block end" {
+    let text = "system = {\n\tservices = {\n\t\t    4525   (pe) \tcom.apple.syncdefaultsd\n\t\t       0      0 \tcom.apple.tmp_cleaner\n\t\t  0x1403    M   A   com.apple.logd.events\n\t}\n\tattractive services = {\n\t\tcom.apple.NotAService\n\t}\n\tcom.apple.after = {\n\t\t   999 (pe) com.apple.notinservices\n\t}\n"
+    let rows = curfew.scan.parse_launchd_services(text.clone())
+    assert rows.len() == 2u64
+    assert rows[0].pid == 4525u32 && rows[0].label == "com.apple.syncdefaultsd"
+    assert rows[1].pid == 0u32 && rows[1].label == "com.apple.tmp_cleaner"
+}
+
+test "sysctl boottime and mdls batch dates (null stays null)" {
+    let boot = curfew.scan.parse_boottime("{ sec = 1797616624, usec = 662872 } Fri Dec 18 11:57:04 2026\n".clone())
+    assert boot == 1797616624u64
+    let mdls = "kMDItemLastUsedDate = 2026-12-23 01:37:43 +0000\nkMDItemLastUsedDate = (null)\nkMDItemLastUsedDate = 2026-12-18 15:28:51 +0000\n"
+    let dates = curfew.scan.parse_mdls_dates(mdls.clone())
+    assert dates.len() == 3u64
+    assert dates[0] is std.Option.Some(_)
+    assert dates[1] is std.Option.None
+    assert dates[2] is std.Option.Some(_)
+    // a non-UTC suffix is never guessed into a date
+    assert curfew.scan.parse_mdls_date("2026-12-23 01:37:43 +0500".clone()) is .None
+    assert curfew.scan.parse_mdls_date("2026-12-23 01:37:43 +0000".clone()) is .Some(_)
+    let empty = curfew.scan.parse_mdls_dates("".clone())
+    assert empty.len() == 0u64
+}
+
+test "git worktree porcelain: paths, branches, heads" {
+    let text = "worktree /Users/owner/Projects/curfew\nHEAD 50ccd160b90f371dcf9ca3a9996dc4b96d7269f4\nbranch refs/heads/main\n\nworktree /Users/owner/Projects/curfew/.worktrees/fix\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/fix\n\nworktree /Users/owner/Projects/curfew/.worktrees/tmp\nHEAD 2222222222222222222222222222222222222222\ndetached\n"
+    let wts = curfew.scan.parse_git_worktrees(text.clone())
+    assert wts.len() == 3u64
+    assert wts[0].path == "/Users/owner/Projects/curfew" && wts[0].branch == "main"
+    assert wts[1].path == "/Users/owner/Projects/curfew/.worktrees/fix" && wts[1].branch == "fix"
+    assert wts[2].branch == ""
+}
+
+test "du -sk line and plutil json metadata (keepalive, trigger, logs, sock)" {
+    assert curfew.scan.parse_du_kb("15394064\t/Users/owner/.cache/uv\n".clone()) == 15394064u64
+    let j = "{\"Label\":\"dev.dsh.web\",\"Program\":\"/usr/bin/python3\",\"KeepAlive\":true,\"StartInterval\":300,\"StandardOutPath\":\"/tmp/dsh.log\",\"SockServiceName\":\"8080\"}"
+    let m = curfew.scan.parse_plist_meta(j.clone())
+    assert m.label == "dev.dsh.web" && m.keep_alive && m.trigger == "StartInterval 300s"
+    assert m.logs == "/tmp/dsh.log" && m.sock_service == "8080" && m.program == "/usr/bin/python3"
+    assert !m.no_label && !m.parse_error
+    let calendar = "{\"Label\":\"dev.cal\",\"StartCalendarInterval\":{\"Hour\":3},\"KeepAlive\":{\"SuccessfulExit\":false}}"
+    let c = curfew.scan.parse_plist_meta(calendar.clone())
+    assert c.trigger == "StartCalendarInterval" && c.keep_alive && c.logs == ""
+    // KI-2: the empty `<dict/>` placeholders parse as no_label, never as a guessed label
+    let empty = curfew.scan.parse_plist_meta("{}".clone())
+    assert empty.no_label && empty.label == "" && !empty.parse_error
+}
+
+test "KI-3: ppid==1 stays unknown when launchd membership was not checked" {
+    let ctx = base_ctx()
+    let checked = curfew.model.ProcFact { pid: 4300, ppid: 1, uid: 501, command: "tail -f /dev/null", launchd_checked: true }
+    let unconfirmed = curfew.model.ProcFact { pid: 4300, ppid: 1, uid: 501, command: "tail -f /dev/null", launchd_checked: false }
+    let procs = [checked.clone()]
+    let chain = curfew.model.walk_chain(procs, checked.clone(), ctx.clone())
+    let s1 = curfew.model.resolve_source(checked.clone(), chain.refs.clone(), procs, chain.clone())
+    assert s1.kind is .Init
+    let procs2 = [unconfirmed.clone()]
+    let chain2 = curfew.model.walk_chain(procs2, unconfirmed.clone(), ctx.clone())
+    let s2 = curfew.model.resolve_source(unconfirmed.clone(), chain2.refs, procs2, chain2)
+    assert s2.kind is .Unknown
+    assert s2.description.contains("launchd membership could not be checked")
+}
+
+test "app bundle protection: real bundles yes, cache dirs ending in .app no" {
+    let ctx = base_ctx()
+    assert curfew.model.disk_protected_reason("/Applications/Blender.app".clone(), ctx.clone(), false, []) == "app-bundle"
+    assert curfew.model.disk_protected_reason("/Applications/Blender.app/Contents/Resources/cache".clone(), ctx.clone(), false, []) == "app-bundle"
+    // /System is checked first, so a system app reports system-path
+    assert curfew.model.disk_protected_reason("/System/Applications/Safari.app".clone(), ctx.clone(), false, []) == "system-path"
+    assert curfew.model.disk_protected_reason("/Users/owner/Applications/Curfew.app".clone(), ctx.clone(), false, []) == "app-bundle"
+    // a cache directory named <bundle-id>.app is not a bundle (it is an ordinary cache path)
+    let not_bundle = curfew.model.disk_protected_reason("/Users/owner/Library/Caches/dev.kiri.app".clone(), ctx, false, [])
+    assert not_bundle == ""
+}

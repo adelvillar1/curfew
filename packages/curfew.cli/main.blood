@@ -1,5 +1,7 @@
-/// Curfew M1 CLI: read-only `curfew scan --json` over the fixture corpus.
-/// No mutation verbs exist in M1 (sweep/reap/uninstall are M4+).
+/// Curfew CLI: read-only `curfew scan [--json] [--fixtures DIR]`.
+/// Default is the M2 real collector pass over this Mac; `--fixtures` keeps the
+/// M1 fixture corpus for tests and the golden contract. No mutation verbs exist
+/// in M2 (sweep/reap/uninstall are M4+).
 namespace curfew
 
 fn say(s: str) needs { std.sys.Stdio } {
@@ -17,7 +19,8 @@ fn usage() needs { std.sys.Stdio } {
 struct Args {
     verb: str = ""
     json: bool = false
-    fixtures: str = "fixtures"
+    fixtures: str = ""
+    use_fixtures: bool = false
     ok: bool = true
 }
 
@@ -30,6 +33,7 @@ fn parse_args() -> Args needs { std.sys.Env } {
                 if v == "--json" {
                     a.json = true
                 } else if v == "--fixtures" {
+                    a.use_fixtures = true
                     match std.sys.Env.arg(i + 1u64) {
                         .Some(d) => a.fixtures = d.clone(),
                         .None => { a.ok = false }
@@ -51,27 +55,40 @@ fn parse_args() -> Args needs { std.sys.Env } {
     a
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock
+} {
     let args = parse_args()
     if !args.ok || args.verb != "scan" {
         usage()
         return 4u8
     }
-    let corpus = try { curfew.cli.fixtures.load(args.fixtures.clone())? } catch {
-        std.sys.IoError { .. } => {
-            err("curfew scan: cannot read fixture corpus (${args.fixtures})\n")
-            return 5u8
+    let timer = std.time.Timer.start()
+    let corpus = curfew.model.Corpus {}
+    if args.use_fixtures {
+        let dir = if args.fixtures.len() == 0u64 { "fixtures".clone() } else { args.fixtures.clone() }
+        let loaded = try { curfew.cli.fixtures.load(dir.clone())? } catch {
+            std.sys.IoError { .. } => {
+                err("curfew scan: cannot read fixture corpus (${args.fixtures})\n")
+                return 5u8
+            }
+            std.Malformed { .. } => {
+                err("curfew scan: malformed fixture corpus\n")
+                return 5u8
+            }
+            std.json.Bad { .. } => {
+                err("curfew scan: invalid fixture JSON\n")
+                return 5u8
+            }
         }
-        std.Malformed { .. } => {
-            err("curfew scan: malformed fixture corpus\n")
-            return 5u8
-        }
-        std.json.Bad { .. } => {
-            err("curfew scan: invalid fixture JSON\n")
-            return 5u8
+        corpus = loaded
+    } else {
+        corpus = provide { std.tasks.PoolTasks } {
+            curfew.scan.collect()
         }
     }
     let report = curfew.model.build_report(corpus)
+    let ms = timer.elapsed_ms()
     let complete = report.scan == "complete"
     if args.json {
         let encoded = std.json.encode(report)
@@ -79,7 +96,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         if complete { return 0u8 } else { return 1u8 }
     }
     let t = report.totals
-    say("scan ${report.scan}: ${t.items} items, ${t.apps} apps\n")
+    say("scan ${report.scan}: ${t.items} items, ${t.apps} apps (${ms} ms)\n")
     say("clear_now=${t.clear_now} regenerable=${t.regenerable} review=${t.review} keep=${t.keep}\n")
     say("processes=${t.processes} ports=${t.ports} errors=${report.errors.len()} notes=${report.notes.len()}\n")
     if complete { 0u8 } else { 1u8 }

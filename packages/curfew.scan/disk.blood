@@ -1,0 +1,216 @@
+/// Disk size measurement: metadata-only walk over allowed roots with parallel
+/// `/usr/bin/du -sk` children (never reads file contents, never follows symlinks).
+namespace curfew.scan
+
+@derive(std.Json)
+pub struct BucketOut {
+    ok: bool = false
+    stdout: str = ""
+    stderr: str = ""
+    code: u64 = 0
+}
+
+pub struct DiskRoot {
+    key: str = ""
+    path: str = ""
+    label: str = ""
+}
+
+pub struct Measured {
+    key: str = ""
+    path: str = ""
+    kb: u64 = 0
+    ok: bool = false
+}
+
+pub struct DiskMeasure {
+    measured: Vec<Measured> = []
+    symlinks: Vec<curfew.model.SymlinkFact> = []
+    errors: Vec<str> = []
+    tasks: u64 = 0
+    buckets: u64 = 0
+}
+
+const BUCKETS: u64 = 48
+const CONCURRENCY: u64 = 12
+const LEAF_CAP: u64 = 2500
+
+fn readlink_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Expand a root into leaf subtrees (depth-bounded, capped) so the du pool has
+/// several independent units of work. Files are counted by du, not here.
+fn expand(key: str, path: str, depth: u64, mut tasks: Vec<str>, mut keys: Vec<str>, mut syms: Vec<curfew.model.SymlinkFact>, mut errs: Vec<str>) needs { std.sys.Fs } {
+    // A file, symlink or unreadable entry is a single du unit, never a list() error.
+    match lstat_opt(path.clone()) {
+        .None => {
+            if errs.len() < 300u64 { errs.push("unreadable path: ${path}".clone()) }
+            return
+        }
+        .Some(s) => {
+            if !(s.kind is std.sys.FileKind.Dir) {
+                tasks.push(path.clone())
+                keys.push(key.clone())
+                return
+            }
+        }
+    }
+    let entries = try { std.sys.Fs.list(path.clone())? } catch {
+        std.sys.IoError { .. } => {
+            if errs.len() < 300u64 { errs.push("unreadable path: ${path}".clone()) }
+            return
+        }
+    }
+    let subdirs = Vec.new<str>()
+    for e in entries {
+        let full = "${path}/${e.name}"
+        if e.kind is std.sys.FileKind.Dir { subdirs.push(full.clone()) }
+    }
+    if depth == 0u64 || subdirs.len() <= 1u64 || tasks.len() >= LEAF_CAP {
+        tasks.push(path.clone())
+        keys.push(key.clone())
+        return
+    }
+    for d in subdirs {
+        expand(key.clone(), d.clone(), depth - 1u64, mut tasks, mut keys, mut syms, mut errs)
+    }
+}
+
+fn run_bucket(paths: [str], k: u64, nb: u64) -> BucketOut needs { std.sys.Process, std.tasks.Tasks } {
+    let cmd = std.sys.command("/usr/bin/du")
+    std.sys.arg(mut cmd, "-sk")
+    std.sys.arg(mut cmd, "--")
+    let n = 0u64
+    let i = 0u64
+    loop {
+        if i >= paths.len() { break }
+        if i % nb == k {
+            std.sys.arg(mut cmd, paths[i].clone())
+            n += 1u64
+        }
+        i += 1u64
+    }
+    if n == 0u64 { return BucketOut { ok: true, stdout: "", stderr: "", code: 0u64 } }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: /usr/bin/du",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+        std.sys.Exit.Signal { number: s } => { code = 200u64 + s.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    BucketOut { ok, stdout: out.stdout.clone(), stderr: out.stderr.clone(), code }
+}
+
+/// Measure every existing root; missing roots are skipped (no fact, no error).
+pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let out = DiskMeasure {}
+    let task_paths = Vec.new<str>()
+    let task_keys = Vec.new<str>()
+    let key_path = Map.new<str, str>()
+    let key_ok = Map.new<str, bool>()
+    for r in roots {
+        let st = lstat_opt(r.path.clone())
+        match st {
+            .None => ()
+            .Some(s) => {
+                if s.kind is std.sys.FileKind.Symlink {
+                    match readlink_opt(r.path.clone()) {
+                        .Some(t) => out.symlinks.push(curfew.model.SymlinkFact { path: r.path.clone(), target: t }),
+                        .None => ()
+                    }
+                    task_paths.push(r.path.clone())
+                    task_keys.push(r.key.clone())
+                    key_path.insert(r.key.clone(), r.path.clone())
+                    key_ok.insert(r.key.clone(), true)
+                } else {
+                    expand(r.key.clone(), r.path.clone(), 3u64, mut task_paths, mut task_keys, mut out.symlinks, mut out.errors)
+                    key_path.insert(r.key.clone(), r.path.clone())
+                    key_ok.insert(r.key.clone(), true)
+                }
+            }
+        }
+    }
+    out.tasks = task_paths.len()
+    if task_paths.len() == 0u64 { return out }
+    let nb = if task_paths.len() < BUCKETS { task_paths.len() } else { BUCKETS }
+    out.buckets = nb
+    let outs = std.tasks.for_n_bounded(nb, CONCURRENCY) { k => run_bucket(task_paths, k, nb) }
+    let kb_by_path = Map.new<str, u64>()
+    let keys_by_path = Map.new<str, str>()
+    for i in 0..task_paths.len() {
+        keys_by_path.insert(task_paths[i].clone(), task_keys[i].clone())
+    }
+    for b in outs {
+        if b.code != 0u64 && b.stderr.trim().len() > 0u64 {
+            for line in b.stderr.lines() {
+                let l = line.trim()
+                if l.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(l.clone()) }
+            }
+        }
+        for line in b.stdout.lines() {
+            let l = line.trim()
+            if l.len() == 0u64 { continue }
+            let parts = l.split("\t")
+            if parts.len() < 2u64 { continue }
+            let kb = num(parts[0].clone())
+            let path = parts[1].clone()
+            kb_by_path.insert(path.clone(), kb)
+        }
+    }
+    // Aggregate leaf tasks per root key.
+    let kb_by_key = Map.new<str, u64>()
+    let missing = Map.new<str, bool>()
+    for i in 0..task_paths.len() {
+        let path = task_paths[i].clone()
+        let key = task_keys[i].clone()
+        match kb_by_path.lookup(path.clone()) {
+            .Some(kb) => {
+                let cur = match kb_by_key.lookup(key.clone()) { .Some(v) => v, .None => 0u64 }
+                kb_by_key.insert(key.clone(), cur + kb)
+            }
+            .None => { missing.insert(path.clone(), true) }
+        }
+    }
+    let missing_n = 0u64
+    for i in 0..task_paths.len() {
+        if missing.contains(task_paths[i].clone()) { missing_n += 1u64 }
+    }
+    if missing_n > 0u64 && out.errors.len() < 300u64 {
+        out.errors.push("du returned no size for ${missing_n} path(s); their parents are lower bounds".clone())
+    }
+    for i in 0..task_paths.len() {
+        let key = task_keys[i].clone()
+        let path = key_path.lookup(key.clone()) ?? "".clone()
+        // emit one Measured per key (first task wins; repeated keys collapse below)
+        let have = false
+        for m in out.measured {
+            if m.key == key { have = true; break }
+        }
+        if have { continue }
+        out.measured.push(Measured {
+            key: key.clone(),
+            path: path.clone(),
+            kb: kb_by_key.lookup(key.clone()) ?? 0u64,
+            ok: !missing.contains(task_paths[i].clone()),
+        })
+    }
+    let _ = key_ok
+    // Deduplicate named errors (the same path can be reported by expand and by du).
+    let uniq = Vec.new<str>()
+    for e in out.errors {
+        if !uniq.contains(e.clone()) && uniq.len() < 200u64 { uniq.push(e.clone()) }
+    }
+    out.errors = uniq
+    out
+}

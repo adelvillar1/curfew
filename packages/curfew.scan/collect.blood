@@ -1,0 +1,333 @@
+/// M2 collectors: one read-only pass over this Mac that produces the model's
+/// Corpus (facts only; every verdict is computed by curfew.model).
+namespace curfew.scan
+
+pub struct FactRoot {
+    id: str = ""
+    path: str = ""
+    label: str = ""
+    repo_last_commit: u64 = 0
+    uncommitted: u64 = 0
+    owner: str = ""
+}
+
+pub struct SessionPlan {
+    id: str = ""
+    harness: str = ""
+    store: str = ""
+    root_pid: Option<u32> = .None
+    children: Vec<u32> = []
+    logged_events: u64 = 0
+}
+
+fn has_tag(cmd: str, sig: str) -> bool {
+    cmd.contains(sig)
+}
+
+fn basename_of(cmd: str) -> str {
+    curfew.model.basename(curfew.model.first_token(cmd.clone()))
+}
+
+fn host_name() -> str needs { std.sys.Env } {
+    try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "".clone() }
+}
+
+fn caller_uid() -> u32 needs { std.sys.Process } {
+    let o = run_tool("/usr/bin/id", ["-u"])
+    if o.ok { return num32(o.stdout.trim()) }
+    501u32
+}
+
+fn parent_of(procs: Vec<curfew.model.ProcFact>, pid: u32) -> u32 {
+    for p in procs { if p.pid == pid { return p.ppid } }
+    0u32
+}
+
+fn ancestors_of(procs: Vec<curfew.model.ProcFact>, pid: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    loop (cur: u32 = pid, depth: u64 = 0u64) {
+        if depth >= 64u64 { break }
+        for a in out { if a == cur { return out } }
+        out.push(cur)
+        let pp = parent_of(procs, cur)
+        if pp == 0u32 || pp == cur { break }
+        continue(pp, depth + 1u64)
+    }
+    out
+}
+
+fn descendants_of(procs: Vec<curfew.model.ProcFact>, root: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for p in procs {
+        let c = p.pid
+        loop (cur: u32 = p.ppid, depth: u64 = 0u64) {
+            if depth >= 64u64 { break }
+            if cur == root { out.push(c); break }
+            if cur == 0u32 { break }
+            let pp = parent_of(procs, cur)
+            if pp == 0u32 || pp == cur { break }
+            continue(pp, depth + 1u64)
+        }
+    }
+    out
+}
+
+fn first_pid(procs: Vec<curfew.model.ProcFact>, harness: str) -> Option<u32> {
+    for p in procs {
+        let base = basename_of(p.command.clone())
+        let hit = if harness == "hermes" {
+            has_tag(p.command.clone(), "/.hermes/") || has_tag(p.command.clone(), "Hermes Agent.app") || base == "hermes"
+        } else if harness == "codex" {
+            has_tag(p.command.clone(), "/.codex/") || base == "codex" || has_tag(p.command.clone(), "/Codex.app/")
+        } else if harness == "claude" {
+            has_tag(p.command.clone(), "/.claude/") || base == "claude"
+        } else if harness == "opencode" {
+            has_tag(p.command.clone(), "opencode")
+        } else if harness == "zcode" {
+            has_tag(p.command.clone(), "zcode") || has_tag(p.command.clone(), "/.zcode/")
+        } else if harness == "omp" {
+            has_tag(p.command.clone(), "/.omp/") || has_tag(p.command.clone(), "/Tern/omp/") || base == "omp" || has_tag(p.command.clone(), "__omp_worker")
+        } else {
+            false
+        }
+        if hit && p.uid == 0u32 { continue }
+        if hit { return .Some(p.pid) }
+    }
+    .None
+}
+
+fn is_user_path(name: str, home: str) -> bool {
+    if name.starts_with("${home}/Library/") { return false }
+    if name == home || name.starts_with("${home}/") { return true }
+    name.starts_with("/tmp/") || name.starts_with("/private/tmp/") || name.starts_with("/private/var/folders/")
+        || name.starts_with("/var/tmp/") || name.starts_with("/dev/shm/")
+}
+
+fn lstat_secs(path: str) -> (u64, u64) needs { std.sys.Fs } {
+    let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    match st {
+        std.Option.Some(s) => (stat_secs(s), s.len),
+        std.Option.None => (0u64, 0u64),
+    }
+}
+
+fn add_root(mut fr: Vec<FactRoot>, id: str, path: str, label: str) {
+    fr.push(FactRoot { id: id.clone(), path: path.clone(), label: label.clone() })
+}
+
+fn listed(fr: Vec<FactRoot>, path: str) -> bool {
+    for f in fr { if f.path == path { return true } }
+    false
+}
+
+/// Known labeled cache/temp/session-history roots (spec §3.4).
+fn cache_specs(home: str, tmp: str) -> Vec<FactRoot> {
+    let out = Vec.new<FactRoot>()
+    add_root(mut out, "disk-uv-cache", "${home}/.cache/uv", "uv-cache")
+    add_root(mut out, "disk-huggingface", "${home}/.cache/huggingface", "huggingface")
+    add_root(mut out, "disk-hy3dgen", "${home}/.cache/hy3dgen", "hy3dgen")
+    add_root(mut out, "disk-sccache", "${home}/Library/Caches/Mozilla.sccache", "sccache")
+    add_root(mut out, "disk-homebrew", "${home}/Library/Caches/Homebrew", "homebrew")
+    add_root(mut out, "disk-playwright", "${home}/Library/Caches/ms-playwright", "playwright")
+    add_root(mut out, "disk-caches-pnpm", "${home}/Library/Caches/pnpm", "pnpm")
+    add_root(mut out, "disk-pnpm", "${home}/Library/pnpm", "pnpm")
+    add_root(mut out, "disk-npm", "${home}/.npm", "npm")
+    add_root(mut out, "disk-rustup", "${home}/.rustup", "rustup")
+    add_root(mut out, "disk-bun", "${home}/.bun", "bun")
+    add_root(mut out, "disk-cargo", "${home}/.cargo", "cargo")
+    add_root(mut out, "disk-browser-opera", "${home}/Library/Caches/com.operasoftware.Opera", "browser-cache")
+    add_root(mut out, "disk-browser-firefox", "${home}/Library/Caches/Firefox", "browser-cache")
+    add_root(mut out, "disk-browser-google", "${home}/Library/Caches/Google", "browser-cache")
+    add_root(mut out, "disk-browser-mozilla", "${home}/Library/Caches/Mozilla", "browser-cache")
+    out
+}
+
+/// Fact roots for the disk section: labeled caches, unlabeled cache children,
+/// temp entries, project build artifacts.
+fn disk_roots(home: str, tmp: str, now: u64, mut errors: Vec<str>, mut notes: Vec<str>) -> Vec<FactRoot> needs { std.sys.Fs, std.sys.Process } {
+    let out = cache_specs(home.clone(), tmp.clone())
+    // Unlabeled children of ~/.cache and ~/Library/Caches (everything not listed above).
+    for dir in ["${home}/.cache".clone(), "${home}/Library/Caches".clone()] {
+        let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => {
+            errors.push("unreadable path: ${dir}".clone())
+            Vec.new<std.sys.DirEntry>()
+        } }
+        for e in entries {
+            if !(e.kind is std.sys.FileKind.Dir) { continue }
+            let full = "${dir}/${e.name}"
+            if listed(out, full.clone()) { continue }
+            add_root(mut out, "disk-cache-${e.name}".clone(), full.clone(), "")
+        }
+    }
+    // Temp root: top-level entries (each is a candidate; age decides Clear now vs stays warm).
+    let tmp_entries = try { std.sys.Fs.list(tmp.clone())? } catch { std.sys.IoError { .. } => {
+        errors.push("unreadable path: ${tmp}".clone())
+        Vec.new<std.sys.DirEntry>()
+    } }
+    for e in tmp_entries {
+        let full = "${tmp}/${e.name}"
+        add_root(mut out, "temp-${e.name}".clone(), full.clone(), "")
+    }
+    // Project build artifacts in active repos (bounded: ~/Projects depth 1).
+    let projects = "${home}/Projects"
+    let pentries = try { std.sys.Fs.list(projects.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    let scanned = 0u64
+    for pe in pentries {
+        if !(pe.kind is std.sys.FileKind.Dir) { continue }
+        if scanned >= 60u64 { break }
+        let repo = "${projects}/${pe.name}"
+        scanned += 1u64
+        let commit = 0u64
+        let uncommitted = 0u64
+        let have_any = false
+        for a in ["node_modules", ".next", ".build", "target"] {
+            let full = "${repo}/${a}"
+            let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(full.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+            if st is std.Option.Some(_) {
+                if !have_any {
+                    let g = run_tool("/usr/bin/git", ["-C", repo.clone(), "log", "-1", "--format=%ct"])
+                    if g.ok { commit = num(g.stdout.trim()) }
+                    let gs = run_tool("/usr/bin/git", ["-C", repo.clone(), "status", "--porcelain"])
+                    if gs.ok {
+                        for line in gs.stdout.lines() {
+                            let l = line.trim()
+                            if l.len() > 0u64 { uncommitted += 1u64 }
+                        }
+                    }
+                }
+                out.push(FactRoot { id: "art:${full}".clone(), path: full.clone(), label: "build-output".clone(), repo_last_commit: commit, uncommitted, owner: "" })
+                have_any = true
+            }
+        }
+    }
+    let _ = now
+    let _ = notes
+    out
+}
+
+/// Worktrees: `git worktree list --porcelain` over bounded project roots (never removes).
+struct WtPlan {
+    facts: Vec<curfew.model.WorktreeFact> = []
+    roots: Vec<DiskRoot> = []
+}
+
+fn scan_worktrees(home: str, now: u64, mut errors: Vec<str>) -> WtPlan needs { std.sys.Fs, std.sys.Process } {
+    let plan = WtPlan {}
+    let projects = "${home}/Projects"
+    let entries = try { std.sys.Fs.list(projects.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    let scanned = 0u64
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.Dir) { continue }
+        if scanned >= 40u64 { break }
+        let repo = "${projects}/${e.name}"
+        let git = "${repo}/.git"
+        let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(git.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+        if !(st is std.Option.Some(_)) { continue }
+        scanned += 1u64
+        let out = run_tool("/usr/bin/git", ["-C", repo.clone(), "worktree", "list", "--porcelain"])
+        if !out.ok {
+            if errors.len() < 200u64 { errors.push("git worktree list failed for ${repo}: ${out.stderr.trim()}".clone()) }
+            continue
+        }
+        for w in parse_git_worktrees(out.stdout.clone()) {
+            if w.path == repo { continue }
+            if w.path.len() == 0u64 { continue }
+            let last = run_tool("/usr/bin/git", ["-C", w.path.clone(), "log", "-1", "--format=%ct"])
+            let ts = if last.ok { num(last.stdout.trim()) } else { 0u64 }
+            let dirty = run_tool("/usr/bin/git", ["-C", w.path.clone(), "status", "--porcelain"])
+            let dirty_n = 0u64
+            if dirty.ok {
+                for line in dirty.stdout.lines() {
+                    let l = line.trim()
+                    if l.len() > 0u64 { dirty_n += 1u64 }
+                }
+            }
+            plan.facts.push(curfew.model.WorktreeFact {
+                id: "wt:${w.path}".clone(),
+                path: w.path.clone(),
+                repo: repo.clone(),
+                branch: w.branch.clone(),
+                last_commit: ts,
+                age_secs: if now > ts { now - ts } else { 0u64 },
+                bytes: 0u64,
+                dirty_files: dirty_n,
+                merged: false,
+            })
+            plan.roots.push(DiskRoot { key: "wt:${w.path}".clone(), path: w.path.clone(), label: "worktree".clone() })
+        }
+    }
+    plan
+}
+
+fn store_entries(path: str) -> u64 needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(path.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    entries.len()
+}
+
+/// Session plans for the harnesses (Hermes off-table; omp first-class).
+struct SessionPlanSet {
+    plans: Vec<SessionPlan> = []
+    roots: Vec<DiskRoot> = []
+    live_ids: Vec<str> = []
+    ended_ids: Vec<str> = []
+}
+
+fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdState) -> SessionPlanSet needs { std.sys.Fs } {
+    let out = SessionPlanSet {}
+    // (id, harness, store path, secondary store, counted)
+    let specs = Vec.new<(str, str, str, str)>()
+    specs.push(("hermes".clone(), "hermes".clone(), "${home}/.hermes".clone(), "".clone()))
+    specs.push(("codex".clone(), "codex".clone(), "${home}/.codex/sessions".clone(), "".clone()))
+    specs.push(("claude".clone(), "claude".clone(), "${home}/.claude/projects".clone(), "".clone()))
+    specs.push(("opencode".clone(), "opencode".clone(), "${home}/.local/share/opencode".clone(), "".clone()))
+    specs.push(("zcode".clone(), "zcode".clone(), "${home}/.zcode".clone(), "".clone()))
+    specs.push(("omp".clone(), "omp".clone(), "${home}/.omp".clone(), "${home}/Library/Application Support/Tern/omp".clone()))
+    for s in specs {
+        let id = s.0.clone()
+        let harness = s.1.clone()
+        let store = s.2.clone()
+        let store2 = s.3.clone()
+        let root = first_pid(procs, harness.clone())
+        let children = match root {
+            std.Option.Some(pid) => descendants_of(procs, pid),
+            std.Option.None => Vec.new<u32>(),
+        }
+        let logged = if harness == "hermes" { 0u64 } else { store_entries(store.clone()) + if store2.len() > 0u64 { store_entries(store2.clone()) } else { 0u64 } }
+        out.plans.push(SessionPlan { id: id.clone(), harness: harness.clone(), store: store.clone(), root_pid: root, children, logged_events: logged })
+        if harness == "hermes" {
+            // ~/.hermes/** is off the table: never measured, never counted.
+        } else {
+            out.roots.push(DiskRoot { key: "sess:${id}".clone(), path: store.clone(), label: "session-store".clone() })
+            if store2.len() > 0u64 {
+                out.roots.push(DiskRoot { key: "sess:${id}".clone(), path: store2.clone(), label: "session-store".clone() })
+            }
+        }
+        match root {
+            std.Option.Some(_) => out.live_ids.push(id.clone()),
+            std.Option.None => out.ended_ids.push(id.clone()),
+        }
+    }
+    // DSH: launchd services, not a session.
+    let dsh_pid: Option<u32> = .None
+    for lbl in ["dev.dsh.bridge".clone(), "dev.dsh.web".clone()] {
+        for (pid, label) in pairs_of(lstate) {
+            if label == lbl && pid != 0u32 { dsh_pid = .Some(pid) }
+        }
+    }
+    out.plans.push(SessionPlan {
+        id: "dsh".clone(), harness: "dsh".clone(), store: "".clone(),
+        root_pid: dsh_pid,
+        children: match dsh_pid { std.Option.Some(pid) => descendants_of(procs, pid), std.Option.None => Vec.new<u32>() },
+        logged_events: 0u64,
+    })
+    match dsh_pid {
+        std.Option.Some(_) => out.live_ids.push("dsh".clone()),
+        std.Option.None => out.ended_ids.push("dsh".clone()),
+    }
+    out
+}
+
+fn pairs_of(st: LaunchdState) -> Vec<(u32, str)> {
+    st.running_pairs.clone()
+}
+
