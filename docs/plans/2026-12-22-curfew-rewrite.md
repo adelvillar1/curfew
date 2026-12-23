@@ -1281,3 +1281,10 @@ Commits: `36b12c0` (KI-64), `8e4cee2` (KI-46), `88e3f9a` (KI-30), `25970b5` (KI-
 - **KI-30 CLI e2e:** failed apply `exit=1`, journal `[('intent','d-temp','')]`; recovery `exit=0`, journal closes `recovered:deleted` then `already-gone`; `tests/cli_failure_e2e.py` committed.
 - **KI-18:** UTC labels documented as deliberate (`std.time` UTC only; no localtime_r binding); Disk holder line omitted because held items are Keep and excluded from Digest rows; residual gaps (SVG icons, ⌘K text filter, byte-budget truncation, headless UI tests) remain.
 - Docs updated: TECHNICAL §6/§8. No real sweep/uninstall/reap; no contract/mockup edits.
+
+## Post-completion burn-down B2 — 2026-12-23 (ledger disposition + measurements)
+
+- **Real dry-run (KI-25):** `./build/curfew sweep --dry-run` on this Mac → exit 0, full plan printed (Reclaim rows from `disk.temp_precedence`), footer `dry-run: no journal written (.../v2/journal.jsonl)`; no journal written. No real `--yes` sweep run.
+- **First-paint measurement (KI-63):** app launch→window-visible (`~/.hermes/cache/scratch/firstpaint.py`, winall 25 ms poll, QA fixture corpus, scan 0 ms) = **327.6 / 315.8 / 295.2 ms**, median **315.8 ms**; includes process start, not a pure from-snapshot paint; spec §8 approximated, not isolated. No code change.
+- **Ledger disposition summary added at top of `docs/known-issues.md`:** 64 KIs — **30 fixed, 4 verified/resolved, 24 accepted/documented, 6 open**. Open: KI-9 (Medium, live-held whole-root rule decision), KI-16 (Low, tick auto-refresh unverified), KI-18 (Low, residual UI gaps), KI-19 (Low, narrow ellipsis), KI-32 (Low, truncation family), KI-53 (Low, NO_COLOR/tab/auto-refresh wording).
+- **Burn-down A+B1+B2 totals:** 10 KIs fixed/closed (KI-35, 36, 47, 54, 64, 34, 20, 46, 30; KI-42 widened) + 2 verified (KI-25, KI-63); tests 111 → 114; docs README/FUNCTIONAL/TECHNICAL updated. Plan status stays `completed`.

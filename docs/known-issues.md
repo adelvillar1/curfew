@@ -1,5 +1,34 @@
 # Known issues
 
+## Burn-down status (2026-12-23)
+
+Totals: **64 KIs — 30 fixed, 4 verified/resolved, 24 accepted/documented, 6 open.** The rows below are the historical ledger; this summary is the current disposition.
+
+### Open (6)
+
+| KI | Sev | What remains | Why still open |
+| --- | --- | --- | --- |
+| KI-9 | Medium | Disk `live-held` applies to the whole root; one open file under `~/.cache/uv` flips 16.5 GB between Regenerable and Keep | Needs a product rule decision (scope the hold to the held subtree vs report holder without changing root verdict); not changed in burn-down |
+| KI-16 | Low | 3 s tick auto-refresh not exercised end-to-end (request/rescan paths are driven in QA) | Synthetic tick/input untested; Rescan click not driven |
+| KI-18 | Low | Residual UI gaps: no mockup SVG icons, ⌘K palette has no text filter, byte-budget truncation, no headless UI tests; UTC labels now documented as deliberate; Disk holder line omitted (held items are Keep-excluded) | UI polish/coverage; not blocking |
+| KI-19 | Low | Narrow-context ellipsis (drill tiles/list rules/frame names) | Display-only byte-budget ellipsis; readable totals/inspectors |
+| KI-32 | Low | Remaining truncation family (`Last action` ~24 chars, preview ids/paths, journal path lines); Sweep header fixed in M6b | Display-only; full text in inspector/modal |
+| KI-53 | Low | `NO_COLOR` not read; no Tab focus traversal/visible focus ring; auto-refresh is 3 s tick ×10 then doubling to ~120 s (not "every 3 s with backoff") | Spec §6.7 gaps; low product impact |
+
+### Fixed (30)
+
+KI-1, KI-2, KI-3, KI-5, KI-10, KI-15, KI-17, KI-20, KI-21, KI-30, KI-34, KI-35, KI-36, KI-39, KI-42, KI-44, KI-45, KI-46, KI-47, KI-48, KI-50, KI-51, KI-52, KI-54, KI-57, KI-58, KI-59, KI-60, KI-61, KI-64.
+
+### Verified / resolved by investigation (4)
+
+KI-23 (own no-follow delete; tests), KI-24 (restore conflict/recovery semantics; tests), KI-25 (real `sweep --dry-run` exit 0, no journal — see update row), KI-63 (first-paint measured 295–328 ms launch→window-visible on QA fixtures — see update row; from-snapshot isolation not claimed).
+
+### Accepted / documented (24)
+
+- Environment/tool facts: KI-7 (TCC denials named lower bound), KI-8 (macOS tool shapes), KI-14 (host media-cache wedge mitigated by named skip).
+- Decisions/trade-offs: KI-6 (host-conditional C1, owner-approved), KI-12 (parallelism exhausted), KI-13 (shallow rescan cache with `--fresh`/TTL), KI-28 (abstract verify model + tests), KI-37 (why/all edge semantics), KI-40 (exit precedence), KI-55 (CLI totals include RSS vs UI disk-only, documented), KI-49/KI-56 (packaging replacement behavior), KI-27 (`--store` documented; restore context minimal), KI-31 (QA-only env surface), KI-22 (fixture reap identity; QA live path), KI-33 (UI reap QA-spawned orphan only; real orphan needs witness), KI-26 (explicit selection; Review/app rules), KI-29 (lint advice), KI-11 (thin pre-witness attribution), KI-38 (why light collector 0.5 s), KI-43 (`all` O(n²) ordering, 0.4 s warm), KI-41 (subset of witr surface / unbounded summary), KI-4 (name_mismatch warning heuristic), KI-62 (1024 fold = scroll; synthetic scroll not drivable in QA).
+
+
 | ID | Found | Severity | What breaks | Where | How found |
 | --- | --- | --- | --- | --- | --- |
 | KI-1 | 2026-12-22 | High | Legacy `~/Applications/Curfew.app` occupies the default v2 app bundle name and path. Overwriting it would replace the shipped 0.2.1 menubar app (`dev.curfew.menubar`, `CurfewRepoPath=~/Projects/dev-mode`, built 2026-11-30). M0 packaged `~/Applications/Curfew-v2-spike.app` (`dev.curfew.spike`) to avoid it; M5/C8 must choose a distinct final name or explicitly retire the legacy app. | `~/Applications/Curfew.app/Contents/Info.plist`; M0 bundle `~/Applications/Curfew-v2-spike.app` | `plutil -p` on both Info.plist files during M0 packaging; `ls -ld ~/Applications/Curfew*.app` |
@@ -109,3 +138,5 @@
 | KI-46 update (B1) | 2026-12-23 | Low | **Resolved in `8e4cee2`:** Hermes osascript gateway helper folds under Hermes Agent app root when both are roots (fallback stays root if app root absent); bare omp CLI remains a legitimate root; `__omp_worker*` never; FILE_MAX_BYTES append cap now tested end to end (8 MiB refused, file bounded). Live TempDir: Roots 5 (was 6), osascript 87719 root "" root_pid 33254 depth 1; tests 7 witness pass. | `packages/curfew.witness/{parse,sampler}.blood`, `tests/witness_tests.blood` | live `witness --once --store T --json`; tests |
 | KI-30 update (B1) | 2026-12-23 | Low | **Resolved in `88e3f9a`:** read-only target dir hard failure leaves intent open, exit 1; recovery apply exits 0 and closes (`recovered:deleted`, then `already-gone`); exec test + committed `tests/cli_failure_e2e.py` pin it. | `tests/exec_tests.blood`, `tests/cli_failure_e2e.py` | python e2e; `blood test -k KI-30` |
 | KI-18 update (B1) | 2026-12-23 | Low | `fmt_hm`/`fmt_day` UTC is documented as deliberate (`std.time` UTC only; no localtime_r binding added — local time stays deferred). Disk `held open by` line not added because held disk items are `disk.protected:live-held` → Keep → excluded from Digest rows, so no selectable row carries holders (Processes inspector lists holders). Remaining KI-18 gaps: SVG icons absent, ⌘K palette no text filter, byte-budget truncation, no headless UI tests. | `TECHNICAL-DOCUMENTATION.md` §8; `packages/curfew.app/*` | doc read; code read |
+| KI-25 update (burn-down B2) | 2026-12-23 | Low | **Verified on the real Mac:** `./build/curfew sweep --dry-run` → exit 0, full plan printed (Reclaim rows from `disk.temp_precedence`), footer `dry-run: no journal written (.../v2/journal.jsonl)`, no journal written. Real scan/cache side effect stands (KI-13); no real `--yes` sweep was run. | `packages/curfew.cli/main.blood` | live dry-run run 2026-12-23 |
+| KI-63 update (burn-down B2) | 2026-12-23 | Low | **Measured:** app launch→window-visible (winall 25 ms poll, QA fixture corpus, scan 0 ms) = **327.6 / 315.8 / 295.2 ms** (median 315.8 ms). Includes process start and is not a pure from-snapshot paint; spec §8 `first paint <300 ms from snapshot` is therefore approximated, not isolated. No code change. | `packages/curfew.app/main.blood`, spec §8 | `~/.hermes/cache/scratch/firstpaint.py` output |
