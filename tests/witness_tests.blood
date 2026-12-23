@@ -184,6 +184,42 @@ test "witness: omp worker daemon stays Review with Observed evidence" {
     assert d.origin == "omp" && d.confidence is .Observed
 }
 
+test "witness: KI-46 hermes osascript gateway folds under the Hermes app root; bare omp stays a root; append cap" {
+    let home = "/Users/x"
+    let main_cmd = "/Applications/Hermes Agent.app/Contents/MacOS/Hermes Agent"
+    let gw_cmd = "/usr/bin/osascript -l JavaScript -e ObjC.import(\"stdlib\"); const status=$.system(\"exec '/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes' --run-module hermes_cli.stderr_timestamp\")"
+    assert curfew.witness.harness_of(main_cmd.clone(), "".clone(), "".clone(), home.clone()) == "hermes"
+    assert curfew.witness.harness_of(gw_cmd.clone(), "ai.hermes.gateway".clone(), "/Users/x/.hermes".clone(), home.clone()) == "hermes"
+    assert curfew.witness.hermes_canonical_main(main_cmd.clone())
+    assert !curfew.witness.hermes_canonical_main(gw_cmd.clone())
+    assert curfew.witness.hermes_gateway_helper(gw_cmd.clone())
+    assert !curfew.witness.hermes_gateway_helper(main_cmd.clone())
+    // bare `omp` CLI is a legitimate omp session root; the worker daemon is a helper
+    assert curfew.witness.harness_of("omp".clone(), "".clone(), "/Users/x/Projects/jobhound".clone(), home.clone()) == "omp"
+    assert curfew.witness.harness_of("__omp_worker_js_eval_process".clone(), "".clone(), "/private/tmp".clone(), home.clone()) == ""
+
+    let rows = Vec.new<curfew.witness.PsRow>()
+    rows.push(curfew.witness.PsRow { pid: 100u32, ppid: 1u32, uid: 501u32, start: "s100".clone(), cmd: main_cmd.clone() })
+    rows.push(curfew.witness.PsRow { pid: 200u32, ppid: 1u32, uid: 501u32, start: "s200".clone(), cmd: gw_cmd.clone() })
+    rows.push(curfew.witness.PsRow { pid: 300u32, ppid: 200u32, uid: 501u32, start: "s300".clone(), cmd: "/opt/python -P -c import hermes".clone() })
+    rows.push(curfew.witness.PsRow { pid: 400u32, ppid: 1u32, uid: 501u32, start: "s400".clone(), cmd: "omp".clone() })
+    let roots = Map.new<u32, str>()
+    roots.insert(100u32, "hermes".clone())
+    roots.insert(200u32, "hermes".clone())
+    roots.insert(400u32, "omp".clone())
+    let (folded, links) = curfew.witness.fold_gateway_roots(rows.clone(), roots.clone())
+    assert folded.len() == 2u64
+    assert (folded.lookup(100u32) ?? "") == "hermes"
+    assert (folded.lookup(400u32) ?? "") == "omp"
+    assert folded.lookup(200u32) is .None
+    assert links.len() == 1u64 && links[0].pid == 200u32 && links[0].to == 100u32
+    // main absent: the gateway must stay a root so its subtree is still observed
+    let only = Map.new<u32, str>()
+    only.insert(200u32, "hermes".clone())
+    let (kept, klinks) = curfew.witness.fold_gateway_roots(rows.clone(), only.clone())
+    assert kept.len() == 1u64 && kept.lookup(200u32) is .Some(_) && klinks.len() == 0u64
+}
+
 test "witness: retention prune drops old day files and ledger entries; file cap" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("m5b1-prune")?
@@ -216,6 +252,19 @@ test "witness: retention prune drops old day files and ledger entries; file cap"
         assert !curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES - 100u64, 50u64)
         assert curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES - 100u64, 150u64)
         assert curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES + 1u64, 10u64)
+
+        // cap path exercised end to end: append at FILE_MAX_BYTES is refused and the
+        // day file stays bounded; a fresh file takes its first line
+        let dayfile = "${dir}/${curfew.witness.day_file_name(now)}"
+        let big = "a".repeat(curfew.witness.FILE_MAX_BYTES)
+        let _ = std.sys.Fs.write_atomic(dayfile.clone(), std.bytes.of_str(big.clone()))?
+        let capped = curfew.witness.append_line(dir.clone(), now, "{\"x\":1}\n".clone())
+        assert capped.ok && !capped.appended && capped.capped && capped.bytes == curfew.witness.FILE_MAX_BYTES
+        let sz = std.sys.Fs.lstat(dayfile.clone())?
+        assert sz.len == curfew.witness.FILE_MAX_BYTES
+        let fresh = "${td.path()}/w-cap-fresh"
+        let ap = curfew.witness.append_line(fresh, now, "line\n".clone())
+        assert ap.ok && ap.appended && !ap.capped && ap.bytes == 5u64
     }
 }
 

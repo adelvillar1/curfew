@@ -235,6 +235,26 @@ pub fn capture(prev: WLedger, now: u64, home: str) -> CaptureRes needs { std.sys
         }
     }
 
+    // Hermes launchd osascript gateway helpers are attributed to the Hermes
+    // Agent app root instead of being their own top-level session roots
+    // (KI-46); the helper's subtree is reached from the main root.
+    let (folded_roots, gw_links) = fold_gateway_roots(rows.clone(), root_harness_map.clone())
+    root_harness_map = folded_roots
+    for l in gw_links.clone() {
+        if root_harness_map.contains(l.pid) { continue }
+        let cur = match child_map.lookup(l.to) {
+            .Some(v) => v.clone(),
+            .None => Vec.new<u32>(),
+        }
+        let has = false
+        for k in cur.clone() { if k == l.pid { has = true } }
+        if !has {
+            let nx = cur.clone()
+            nx.push(l.pid)
+            child_map.insert(l.to, nx)
+        }
+    }
+
     // tracked: all roots first (never dropped by the cap), then descendants by
     // ppid closure, then previously seen survivors of a known root (reparented
     // after their root exited are still attached to the observed root).

@@ -293,6 +293,60 @@ pub fn harness_of(command: str, label: str, cwd: str, home: str) -> str {
     "".clone()
 }
 
+/// True when a command is the Hermes launchd `osascript -l JavaScript` gateway
+/// helper (it invokes the Hermes Agent payload from launchd), not the Hermes
+/// Agent app main process. The helper is a helper: never its own session root.
+pub fn hermes_gateway_helper(command: str) -> bool {
+    let toks = split_ws(command.clone())
+    if toks.len() == 0u64 { return false }
+    if basename(toks[0].clone()) != "osascript" { return false }
+    if !command.contains("JavaScript") { return false }
+    command.contains("Hermes Agent.app") || command.contains("/.hermes/")
+}
+
+/// True for the Hermes Agent app main binary (`.../Hermes Agent.app/Contents/MacOS/Hermes Agent`;
+/// the app name has a space, so this checks the path substring rather than a token).
+pub fn hermes_canonical_main(command: str) -> bool {
+    command.contains("Hermes Agent.app/Contents/MacOS/Hermes Agent")
+}
+
+/// One synthetic parent edge: `pid` is re-homed under root `to`.
+@derive(Eq)
+pub struct RootLink {
+    pid: u32 = 0
+    to: u32 = 0
+}
+
+/// Re-home Hermes launchd osascript gateway helpers under the Hermes Agent app
+/// root when both are roots: the gateway is attributed to the Hermes root, not
+/// counted as its own top-level session root. Returns the pruned root map and
+/// the helper→main adjacency edges the descendant walk follows. When no Hermes
+/// app root is present the helper stays a root (its subtree is still observed).
+/// Bare `omp` CLI processes are legitimate omp sessions and stay roots.
+pub fn fold_gateway_roots(rows: Vec<PsRow>, roots: Map<u32, str>) -> (Map<u32, str>, Vec<RootLink>) {
+    let out = Map.new<u32, str>()
+    let links = Vec.new<RootLink>()
+    let main_pid = 0u32
+    for r in rows.clone() {
+        if main_pid == 0u32 && (roots.lookup(r.pid) ?? "") == "hermes" && hermes_canonical_main(r.cmd.clone()) {
+            main_pid = r.pid
+        }
+    }
+    for r in rows.clone() {
+        match roots.lookup(r.pid) {
+            .Some(h) => {
+                if h == "hermes" && main_pid != 0u32 && hermes_gateway_helper(r.cmd.clone()) {
+                    links.push(RootLink { pid: r.pid, to: main_pid })
+                } else {
+                    out.insert(r.pid, h.clone())
+                }
+            }
+            .None => ()
+        }
+    }
+    (out, links)
+}
+
 /// Sanitize a command for the sample file: control bytes become spaces, capped
 /// at CMD_CAP bytes on a UTF-8 boundary.
 pub fn clean_cmd(s: str) -> str {
