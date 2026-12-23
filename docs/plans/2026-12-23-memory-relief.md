@@ -282,3 +282,131 @@ Date: 2026-12-23 (CST). Scope: **M2 only** — read-only Memory view in `curfew.
 - **Tests unable to import `curfew.app`** (app is native UI, tests workspace has no app dep): view derivations are pure functions in `curfew.memory/view.blood` (unit-tested), while app wiring/copy/fixture loading is pinned by source-safety tests (forbidden tokens + required markers) and the model/scan tests.
 - **New KIs (Low, accepted)**: KI-108 fixture rail vs Memory history mismatch, KI-109 footer/5th row below 1022 fold, KI-110 inspector wraps + top-5 display cap, KI-111 atlas independent-measure normalization / tiny sliver, KI-112 fixture pids missing from corpus for Inspect in Processes. None fixed here.
 - **Remaining for M3/M4/M5**: M3 restart actions/modal/guards/journal (KI-97/KI-99/KI-112 relevant), M4 advisor card/client/cache, M5 docs/feature/README/reviewer/package/install; mockup PNG recapture; 40/40 vision read of the non-Memory cells in the reviewer pass.
+
+## Evidence — M3
+
+Date: 2026-12-23 (CST). Scope: **M3 only** — restart app/service execution in `curfew.exec` (guards, preview → journal intent → act → verify → outcome), `curfew restart app|service` CLI, Memory view restart affordances + preview modal, QA fixture snapshot for restart previews, injected-runner tests, real TempDir dummy-app e2e, captures + vision reads. **Not in this pass:** M4 AI advisor/card/client, M5 docs/feature/README/reviewer/package/install, witness changes, startup/MCP behaviour or docs, memory plan status (plan stays `active`). Started from `8ceda73` (clean main, 221/221); code commits `5d193a3`, `1e31da5`, `b4d6878`; this Evidence + KI rows are in the docs commit that follows (tree clean, 230/230).
+
+**Commit-message correction (reported, not rewritten):** the message of `5d193a3` says "13 restart tests; 234 tests". The real count at that commit is **9 new tests in `tests/restart_tests.blood`** (`grep -c '^test "' tests/restart_tests.blood` → 9) and **230 total** (`blood test` below). `blood test -k restart` picks **13** because four pre-existing tests also carry "restart" in their names; that is the source of the wrong number. History is not rewritten; the counts in this Evidence are the measured ones.
+
+**Files**
+
+- `packages/curfew.exec/restart.blood` (new, ~950 lines) — restart actions. `RestartTools` service (`run` bounded 5 s absolute-path spawn, `snap`, `sleep_ms`) + `LiveRestartTools` layer (`/bin/ps -axo pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command= -ww`, `/bin/launchctl list`); `restart_snap_from_text`, `restart_fixture_snap` (`<dir>/ps.txt` + `launchctl_list.txt`), `restart_fixture_meta` (`apps.txt`); `rst_proc_bundle`, `rst_ancestors`, `rst_left`, `rst_new_pid`, `rst_new_rss`, `rst_row_pid`; `restart_app_static_block`, `restart_app_ui_block`, `restart_service_ui_block`, `rst_is_curfew`, `rst_is_hermes`; `restart_plan_from_snap` (pure: snapshot + metas + my_pid), `restart_plan` (live: snapshot, target-shaped `plutil` metadata read, bundle-on-disk guard), `restart_apply` (journal intent → graceful quit / kickstart → bounded poll → verify → journal outcome), `restart_action_exit_code`. Constants: `RST_QUIT_WAIT_SECS 8`, `RST_OPEN_WAIT_SECS 10`, `RST_KICK_WAIT_SECS 8`, `RST_POLL_MS 250`, `RST_RSS_SAMPLE_MS 3000`, `RST_META_CAP 32`. No SIGKILL, no `/bin/kill`, no `sudo`, no root, no network, no model.
+- `packages/curfew.exec/package.blood` — `curfew.memory` dep (bundle-root/name + `mem_info_fields`).
+- `packages/curfew.cli/restart.blood` (new) + `packages/curfew.cli/main.blood` — `render_restart_action`, usage lines, `run_restart` (dry-run default, `--dry-run|--yes` conflict → 4, inventory flags rejected, `--store`, `--json`), dispatch.
+- `packages/curfew.app/{state,load,main,draw,views4,modals,tokens}.blood` — `MsgKind.RestartAskApp/RestartAskProc/RestartConfirm`; state fields + `open_restart_ask`/`restart_ask_app_row`/`restart_ask_proc_row`/`mem_app_index_by_bundle`/`mem_service_label_for_pid`; `do_restart_plan` (fixture snapshot or live tools) and `do_restart_apply` (live only); `qa_open_restart`, `CURFEW_QA_RESTART` / `CURFEW_QA_MEM_APP` / `CURFEW_QA_MEM_PROC`; inspector `Restart <App>…` button; Top-processes `Restart` column (`Restart app…` / `Restart service…` / `Inspect only` / block word); `restart_modal_overlay` (title, meta, pids/count/RSS/oldest, unsaved-work box, warnings, numbered commands, `Not reversible`, guard, notes, fixture note, outcome); `restart_block_word`/`restart_block_reason`.
+- `tests/restart_tests.blood` (new, 9 tests) — `SimRestartTools` file-backed simulator (ps/launchctl/apps; no real osascript/open/kickstart), guard matrix (apps + services), fixture snapshot/meta, dry-run no journal, graceful apply verified, still-running timeout, Apple Events denial/quit-fail/open-fail/no-new-pid, service kickstart new-pid/idle/still-running/denied/failed/guard-refusal-no-journal, PID-reuse + unreadable journal, source safety.
+- `tests/memory_view_tests.blood` — M2 source-safety test rewritten for M3 (restart buttons are pure messages; no exec planner/apply/FS/process in `views4`; tokens that are now legitimate prose/guard calls removed from the forbidden list).
+- `docs/known-issues.md`: KI-113..KI-117 plus KI-97/KI-99 update rows; summary recount.
+
+**Checks, builds, tests** (final tree `b4d6878` + docs)
+
+- `~/.blood/bin/blood check` → `ok: check` (at `5d193a3`, `1e31da5`, `b4d6878`; log `scratch/m3/m3-check.log`).
+- `~/.blood/bin/blood build curfew.main -o build/curfew` → `ok: built curfew.main -> build/curfew`; `~/.blood/bin/blood build curfew.app.main -o build/curfew-ui` → `ok: built curfew.app.main -> build/curfew-ui` (after the final UI edits).
+- Full `~/.blood/bin/blood test` **×2** → both `ok listed=0 picked=230 executed=162 passed=230 failed=0 skipped=0 refused=0 cached=68` (logs `scratch/m3/m3-full-run1.log`, `m3-full-run2.log`). Baseline 221 → **230 (+9 restart tests)**; all 221 existing tests green.
+- `BLOOD_NO_VERDICT_CACHE=1 ~/.blood/bin/blood test -k restart` → `picked=13 executed=13 passed=13 failed=0` (`m3-restart-k.log`).
+- `blood test -k "memory view"` → `picked=6 passed=6` (run before the final polish; the only change after it is copy).
+- No flakes observed (2 full runs + several `-k` runs). No real app/service restart in any test: the tests run through `SimRestartTools`; `restart_fixture_snap("fixtures/memory")` reads fixture text only.
+
+**Guard / refusal table (measured; the four `*` rows also observed live in CLI dry-runs — see below)**
+
+| Target | Refusal | Exit |
+| --- | --- | --- |
+| caller uid 0 | `refused:root-not-allowed` | 4 |
+| empty target / bad kind | `refused:invalid-target` | 4 |
+| snapshot unavailable (`ps` empty) | `refused:snapshot-unavailable` | 5 |
+| no running app matches | `refused:not-found` | 2 |
+| two running apps match | `refused:multiple-matches` | 4 |
+| bundle path not on disk (live) | `refused:bundle-missing` | 4 |
+| Curfew app (`dev.curfew.app`, `Curfew.app`, `Curfew`, `my_pid` inside the app) | `refused:protected-curfew-self` | 4 |
+| any target pid in Curfew's ancestor chain | `refused:protected-ancestor` | 4 |
+| app with a uid-0 process | `refused:root-not-allowed` | 4 |
+| app under `/System/Applications` or `/System/Library` (Finder, Dock, Stocks*) | `refused:protected-system` | 4 |
+| `com.apple.*` or Apple UI name (Notes, Control Center, …) | `refused:protected-apple` | 4 |
+| bundle without CFBundleIdentifier (Tiny; real Stocks before metadata) | `refused:no-bundle-id` | 4 |
+| unsafe bundle id | `refused:invalid-bundle-id` | 4 |
+| Hermes Agent, **not** an ancestor | allowed, with the explicit "quitting ends the Hermes conversations and gateway renderer; `ai.hermes.gateway` is never restarted" warning | 0 |
+| Hermes Agent in the ancestor chain (real Mac: `restart app "Hermes Agent"` right now) | `refused:protected-ancestor` (pid 87719) | 4 |
+| service label unsafe (`../evil`) | `refused:invalid-label` | 4 |
+| `ai.hermes.*`, `com.nousresearch.hermes*` (real: `ai.hermes.gateway`) | `refused:protected-hermes` | 4 |
+| `dev.curfew.*` | `refused:protected-curfew-self` | 4 |
+| `com.apple.*` | `refused:protected-apple` | 4 |
+| `application.*`, or a launchd pid that belongs to an app bundle | `refused:app-managed` | 4 |
+| label not in `launchctl list` (real: `com.example.nope`) | `refused:not-found` | 2 |
+| loaded with pid `-` | `refused:not-running` | 4 |
+| launchd pid missing from the process table | `refused:identity-mismatch` | 4 |
+| service pid uid 0 / another uid | `refused:root-not-allowed` / `refused:not-user-domain` | 4 |
+| service pid == this process / in ancestor chain | `refused:protected-curfew-self` / `refused:protected-ancestor` | 4 |
+| apply-time: osascript denied (Automation) | `refused:apple-event-denied` (result) | 3 |
+| apply-time: kickstart denied | `refused:permission-denied` | 3 |
+| apply-time: app still running after 8 s | `refused:still-running` (app left running, no kill) | 4 |
+| apply-time: no new pid after 10 s / job vanished | `failed:no-new-pid` / `failed:job-gone` | 1 |
+| apply-time: quit/open/kickstart failed | `failed:quit(exit N)` / `failed:open(exit N)` / `failed:kickstart(exit N)` | 1 |
+| journal unreadable / intent / outcome append failed | result `journal-unreadable` / `journal-intent-failed` / `journal-outcome-failed` | 5 |
+
+**Preview / plan document** (`RestartActionDoc`, JSON + modal): `Action` (`Restart`), `Mode` (`dry-run`/`applied`), `Target`, `Kind` (`app`/`service`), `App`, `BundleID`, `Path`, `Version`, `Label`, `Domain` (`gui/501/<label>`), `PIDs`, `Count`, `Rss` (summed), `OldestSecs`, `Commands`, `Warning`, `Warnings[]`, `Notes[]`, `Reversible` (always false), `ReversibleBy`, `Refused`, `Refusal`, `Reason`, `Ok`, `Verified`, `Result`, `OldPIDs`, `NewPIDs`, `NewRss`, `QID` (always `""` — a restart has no quarantine/restore), `JournalID` (`restart:app:<bundle>` / `restart:service:<label>`), `Journal`, `Errors[]`.
+
+**CLI proofs (real Mac, dry-run only, TempDir `--store`; store dir stayed empty, `ls` 0 entries after every run)**
+
+- `./build/curfew restart app Firefox --dry-run --json --store …` → exit 0, wall **0.139 s**; `App Firefox, BundleID org.mozilla.firefox, Path /Applications/Firefox.app, Version 162.0.1, PIDs [28328,28403,62913,72316,72625,76317,76320,76321,76323,76324,76326,76328,76337,76352,87524,87529] (16), Rss 1940226048, OldestSecs 215665, Commands ["/usr/bin/osascript -e 'tell application id \"org.mozilla.firefox\" to quit'", "/usr/bin/open -a /Applications/Firefox.app"]`, `Warning` = unsaved-work line, `Warnings` also `graceful quit only: no SIGKILL and no force-kill fallback — if the app does not exit within 8 s the restart is refused and the app is left running`, 5 notes.
+- Target resolution by name (`Firefox`), `app:org.mozilla.firefox` and `/Applications/Firefox.app` all return the same plan.
+- `restart service com.dsh.web --dry-run --json` → `Label com.dsh.web, Domain gui/501/com.dsh.web, Path /bin/bash, PIDs [1146], Rss 671744, OldestSecs 451192, Commands ["/bin/launchctl kickstart -k gui/501/com.dsh.web"]`, exit 0.
+- Refusals observed live: `Hermes Agent` → `refused:protected-ancestor`; `Finder`, `Dock`, `/System/Applications/Stocks.app` → `refused:protected-system`; `Not A Real App` → `refused:not-found`; `service ai.hermes.gateway` → `refused:protected-hermes`; `service application.org.mozilla.firefox.1…` → `refused:app-managed`; `service com.example.nope` → `refused:not-found`.
+- Exit codes observed: not-found **2**; `--dry-run --yes` conflict **4**; missing target **4**; bad kind `widget` **4**.
+- `curfew --help` lists `curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]` and `curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]` (whole usage block on stderr, KI-91 unchanged).
+- Two bugs found and fixed during this work (no KI needed, caught before commit): the live `ps` field list was missing `time=,stat=,tty=,sess=` (every app aggregated to nothing → `refused:not-found`), and the `plutil` metadata cap was applied in `ps` order (Firefox reported `refused:no-bundle-id`) → `rst_meta_of_snap` now selects candidate bundles by target shape, RSS-sorted, cap 32.
+
+**Apply semantics (injected runner, `tests/restart_tests.blood`)**
+
+- App: `osascript quit` → poll every 250 ms for every old pid to leave the table (8 s = 32 polls — asserted `sleeps == 32` in the still-running test) → only then `open -a <bundle>` → poll up to 10 s for a pid under the bundle that is not in the old set → best-effort 3 s RSS sample → journal outcome. `restarted:app` verified=true, `old_pids [2100,2101] → new_pids [9100]`.
+- Still-running: outcome `refused:still-running`, `open` never called, both old pids still running, no `/bin/kill`, journal outcome verified=false, a second apply journals a new pair (`seq 3,4`, balanced, 0 unresolved).
+- Apple Events denied (`-1743`) → `refused:apple-event-denied` exit 3, app untouched; quit failure → `failed:quit(exit 1)`; open failure → `failed:open(exit 1)`; open ok but no new pid → `failed:no-new-pid` (never claimed as restarted) — 4 intents + 4 outcomes in the journal, all `verified=false`.
+- Service: `kickstart -k gui/501/<label>` → new pid 9100 with `new_rss 80000 KiB`, outcome `restarted:service`; on-demand job that stops after kickstart → `restarted:service-idle` verified=true with the note "loaded with no running pid after kickstart (recorded as loaded, not running)"; no-op kickstart → `refused:still-running` exit 4; denied → `refused:permission-denied` exit 3; other failure → `failed:kickstart(exit 37)` exit 1; a guard-refused target never runs a command and creates no journal file.
+- PID reuse: `rst_new_pid` never accepts a pid from the old set; a launchd pid absent from `ps` is `refused:identity-mismatch`; unreadable journal → `journal-unreadable` exit 5, **no** command, journal file left byte-identical.
+- Journal records: `entry_id = restart:app:<bundle>` / `restart:service:<label>`, `action = Restart`, `seq` intent then `seq+1` outcome, `verified` on outcome, and the outcome's `plan` JSON carries the final doc (`OldPIDs`, `NewPIDs`, `NewRss`, `result`, `verified`, `mode: applied`); intent plan carries `OldPIDs`. Timestamps come from the records' `ts`. Dry-run writes nothing at all.
+
+**Real dummy-app e2e — PASS** (`scratch/m3/dummy_app_e2e.py`, log `scratch/m3/e2e-172949/e2e.log`; no real user app or service touched)
+
+- Plan deviation (KI-113): `osacompile` applets do not stay resident on this host — three attempts (`e2e-172734`, `e2e-172802`, `e2e-172831`) launched and died immediately (`log show`: launch then "Process death"; `ps` found no pid), and editing the applet's `Info.plist` invalidates its ad-hoc signature. The e2e therefore builds a minimal AppKit app in TempDir with `xcrun swiftc` (`LSUIElement`, no window, `NSApplication.run`, bundle id `com.curfew.test.dummy-app`, re-signed with `codesign --force --sign -`). Same proof as the plan's applet: a real LaunchServices app, real AppleEvent quit, real `open -a`.
+- `open -na` → pid **78073**. Dry-run: `ok=True refused=False pids=[78073] count=1`, store dir not created, pid unchanged after the dry-run.
+- Apply (`restart app com.curfew.test.dummy-app --yes --json`): exit 0, wall **4.8 s**, `result=restarted:app verified=True ok=True`, `old pids=[78073] new pids=[78163] new rss=60293120` (58 MB, sampled 3 s after reopen); after: running pids `[78163]`, old pid gone 1/1.
+- Journal (TempDir store, 2 lines): `seq=1 kind=intent entry=restart:app:com.curfew.test.dummy-app action=Restart result="" verified=False`; `seq=2 kind=outcome same entry action=Restart result=restarted:app verified=True`.
+- Protected control: `restart service ai.hermes.gateway --dry-run --json` → exit 4, `refused:protected-hermes`, store dir not created.
+- Cleanup killed only the dummy pid (`pids after kill: []`). No TCC/Automation denial occurred on this host in this session (osascript quit was permitted); a denial path is covered by the injected test (`refused:apple-event-denied`).
+
+**UI (Memory view + modal)**
+
+- Inspector: `Inspect in Processes` (unchanged) + `Restart <App>…` (primary, enabled when `restart_app_ui_block` returns ""); a blocked row shows a disabled button and the note `No restart — <Word> (restart guard)`; a protected row keeps the amber notice "Protected runtime (Hermes / Curfew) — shown for review; Curfew never restarts it and offers no restart action for it."
+- Top processes: last column renamed `Restart path` → `Restart`; app-owned rows get `Restart app…`, a shown launchd user service (`doc.services` pid match) gets `Restart service…`, standalone rows read `Inspect only`; the label of a service row appears in the process sub-line and its App/source cell reads `launchd`; blocked rows show the short block word instead of an enabled button. Table/app notes and the page foot note rewritten to describe the preview/confirm/journal/graceful-only behaviour (no AI copy; there is no AI card).
+- Modal (`restart_modal_overlay`): title `Restart <App|label>?`, meta (`app · <bundle> · N procs · RSS · oldest`, or `launchd user service · gui/501/<label> · pid N · RSS`), path/program line, pids line, unsaved-work box, extra warnings, numbered commands, `Not reversible`, full guard line (3 wrapped lines), notes (capped, `… and N more note`), fixture note, outcome block (`Done/Refused/Failed · result · verified · journal`, `pids old → new · new rss`), footer note + `Cancel` / `Restart <App>` (disabled + labelled `Preview only` in fixture mode). Protected/blocked targets render `Protected — <reason>` and a single `Close` button (no Confirm at all). Esc/scrim close; `CloseOverlay` and the Startup/MCP search guards know `restart_modal_open`; `RestartConfirm` requires the previewed non-refused plan, no fixture, not planning/busy/done, and an unblocked target.
+- QA surface (`CURFEW_FIXTURES` + `CURFEW_STORE` only): `CURFEW_QA_RESTART=app:<bundle id> | service:<label>` opens the modal without a click; `CURFEW_QA_MEM_APP=<n>` / `CURFEW_QA_MEM_PROC=<n>` (digits only) select Memory rows. Fixture planning reads `restart_fixture_snap/…_meta(<memory fixture dir>)` — no subprocess, no host path stat, no apply.
+
+**Captures (13 PNG + 13 `-s.png` + logs, `scratch/m3/`, script `capture_m3.py`, provenance `provenance.json`)**
+
+- Set: `m3-memory-{night,paper}-1280x880`, `m3-memory-{night,paper}-1024x768`, `m3-memory-tall-night-1280x1400` (window clamped to 1280×1022), `m3-memory-hermes-night-1280x880` (Hermes selected), `m3-restart-app-{night,paper}-1280x880`, `m3-restart-app-night-1024x768`, `m3-restart-service-{night,paper}-1280x880`, `m3-restart-protected-app-night-1280x880` (Hermes app), `m3-restart-protected-service-night-1280x880` (`ai.hermes.gateway`). All 13 `ok`; every run printed `entries: 0` for the TempDir store and `real_store_equal: True`; no apply flag, no osascript/open/launchctl call, the dummy app was not launched for captures.
+- **Vision reads — all 13 on the final capture set** (the 4 changed cells were re-read after the last two copy fixes; the others were read before them and their rendered content did not change):
+  - `m3-memory-night-1280x880` / `m3-memory-paper-1280x880`: 10-item nav with Memory 3rd (`54% free`); inspector buttons `Inspect in Processes` + blue `Restart Aurora…`, note "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm."; Top processes headers `PID · Process · App / source · RSS · Age · Flags · Restart`, row 3100 `omp … Inspect only`; no overlap/clipping inside panels; paper: amber copy legible (flagged "borderline, not colour-only"), `Inspect only` is the muted tiny style.
+  - `m3-memory-night-1024x768` / `m3-memory-paper-1024x768`: single stacked column, no horizontal overflow, Top apps full width (bundle id `com.nousresearch.hermes-bundled` no longer ellipsised at 1024), inspector + Top processes below the fold (KI-62/KI-109 family, unchanged from M2).
+  - `m3-memory-tall-night-1280x1400` (clamped 1280×1022): rows 3100 `Inspect only`, 2100 `Restart app…`, 3200 `launchd` + `Restart service…` (label `com.example.beacon-agent` in the sub-line), 2101 `Restart app…`; buttons fit the 148-pt column with no wrap or collision; the table note is below the fold.
+  - `m3-memory-hermes-night-1280x880`: protected notice as above, `Restart Hermes Agent…` **disabled**, note `No restart — Protected (restart guard)` fits on one line.
+  - `m3-restart-app-{night,paper}-1280x880` and `…-night-1024x768`: title `Restart Aurora?`; meta `app · com.example.aurora · 2 procs · 1.1 GB · oldest 94200s`; `path: /Applications/Aurora.app · version 4.2.1`; `pids 2100,2101 · 2 procs · 1.1 GB summed RSS · oldest 94200s`; unsaved-work box; `warning: graceful quit only: no SIGKILL and no force-kill fallback …`; `Commands (planned — this preview is the contract; no force-kill exists): 1. /usr/bin/osascript -e 'tell application id "com.example.aurora" to quit' 2. /usr/bin/open -a /Applications/Aurora.app`; `Not reversible — …`; the guard line in full over 3 lines (no `+N more line` cut); 4 notes + `… and 1 more note`; `Preview only — QA fixture data: the apply step is disabled …`; footer `Preview only — fixture data.` + disabled `Preview only` + enabled `Cancel`. At 1024 the modal (≈600×545) sits fully inside the window with both footer buttons visible and no clipping.
+  - `m3-restart-service-{night,paper}-1280x880`: title `Restart com.example.beacon-agent?`; meta `launchd user service · gui/501/com.example.beacon-agent · pid 3200 · 600 MB …` (ellipsised meta, intentional); `program: /usr/bin/node`; `pids 3200 · 1 proc · 600 MB summed RSS · oldest 6300s`; kill-and-restart warning; `graceful launchd stop+start only (kickstart -k) …`; command `/bin/launchctl kickstart -k gui/501/com.example.beacon-agent`; `Not reversible`; guard; 3 notes; fixture note; footer `Preview only` + `Cancel`; nothing clipped, paper contrast fine.
+  - `m3-restart-protected-app-night-1280x880`: `Restart Hermes Agent?`; meta `app · Hermes Agent · app:com.nousresearch.hermes-bundled` (no "planning the preview" claim); `Protected — Curfew never restarts Hermes (the app or its gateway service)`; body "No restart action is offered for this target: Curfew never restarts Hermes, itself, system apps or system services. Nothing is changed."; footer note `Protected — no action is offered; nothing is changed.` + single `Close`; **no Confirm/Restart button at all**.
+  - `m3-restart-protected-service-night-1280x880`: `Restart ai.hermes.gateway?`; meta `launchd user service · ai.hermes.gateway`; same protected notice/body; `Close` only.
+- Vision fixes applied in `1e31da5` and `b4d6878`: service App/source word `launchd` (was `launchd · com.e…`), Hermes block reason shortened, blocked-modal meta no longer says "planning the preview…", protected box no longer reads "Protected — Protected: …", guard wrap 2 → 3 lines so the guard is complete, `numer(…, "proc")` in the meta and pids lines (was "2 processs"/"2 process"), inspector block note shortened to fit.
+- **Not vision-read / not exercised:** the "Refused — <refusal>: <reason>" exec-doc modal branch has no fixture capture (KI-114); the UI `RestartConfirm` → apply → outcome state has no capture (KI-117); `CURFEW_QA_MEM_PROC` row selection was added but not captured. The 36 non-Memory view cells were not recaptured (M2 evidence; this pass changed only Memory view + modals + tokens).
+
+**Decisions / deviations for Steward**
+
+- **Dummy app tool**: `swiftc` Cocoa app instead of the plan's `osacompile` applet (KI-113); the safety proof (real app, real AppleEvent quit, real reopen, old pid gone, new pid verified, journal 2 lines, no real app touched) is unchanged.
+- **Hermes rule**: the exec planner allows a Hermes **app** restart only when it is not in Curfew's ancestor chain and always adds the explicit warning; in normal agent-launched Curfew it is an ancestor → `refused:protected-ancestor` (observed live). The Memory view still marks Hermes `Protected` and never offers the action (its `Protected` notice and disabled button), matching plan §3's "shown, not acted on".
+- **`protected_row` is a UI guard, not a planner rule**: `restart_app_ui_block` refuses Hermes/no-bundle-id/system/apple rows so the modal opens protected and no plan is computed; the planner independently re-checks every static rule plus pid/uid/ancestor.
+- **App source-safety boundary changed** (tests updated in place): `views4.blood` now calls the two pure `curfew.exec.restart_*_ui_block` functions; it still contains no planner, apply, process, FS, journal or network call.
+- **`QID` kept in the doc as `""`**, `Reversible` always false, `ReversibleBy` states that a restart has no restore entry (the brief listed QID; nothing is restorable).
+- **Fixture previews never stat host paths**: the bundle-on-disk guard lives in the live `restart_plan` wrapper, not in `restart_plan_from_snap`.
+- **`restart_modal_meta`** no longer shows "planning the preview…" for a blocked target; a `RestartActionDoc` with empty `Action` is only treated as "planning" when the modal is not blocked.
+- **New KIs (Low, accepted)**: KI-113 (osacompile not resident → Swift dummy app), KI-114 (exec `refused` modal state not capturable in fixture QA), KI-115 (launchd label truncation mitigated to `launchd` + sub-line), KI-116 (one plutil per candidate bundle in live planning), KI-117 (UI confirm→apply/outcome not exercised headlessly); KI-97/KI-99 update rows record the M3 guards.
+
+**Ledger recount** (`docs/known-issues.md`, updated in this pass): **117 rows (KI-1..KI-117) — 40 fixed, 4 verified/resolved, 56 listed accepted/documented, 17 table-only (KI-68..KI-84), 0 open** (40 + 4 + 56 + 17 = 117; the section header that still said "46 listed" was stale since M1 and now says 56/73).
+
+**Remaining for M4/M5** (not started): M4 `curfew.advise` + alternatives card (provider client, redaction, schema, cache, errors, stub-server tests), M5 docs (DESIGN/FUNCTIONAL/TECHNICAL/feature/README), CLI goldens/docs, reviewer SHIP, package/install, 40/40 vision read of the non-Memory cells, mockup PNG recapture, memory plan completion (status stays `active`).
