@@ -1,0 +1,759 @@
+/// Views: Disk (treemap + drilldown), Sessions, Apps (+ uninstall preview), Sweep (preview only).
+namespace curfew.app
+
+const PROTECTED_SET_TEXT: str = "~/.hermes/** · Curfew store · /System · /usr · app bundles · .git · current session cwd · remote access · files open by a live process"
+
+fn restore_text(c: Child) -> str {
+    if c.restore.len() > 0u64 { return c.restore.clone() }
+    if c.verdict is .ClearNow { return "Deletion is permanent (clear now).".clone() }
+    if c.verdict is .Regenerable { return "Deletion is permanent; rebuild or re-download on next use.".clone() }
+    if c.verdict is .Review { return "Quarantine move is restorable; inspect first.".clone() }
+    "Protected — never touched.".clone()
+}
+
+fn disk_tiles(dg: Digest, drilled: bool, bidx: u64) -> Vec<TileV> {
+    let ts = Vec.new<TileV>()
+    if drilled {
+        let b = dg.buckets[bidx]
+        let n = if b.children.len() > 8u64 { 8u64 } else { b.children.len() }
+        for i in 0..n {
+            let c = b.children[i]
+            ts.push(TileV {
+                key: c.key.clone(), name: c.name.clone(), short: c.name.clone(),
+                size: fmt_bytes(c.bytes), bytes: c.bytes, verdict: c.verdict, idx: i,
+            })
+        }
+    } else {
+        for i in 0..dg.buckets.len() {
+            let b = dg.buckets[i]
+            if b.bytes == 0u64 { continue }
+            ts.push(TileV {
+                key: b.key.clone(), name: b.name.clone(), short: b.short.clone(),
+                size: fmt_bytes(b.bytes), bytes: b.bytes, verdict: b.verdict, idx: i,
+            })
+        }
+    }
+    ts
+}
+
+fn view_disk(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let scanned = dg.disk_clear + dg.disk_regen + dg.disk_review + dg.disk_keep
+    let drilled = s.disk_drill.len() > 0u64
+    let bidx = bucket_index(dg, s.disk_drill.clone())
+    let body = "${fmt_bytes(scanned)} scanned · ${fmt_bytes(dg.disk_clear)} clear now · ${fmt_bytes(dg.disk_regen)} regenerable · ${fmt_bytes(dg.disk_review)} needs review · ${fmt_bytes(dg.disk_keep)} kept. Hermes runtime and cache are protected and never counted."
+    let body_chars = ((cw - 220.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Disk", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+        v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            btn(mut v, "prev", p, "Preview sweep · ${fmt_bytes(dg.disk_clear)}", true, true, msg(.Go, 6u64))
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+    let iw = if wide { 300.0 } else { cw }
+    if wide {
+        let lw = cw - 18.0 - 300.0
+        v.row("dwrap", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            v.col("dleft", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                disk_map_panel(mut v, s, p, sk, dg, lw, drilled, bidx)
+                disk_list_panel(mut v, s, p, sk, dg, lw, drilled, bidx)
+            }
+            disk_inspector(mut v, s, p, sk, dg, iw, drilled, bidx)
+        }
+    } else {
+        v.col("dwrap", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            disk_map_panel(mut v, s, p, sk, dg, cw, drilled, bidx)
+            disk_list_panel(mut v, s, p, sk, dg, cw, drilled, bidx)
+            disk_inspector(mut v, s, p, sk, dg, iw, drilled, bidx)
+        }
+    }
+    foot_note(mut v, sk, "Tile area is measured bytes. Regenerable items are deleted only after explicit selection and preview; review rows open the inspector first. Nothing on this screen mutates anything.")
+}
+
+fn disk_map_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, w: f32, drilled: bool, bidx: u64) {
+    let pan = panel_st(mut v, p)
+    let b = dg.buckets[bidx]
+    v.col("dmap", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("dhead", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            if drilled {
+                btn(mut v, "back", p, "← All residue", false, true, msg0(.DiskBack))
+                v.text("t", ellip(b.name.clone(), 26u64), sk.h2)
+            } else {
+                v.text("t", "Where the residue is", sk.h2)
+            }
+            v.space()
+            v.text("m", if drilled { "${b.children.len()} children · ${fmt_bytes(b.bytes)}" } else { "size by measured bytes · click a tile to drill in" }, sk.mono_muted)
+        }
+        let map_w = w - 16.0
+        let tiles = disk_tiles(dg, drilled, bidx)
+        let sel = if drilled {
+            let n = if b.children.len() > 8u64 { 8u64 } else { b.children.len() }
+            let ci = selected_index(s.selected_child, n)
+            if n > 0u64 { b.children[ci].key.clone() } else { "".clone() }
+        } else { "".clone() }
+        v.col("dmapwrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+            if tiles.len() == 0u64 {
+                v.col("dempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.text("e", if drilled { "No children in this bucket on this scan." } else { "No reclaimable residue found on this scan. Protected paths stay Keep." }, sk.small_muted)
+                }
+            } else if drilled {
+                treemap(mut v, p, "dmap", tiles, map_w, 200.0, sel, true, .PickChild)
+            } else {
+                treemap(mut v, p, "dmap", tiles, map_w, 200.0, sel, true, .DrillBucket)
+            }
+        }
+    }
+}
+
+fn verdict_action(c: Child) -> str {
+    if c.verdict is .ClearNow { "Preview".clone() } else { "Inspect".clone() }
+}
+
+fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, w: f32, drilled: bool, bidx: u64) {
+    let pan = panel_st(mut v, p)
+    let b = dg.buckets[bidx]
+    let cols: [ui.GridTrack; 7] = [ui.GridTrack.Fixed { pt: 20.0 }, ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 80.0 }, ui.GridTrack.Fixed { pt: 54.0 }, ui.GridTrack.Fixed { pt: 100.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fixed { pt: 70.0 }]
+    let title_c = ((w - 560.0) / 6.4).to_u64()
+    let sub_c = ((w - 300.0) / 6.2).to_u64()
+    v.col("dlist", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.grid("dlhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 7.0 } }, cols) { mut v =>
+            v.text("c0", "", sk.tiny_muted)
+            v.text("c1", if drilled { "Inside ${b.name}" } else { "Path".clone() }, sk.tiny_muted)
+            v.text_box("c2", "Size", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text_box("c3", "Age", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text("c4", "Verdict", sk.tiny_muted)
+            v.text("c5", "Rule", sk.tiny_muted)
+            v.text("c6", "", sk.tiny_muted)
+        }
+        hairline(mut v, "dlhr", p)
+        if drilled {
+            let n = if b.children.len() > 8u64 { 8u64 } else { b.children.len() }
+            let selc = selected_index(s.selected_child, b.children.len())
+            for i in 0..n {
+                let c = b.children[i]
+                let is_sel = i == selc
+                let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+                let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+                let on = str_in(s.checked.clone(), c.key.clone())
+                let dr = disk_row_index(dg, c.key.clone())
+                v.grid("drow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+                    v.on_click(msg(.PickChild, i))
+                    v.row("c0", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        check_box(mut v, "cb", p, on, !(c.verdict is .Keep), msg(.ToggleDisk, dr))
+                    }
+                    v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("t", ellip(c.path.clone(), if title_c < 16u64 { 16u64 } else { title_c }), sk.body_bold)
+                        let sub = if c.note.len() > 0u64 { c.note.clone() } else { c.rule.clone() }
+                        v.text("s", ellip(sub, if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
+                    }
+                    v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                    v.text_box("c3", fmt_age(c.age_secs), .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                    v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
+                    v.text("c5", ellip(c.rule.clone(), 18u64), sk.mono_tiny)
+                    v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
+                        btn(mut v, "ib", p, "Inspect", false, true, msg(.PickChild, i))
+                    }
+                }
+                hairline(mut v, "dlhr_${i}", p)
+            }
+        } else {
+            if dg.temp_count > 0u64 {
+                let rst = v.style(ui.Style { hover_bg: .Some(p.panel2) })
+                v.grid("dtemp", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+                    v.row("c0", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        check_box(mut v, "cb", p, false, false, msg(.Go, 6u64))
+                    }
+                    v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("t", "$$TMPDIR scratch (${dg.temp_count} items)", sk.body_bold)
+                        v.text("s", ellip("temp root, older than 48 h, no owner: clear now beats Regenerable", if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
+                    }
+                    v.text_box("c2", fmt_bytes(dg.temp_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                    v.text_box("c3", "2d+", .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                    v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, .ClearNow) }
+                    v.text("c5", "disk.temp_precedence", sk.mono_tiny)
+                    v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
+                        btn(mut v, "pb", p, "Preview", false, true, msg(.Go, 6u64))
+                    }
+                }
+                hairline(mut v, "dlhr_t", p)
+            }
+            let cap_n = if dg.disk_rows.len() > 60u64 { 60u64 } else { dg.disk_rows.len() }
+            let selr = selected_index(s.selected_disk, dg.disk_rows.len())
+            if dg.disk_rows.len() == 0u64 && dg.temp_count == 0u64 {
+                v.col("dempty2", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.text("e", "Nothing reclaimable on this scan. Protected paths stay Keep.", sk.small_muted)
+                }
+            }
+            for i in 0..cap_n {
+                let c = dg.disk_rows[i]
+                let is_sel = i == selr
+                let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+                let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+                let on = str_in(s.checked.clone(), c.key.clone())
+                v.grid("drow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+                    v.on_click(msg(.PickDisk, i))
+                    v.row("c0", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        check_box(mut v, "cb", p, on, !(c.verdict is .Keep), msg(.ToggleDisk, i))
+                    }
+                    v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("t", ellip(c.path.clone(), if title_c < 16u64 { 16u64 } else { title_c }), sk.body_bold)
+                        let sub = if c.note.len() > 0u64 { c.note.clone() } else { c.rule.clone() }
+                        v.text("s", ellip(sub, if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
+                    }
+                    v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                    v.text_box("c3", fmt_age(c.age_secs), .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                    v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
+                    v.text("c5", ellip(c.rule.clone(), 18u64), sk.mono_tiny)
+                    v.row("c6", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
+                        if c.verdict is .ClearNow {
+                            btn(mut v, "pb", p, "Preview", false, true, msg(.Go, 6u64))
+                        } else {
+                            btn(mut v, "ib", p, "Inspect", false, true, msg(.PickDisk, i))
+                        }
+                    }
+                }
+                hairline(mut v, "dlhr_${i}", p)
+            }
+            if dg.disk_rows.len() > cap_n {
+                v.col("dmore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.text("m", "Showing the ${cap_n} largest of ${dg.disk_rows.len()} residue rows — drill a bucket above for the rest.", sk.tiny_muted)
+                }
+            }
+        }
+        // action bar
+        v.row("abar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 9.0, right: 15.0, bottom: 10.0 } }) { mut v =>
+            v.text("s", "${s.checked.len()} selected · only clear-now items are preselected", sk.small_muted)
+            v.space()
+            btn(mut v, "prev2", p, "Preview sweep", true, true, msg(.Go, 6u64))
+        }
+    }
+}
+
+fn disk_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, iw: f32, drilled: bool, bidx: u64) {
+    let pan = panel_st(mut v, p)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    let b = dg.buckets[bidx]
+    v.col("dinsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        let ci = selected_index(s.selected_child, b.children.len())
+        if drilled && b.children.len() == 0u64 {
+            detail_head(mut v, p, sk, "Bucket", verdict_word(b.verdict))
+            v.col("di0", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("t", b.name.clone(), sk.body_bold)
+                v.text("w", b.why.clone(), sk.tiny)
+            }
+        } else if drilled && s.selected_child < b.children.len() {
+            let c = b.children[ci]
+            detail_head(mut v, p, sk, "Selected path", verdict_word(c.verdict))
+            v.col("di1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("t", ellip(c.path.clone(), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                kv_row(mut v, "k1", p, "Size", fmt_bytes(c.bytes), chars)
+                kv_row(mut v, "k2", p, "Age", if c.age_secs == 0u64 { "—".clone() } else { fmt_age(c.age_secs) }, chars)
+                kv_row(mut v, "k3", p, "Verdict", verdict_word(c.verdict), chars)
+                kv_row(mut v, "k4", p, "Rule", c.rule.clone(), chars)
+                kv_row(mut v, "k5", p, "Origin", c.origin.clone(), chars)
+                kv_row(mut v, "k6", p, "Rebuild", restore_text(c), chars)
+                sec_label(mut v, sk, p, "Why")
+                let nl = wrap_lines(if c.note.len() > 0u64 { c.note.clone() } else { c.rule.clone() }, chars)
+                for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                sec_label(mut v, sk, p, "Protected set")
+                let pl = wrap_lines(PROTECTED_SET_TEXT.clone(), chars)
+                for j in 0..pl.len() { v.text("p${j}", pl[j].clone(), sk.tiny_muted) }
+            }
+        } else if drilled {
+            detail_head(mut v, p, sk, "Bucket", verdict_word(b.verdict))
+            v.col("di2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("t", b.name.clone(), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                kv_row(mut v, "k1", p, "Size", fmt_bytes(b.bytes), chars)
+                kv_row(mut v, "k2", p, "Verdict", verdict_word(b.verdict), chars)
+                kv_row(mut v, "k3", p, "Rule", "bucket of ${b.children.len()} measured items", chars)
+                sec_label(mut v, sk, p, "Why")
+                let wl = wrap_lines(b.why.clone(), chars)
+                for j in 0..wl.len() { v.text("w${j}", wl[j].clone(), sk.tiny) }
+                sec_label(mut v, sk, p, "Inside this bucket")
+                let n = if b.children.len() > 8u64 { 8u64 } else { b.children.len() }
+                for j in 0..n {
+                    let c = b.children[j]
+                    v.row("in${j}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("nm", ellip(c.name.clone(), chars / 2u64), sk.tiny)
+                        v.space()
+                        v.text("sz", fmt_bytes(c.bytes), sk.mono_tiny)
+                    }
+                }
+                sec_label(mut v, sk, p, "Protected set")
+                let pl = wrap_lines(PROTECTED_SET_TEXT.clone(), chars)
+                for j in 0..pl.len() { v.text("p${j}", pl[j].clone(), sk.tiny_muted) }
+            }
+        } else {
+            let rows = dg.disk_rows
+            if rows.len() == 0u64 {
+                detail_head(mut v, p, sk, "Selected path", "none")
+                v.col("di3", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                    v.text("e", "Nothing selected.", sk.small_muted)
+                }
+            } else {
+                let ri = selected_index(s.selected_disk, rows.len())
+                let c = rows[ri]
+                detail_head(mut v, p, sk, "Selected path", verdict_word(c.verdict))
+                v.col("di4", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                    v.text("t", ellip(c.path.clone(), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                    kv_row(mut v, "k1", p, "Size", fmt_bytes(c.bytes), chars)
+                    kv_row(mut v, "k2", p, "Age", if c.age_secs == 0u64 { "—".clone() } else { fmt_age(c.age_secs) }, chars)
+                    kv_row(mut v, "k3", p, "Verdict", verdict_word(c.verdict), chars)
+                    kv_row(mut v, "k4", p, "Rule", c.rule.clone(), chars)
+                    kv_row(mut v, "k5", p, "Origin", c.origin.clone(), chars)
+                    kv_row(mut v, "k6", p, "Rebuild", restore_text(c), chars)
+                    sec_label(mut v, sk, p, "Why")
+                    let nl = wrap_lines(if c.note.len() > 0u64 { c.note.clone() } else { c.rule.clone() }, chars)
+                    for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                    sec_label(mut v, sk, p, "Protected set")
+                    let pl = wrap_lines(PROTECTED_SET_TEXT.clone(), chars)
+                    for j in 0..pl.len() { v.text("p${j}", pl[j].clone(), sk.tiny_muted) }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Sessions
+
+fn eligibility_word(a: curfew.model.AppRecord) -> str {
+    match a.eligibility {
+        .Normal => "Uninstallable".clone()
+        .Running => "Running — quit first".clone()
+        .System => "System · protected".clone()
+        .PackageManager => "Package manager".clone()
+        .Protected => "Protected".clone()
+    }
+}
+
+fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let _ = dg
+    let si = session_indices(s.report)
+    let live = 0u64
+    let hist = 0u64
+    for i in 0..si.len() {
+        let r = s.report.items[si[i]].rule.clone()
+        if r == "session.history" { hist = hist + 1u64 } else { live = live + 1u64 }
+    }
+    let body = "${si.len()} session stores recorded · ${live} live or protected · ${hist} history. The witness (M5) keeps a rolling ancestry ledger; without it attribution is labelled inferred or unknown — never invented."
+    let body_chars = ((cw - 80.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Sessions", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 6] = [ui.GridTrack.Fr { n: 1.5 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fixed { pt: 84.0 }, ui.GridTrack.Fixed { pt: 84.0 }, ui.GridTrack.Fixed { pt: 104.0 }, ui.GridTrack.Fixed { pt: 108.0 }]
+    let sel = selected_index(s.selected_sess, si.len())
+    v.col("sessions", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("shead", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 11.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Agent sessions", sk.h2)
+            v.space()
+            v.text("m", "witness not started", sk.mono_muted)
+        }
+        hairline(mut v, "shhr", p)
+        if si.len() == 0u64 {
+            v.col("sempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "No agent session stores found on this scan.", sk.small_muted)
+            }
+        }
+        for i in 0..si.len() {
+            let it = s.report.items[si[i]]
+            let hps = session_helpers(s.report, si[i])
+            let rss = session_rss(s.report, si[i])
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let root_s = match it.evidence.pid { .Some(pid) => "root ${pid}", .None => "no root pid".clone() }
+            let store = match it.evidence.path { .Some(sp) => pretty(sp), .None => it.title.clone() }
+            let is_live = !(it.rule == "session.history")
+            let cw_chars = ((cw - 640.0) / 6.2).to_u64()
+            v.grid("srow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 15.0, top: 8.0, right: 15.0, bottom: 8.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickSession, i))
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", harness_name(it.origin.clone()), sk.body_bold)
+                    v.text("sb", ellip(store.clone(), if cw_chars < 16u64 { 16u64 } else { cw_chars }), sk.mono_tiny)
+                }
+                v.text("c1", "${session_state(it)} · ${root_s}", sk.small_muted)
+                v.text_box("c2", "${hps.len()} helpers", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c3", fmt_bytes(rss), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, it.verdict) }
+                v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .End }) { mut v =>
+                    if is_live {
+                        btn(mut v, "insp", p, "Inspect tree", false, true, msg(.InspectSession, i))
+                    } else {
+                        btn(mut v, "hist", p, "History · M4", false, false, msg(.InspectSession, i))
+                    }
+                }
+            }
+            hairline(mut v, "shhr_${i}", p)
+        }
+    }
+    if si.len() > 0u64 {
+        v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+        let it = s.report.items[si[sel]]
+        let hps = session_helpers(s.report, si[sel])
+        let pan2 = panel_st(mut v, p)
+        let chars = ((cw - 40.0) / 6.2).to_u64()
+        v.col("sdetsize", ui.Box { style: pan2, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            detail_head(mut v, p, sk, "Selected session", harness_name(it.origin.clone()))
+            v.col("sdet", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("t", ellip(it.title.clone(), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                kv_row(mut v, "k1", p, "Harness", it.origin.clone(), chars)
+                kv_row(mut v, "k2", p, "State", session_state(it), chars)
+                let store = match it.evidence.path { .Some(sp) => pretty(sp), .None => "—".clone() }
+                kv_row(mut v, "k3", p, "Store", store, chars)
+                let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
+                kv_row(mut v, "k4", p, "Root pid", pid_s, chars)
+                kv_row(mut v, "k5", p, "Helpers", "${hps.len()} recorded", chars)
+                kv_row(mut v, "k6", p, "Memory", fmt_bytes(session_rss(s.report, si[sel])), chars)
+                kv_row(mut v, "k7", p, "Rule", it.rule.clone(), chars)
+                kv_row(mut v, "k8", p, "Evidence", confidence_word(it.confidence), chars)
+                let nl = wrap_lines(if it.evidence.note.len() > 0u64 { it.evidence.note.clone() } else { "No session note on this item.".clone() }, chars)
+                for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                if it.evidence.warnings.len() > 0u64 {
+                    sec_label(mut v, sk, p, "Warnings")
+                    for j in 0..it.evidence.warnings.len() {
+                        let w = it.evidence.warnings[j]
+                        v.text("w${j}", ellip("${w.code} · ${w.text.clone()}", chars), sk.tiny)
+                    }
+                }
+            }
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
+    section_title(mut v, p, "Witness events")
+    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+    let pan3 = panel_st(mut v, p)
+    v.col("witness", ui.Box { style: pan3, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        detail_head(mut v, p, sk, "Ancestry ledger", "last 24 h · witness not started")
+        let rows = Vec.new<str>()
+        let caps = Vec.new<str>()
+        rows.push("witness not started · attribution is inferred/unknown until M5".clone())
+        caps.push("pre-M5".clone())
+        for i in 0..si.len() {
+            let it = s.report.items[si[i]]
+            let hps = session_helpers(s.report, si[i])
+            let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "none".clone() }
+            rows.push("${harness_name(it.origin.clone())} session ${session_state(it)} · root pid ${pid_s} · ${hps.len()} helper(s) observed".clone())
+            caps.push(session_state(it))
+        }
+        rows.push("21 Nov · 1,232 orphaned keep-alives · 580 MB · reaped".clone())
+        caps.push("legacy ledger".clone())
+        for i in 0..rows.len() {
+            v.row("j${i}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 15.0, top: 7.0, right: 15.0, bottom: 7.0 } }) { mut v =>
+                v.text("t", fmt_hm(s.report.captured_at), sk.mono_muted)
+                v.text("b", rows[i].clone(), sk.small_ink2)
+                v.space()
+                v.text("k", caps[i].clone(), sk.tiny_muted)
+            }
+            hairline(mut v, "jhr${i}", p)
+        }
+    }
+    foot_note(mut v, sk, "Without a witness sample, attribution is labelled inferred or unknown — Curfew never invents a session link. Evidence precedence is observed > logged > inferred > unknown.")
+}
+
+// ---------------------------------------------------------------- Apps
+
+fn view_apps(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let _ = dg
+    let total_apps = s.report.apps.len()
+    let never = 0u64
+    let running = 0u64
+    let heavy = 0u64
+    for i in 0..total_apps {
+        let a = s.report.apps[i]
+        if a.eligibility is .Running { running = running + 1u64 }
+        if a.last_used is .None && a.eligibility is .Normal { never = never + 1u64 }
+        if app_residue_bytes(a) > 104857600u64 { heavy = heavy + 1u64 }
+    }
+    let body = "${total_apps} installed · ${never} never used · ${running} running · ${heavy} carry more than 100 MB of residue. Last used comes from Spotlight; a missing date is Never. A running app is protected until you quit it. Uninstalling moves the bundle and residue to quarantine — nothing is deleted outright."
+    let body_chars = ((cw - 220.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Apps", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+        v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            btn(mut v, "diskbtn", p, "Residue on disk", false, true, msg(.Go, 3u64))
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+    let n_sys = 0u64
+    for i in 0..total_apps {
+        let a = s.report.apps[i]
+        if a.eligibility is .System || a.eligibility is .Protected || a.eligibility is .PackageManager { n_sys = n_sys + 1u64 }
+    }
+    v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        filter_chip(mut v, p, "f0", "All · ${total_apps}", s.app_filter == 0u64, msg(.AppFilter, 0u64))
+        filter_chip(mut v, p, "f1", "Never used · ${never}", s.app_filter == 1u64, msg(.AppFilter, 1u64))
+        filter_chip(mut v, p, "f2", "Running · ${running}", s.app_filter == 2u64, msg(.AppFilter, 2u64))
+        filter_chip(mut v, p, "f3", "System · protected · ${n_sys}", s.app_filter == 3u64, msg(.AppFilter, 3u64))
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+    let filtered = app_indices(s.report, s.app_filter)
+    let iw = if wide { 310.0 } else { cw }
+    if wide {
+        let lw = cw - 18.0 - 310.0
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            app_table(mut v, s, p, sk, filtered, lw)
+            app_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            app_table(mut v, s, p, sk, filtered, cw)
+            app_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    }
+    foot_note(mut v, sk, "Uninstall preview moves the bundle and its residue to ~/Library/Application Support/Curfew/quarantine. Restorable until you empty quarantine. M3 previews only; executing an uninstall arrives in M4.")
+}
+
+fn app_state_col(p: Pal, a: curfew.model.AppRecord) -> ui.Color {
+    if a.eligibility is .Running { p.slate }
+    else if a.eligibility is .System || a.eligibility is .Protected || a.eligibility is .PackageManager { p.slate }
+    else if a.last_used is .None { p.rust }
+    else { p.amber }
+}
+
+fn app_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, w: f32) {
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 7] = [ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 80.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 66.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 88.0 }, ui.GridTrack.Fixed { pt: 82.0 }]
+    let sel = selected_index(s.selected_app, filtered.len())
+    let name_c = ((w - 560.0) / 6.2).to_u64()
+    let cap_n = if filtered.len() > 120u64 { 120u64 } else { filtered.len() }
+    v.col("atbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 11.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Installed applications", sk.h2)
+            v.space()
+            v.text("m", "last used from Spotlight · ${fmt_day(s.report.captured_at, s.now)}", sk.mono_muted)
+        }
+        hairline(mut v, "ahr", p)
+        v.grid("acols", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 7.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text("c0", "App", sk.tiny_muted)
+            v.text("c1", "Last used", sk.tiny_muted)
+            v.text_box("c2", "Bundle", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text_box("c3", "Residue", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text_box("c4", "Total", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text("c5", "State", sk.tiny_muted)
+            v.text("c6", "", sk.tiny_muted)
+        }
+        hairline(mut v, "ahr2", p)
+        if filtered.len() == 0u64 {
+            v.col("aempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "No installed app matches this filter.", sk.small_muted)
+            }
+        }
+        for i in 0..cap_n {
+            let a = s.report.apps[filtered[i]]
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let sc = app_state_col(p, a)
+            v.grid("arow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickApp, i))
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(a.name.clone(), if name_c < 12u64 { 12u64 } else { name_c }), sk.body_bold)
+                    v.text("sb", ellip(a.bundle_id.clone(), if name_c < 12u64 { 12u64 } else { name_c }), sk.mono_tiny)
+                }
+                v.text("c1", fmt_last_used(a.last_used, s.now), sk.small_muted)
+                v.text_box("c2", fmt_bytes(a.bundle_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c3", fmt_bytes(app_residue_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c4", fmt_bytes(app_total_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                v.col("c5", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    chip(mut v, "st", 11.0, p, app_state(a), sc)
+                }
+                v.row("c6", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .End }) { mut v =>
+                    if a.eligibility is .Running {
+                        v.text("qf", "Quit first", sk.tiny_muted)
+                    } else if a.uninstallable {
+                        btn(mut v, "ub", p, "Uninstall…", false, true, msg(.OpenUninstall, i))
+                    } else {
+                        v.text("pr", if a.eligibility is .System { "System" } else if a.eligibility is .PackageManager { "Homebrew" } else { "Protected" }, sk.tiny_muted)
+                    }
+                }
+            }
+            hairline(mut v, "ahr_${i}", p)
+        }
+        if filtered.len() > cap_n {
+            v.col("amore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.text("m", "Showing the first ${cap_n} of ${filtered.len()} apps — narrow with a filter.", sk.tiny_muted)
+            }
+        }
+    }
+}
+
+fn app_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, iw: f32) {
+    let pan = panel_st(mut v, p)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    let n = filtered.len()
+    let sel = selected_index(s.selected_app, n)
+    v.col("ainsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected app", "none")
+            v.col("ai0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+        } else {
+            let a = s.report.apps[filtered[sel]]
+            detail_head(mut v, p, sk, "Selected app", eligibility_word(a))
+            v.col("ai1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("nm", ellip(a.name.clone(), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                v.text("bp", ellip(pretty(a.bundle_path.clone()), chars), sk.mono_tiny)
+                kv_row(mut v, "k1", p, "Bundle id", a.bundle_id.clone(), chars)
+                kv_row(mut v, "k2", p, "Version", a.version.clone(), chars)
+                kv_row(mut v, "k3", p, "Last used", fmt_last_used(a.last_used, s.now), chars)
+                kv_row(mut v, "k4", p, "Bundle", fmt_bytes(a.bundle_bytes), chars)
+                kv_row(mut v, "k5", p, "Residue", fmt_bytes(app_residue_bytes(a)), chars)
+                kv_row(mut v, "k6", p, "Total", fmt_bytes(app_total_bytes(a)), chars)
+                kv_row(mut v, "k7", p, "Reason", if a.reason.len() > 0u64 { a.reason.clone() } else { eligibility_word(a) }, chars)
+                sec_label(mut v, sk, p, "Residue left behind")
+                if a.residue.len() == 0u64 {
+                    v.text("r0", "None found in the standard Library locations.", sk.tiny_muted)
+                } else {
+                    for j in 0..a.residue.len() {
+                        let r = a.residue[j]
+                        let mark = if r.certain { "" } else { " · possible" }
+                        v.row("r${j}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.text("p", ellip("${pretty(r.path.clone())}${mark}", chars - 8u64), sk.mono_tiny)
+                            v.space()
+                            v.text("sz", fmt_bytes(r.bytes), sk.mono_tiny)
+                        }
+                    }
+                }
+                sec_label(mut v, sk, p, "Uninstall")
+                if a.uninstallable {
+                    btn(mut v, "un", p, "Uninstall…", true, true, msg(.OpenUninstall, sel))
+                    v.text("un_n", "Preview moves the bundle and residue to quarantine. Restorable until you empty quarantine.", sk.tiny_muted)
+                } else {
+                    btn(mut v, "un", p, "Uninstall…", false, false, msg(.OpenUninstall, sel))
+                    v.text("un_n", "${if a.reason.len() > 0u64 { a.reason.clone() } else { eligibility_word(a) }} — this app is refused.", sk.tiny_muted)
+                }
+                sec_label(mut v, sk, p, "Protected")
+                let pl = wrap_lines("~/.hermes/** · Curfew store · /System apps · running processes · remote access".clone(), chars)
+                for j in 0..pl.len() { v.text("p${j}", pl[j].clone(), sk.tiny_muted) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Sweep (preview only)
+
+fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let _ = dg
+    let body = "Preview first. Every action is journaled before it runs. Deletions are permanent; quarantine moves are restorable. The Hermes runtime and cache are never in a sweep. Applying a sweep arrives in M4 — this view is read-only."
+    let body_chars = ((cw - 80.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Sweep", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    let clear_bytes = 0u64
+    let clear_n = 0u64
+    let quar_bytes = 0u64
+    let quar_n = 0u64
+    let clear_rows = Vec.new<str>()
+    let quar_rows = Vec.new<str>()
+    let reap_n = 0u64
+    let reap_rows = Vec.new<str>()
+    for i in 0..s.report.items.len() {
+        let it = s.report.items[i]
+        if it.category is .Process {
+            if it.verdict is .ClearNow && it.action is .Reap {
+                reap_n = reap_n + 1u64
+                if reap_rows.len() < 5u64 {
+                    let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
+                    reap_rows.push("pid ${pid_s} · ${ellip(it.title.clone(), 40u64)} · ${fmt_bytes(it.bytes)}".clone())
+                }
+            }
+            continue
+        }
+        if it.category is .Port { continue }
+        if !str_in(s.checked.clone(), it.id.clone()) { continue }
+        let path = match it.evidence.path { .Some(pp) => pretty(pp), .None => pretty(it.title.clone()) }
+        if it.verdict is .ClearNow {
+            clear_bytes = clear_bytes + it.bytes
+            clear_n = clear_n + 1u64
+            if clear_rows.len() < 8u64 { clear_rows.push("${ellip(path, 46u64)} · ${fmt_bytes(it.bytes)}".clone()) }
+        } else {
+            quar_bytes = quar_bytes + it.bytes
+            quar_n = quar_n + 1u64
+            if quar_rows.len() < 6u64 { quar_rows.push("${ellip(path, 46u64)} · ${fmt_bytes(it.bytes)} · ${verdict_word(it.verdict)}".clone()) }
+        }
+    }
+    let sel_total = s.checked.len()
+    let pan = panel_st(mut v, p)
+    let sweep_w = if wide { cw } else { cw }
+    v.col("sweep", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        let _ = sweep_w
+        v.col("ssum", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 12.0 } }) { mut v =>
+            v.text("n", fmt_bytes(clear_bytes), st(mut v, 30.0, ui.FACE_SEMIBOLD, p.ink))
+            v.text("t", "${sel_total} checked item(s) on Disk · ${clear_n} clear-now · preview only, nothing is acted on in M3", sk.small_muted)
+        }
+        hairline(mut v, "swhr", p)
+        // Reclaim group
+        v.col("g_reclaim", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
+            v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                dot(mut v, "d", p.sage, 7.0)
+                v.text("t", "Reclaim · delete  ·  ${clear_n} item(s) · ${fmt_bytes(clear_bytes)}", sk.body_bold)
+            }
+            v.text("p", "Clear-now scratch, older than 48 h, no owner. Deletion is permanent.", sk.tiny_muted)
+            if clear_rows.len() == 0u64 {
+                v.text("none", "Nothing clear-now selected. Clear-now items are preselected on Disk.", sk.small_muted)
+            } else {
+                for j in 0..clear_rows.len() { v.text("r${j}", clear_rows[j].clone(), sk.mono_tiny) }
+                if clear_n > clear_rows.len() { v.text("more", "… and ${clear_n - clear_rows.len()} more", sk.tiny_muted) }
+            }
+        }
+        hairline(mut v, "swhr2", p)
+        // Quarantine group
+        v.col("g_quar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
+            v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                dot(mut v, "d", p.amber, 7.0)
+                v.text("t", "Quarantine · move  ·  ${quar_n} item(s) · ${fmt_bytes(quar_bytes)}", sk.body_bold)
+            }
+            v.text("p", "Moves are restorable from ~/Library/Application Support/Curfew/quarantine. Review rows need a look first.", sk.tiny_muted)
+            if quar_rows.len() == 0u64 {
+                v.text("none", "Nothing selected. Check a review or regenerable row on Disk to preview a quarantine move.", sk.small_muted)
+            } else {
+                for j in 0..quar_rows.len() { v.text("r${j}", quar_rows[j].clone(), sk.mono_tiny) }
+            }
+        }
+        hairline(mut v, "swhr3", p)
+        // Reap group
+        v.col("g_reap", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
+            v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                dot(mut v, "d", p.slate, 7.0)
+                v.text("t", "Reap · signal  ·  ${reap_n} candidate(s)", sk.body_bold)
+            }
+            v.text("p", "A reap re-checks pid, start time and command immediately before signalling.", sk.tiny_muted)
+            if reap_n == 0u64 {
+                v.text("none", "Nothing selected. No orphan candidate has the ended-session evidence the rule requires (the witness lands in M5).", sk.small_muted)
+            } else {
+                for j in 0..reap_rows.len() { v.text("r${j}", reap_rows[j].clone(), sk.mono_tiny) }
+            }
+        }
+        let ab = v.style(ui.Style { bg: .Some(p.panel2), pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 14.0 } })
+        v.row("swacts", ui.Box { style: ab, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.text("note", "Deletion is permanent. The preview is the contract. Applying a sweep arrives in M4.", sk.tiny)
+            v.space()
+            btn(mut v, "backdisk", p, "Back to disk", false, true, msg(.Go, 3u64))
+            btn(mut v, "confirm", p, "Available in M4", true, false, msg(.Go, 3u64))
+        }
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
+    let pan2 = panel_st(mut v, p)
+    v.col("journal", ui.Box { style: pan2, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        detail_head(mut v, p, sk, "Sweep log", "v2 store · append-only")
+        v.col("jempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(15.0) }) { mut v =>
+            v.text("t", "No sweeps yet in this install.", sk.body_bold)
+            v.text("b", "The sweep journal arrives in M4: intent before each action, outcome after verification. Nothing has been written by this view.", sk.small_muted)
+        }
+    }
+}

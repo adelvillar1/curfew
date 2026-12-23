@@ -1,0 +1,68 @@
+/// Curfew v2 M3 app entry: native `pkg/ui` window over the read-only scan.
+/// The only I/O is: run `curfew.scan.collect` (read-only; writes the rescan cache),
+/// open the window, serve messages. No sweep/reap/uninstall mutation path exists.
+namespace curfew.app
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(Win.Main, "Curfew — residue", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1280.0, 880.0)
+            min: .Some(ui.app.Size.new(1024.0, 720.0))
+        }
+        theme: if s.paper { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    })
+    sh.on_change { info => Msg { kind: .WindowInfo, a: if info.focused { 1u64 } else { 0u64 }, b: 0u64 } }
+    sh.every("tick", std.time.millis(3000), msg0(.Tick))
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+} {
+    let state = State {
+        scanning: true,
+        want_scan: true,
+        scan_painted: false,
+        now: curfew.scan.now_secs(),
+    }
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let running = true
+        while running {
+            let alive = ui.app.Runner.next(mut r, mut state, shell, draw, on)
+            if !alive {
+                running = false
+                break
+            }
+            if state.want_scan {
+                state.want_scan = false
+                state.scanning = true
+                if !state.scan_painted {
+                    state.scan_painted = true
+                    let more = ui.app.Runner.next(mut r, mut state, shell, draw, on)
+                    if !more {
+                        running = false
+                        break
+                    }
+                }
+                let rep = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+                    curfew.model.build_report(curfew.scan.collect(false))
+                }
+                state.now = curfew.scan.now_secs()
+                state.report = rep
+                state.loaded = true
+                state.scanning = false
+                state.scan_painted = false
+                if !state.checked_init {
+                    state.checked = clear_ids(state.report.clone())
+                    state.checked_init = true
+                }
+                r.wake_now()
+            }
+        }
+    }
+    0u8
+}

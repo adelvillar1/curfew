@@ -1,0 +1,228 @@
+/// Curfew v2 UI tokens — cool graphite / cobalt, mint-amber-rose status.
+/// Values mirror `docs/plans/mockups/2026-12-22-curfew-rewrite/tokens.css` (night + paper).
+/// No warm paper, no brown; every surface reads from here.
+namespace curfew.app
+
+@derive(Copy)
+pub struct Pal {
+    paper: bool = false
+    mode: ui.tokens.Theme = ui.tokens.Theme.Dark
+    bg: ui.Color = ui.Color.srgb(11u8, 14u8, 19u8, 1.0)
+    bg2: ui.Color = ui.Color.srgb(15u8, 19u8, 26u8, 1.0)
+    panel: ui.Color = ui.Color.srgb(18u8, 24u8, 33u8, 1.0)
+    panel2: ui.Color = ui.Color.srgb(24u8, 32u8, 43u8, 1.0)
+    panel3: ui.Color = ui.Color.srgb(30u8, 39u8, 52u8, 1.0)
+    line: ui.Color = ui.Color.srgb(38u8, 49u8, 64u8, 1.0)
+    line_soft: ui.Color = ui.Color.srgb(27u8, 36u8, 48u8, 1.0)
+    ink: ui.Color = ui.Color.srgb(233u8, 238u8, 245u8, 1.0)
+    ink2: ui.Color = ui.Color.srgb(188u8, 199u8, 212u8, 1.0)
+    muted: ui.Color = ui.Color.srgb(154u8, 167u8, 182u8, 1.0)
+    faint: ui.Color = ui.Color.srgb(117u8, 129u8, 143u8, 1.0)
+    accent: ui.Color = ui.Color.srgb(106u8, 169u8, 255u8, 1.0)
+    accent_ink: ui.Color = ui.Color.srgb(7u8, 17u8, 31u8, 1.0)
+    amber: ui.Color = ui.Color.srgb(242u8, 184u8, 92u8, 1.0)
+    sage: ui.Color = ui.Color.srgb(95u8, 211u8, 160u8, 1.0)
+    rust: ui.Color = ui.Color.srgb(255u8, 123u8, 138u8, 1.0)
+    slate: ui.Color = ui.Color.srgb(143u8, 163u8, 184u8, 1.0)
+    tile: ui.Color = ui.Color.srgb(21u8, 28u8, 38u8, 1.0)
+    diagram: ui.Color = ui.Color.srgb(159u8, 179u8, 200u8, 1.0)
+    selection: ui.Color = ui.Color.srgb(106u8, 169u8, 255u8, 0.16)
+    scrim: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 0.42)
+}
+
+pub fn pal(paper: bool) -> Pal {
+    if paper {
+        Pal {
+            paper: true
+            mode: ui.tokens.Theme.Light
+            bg: ui.Color.srgb(244u8, 246u8, 250u8, 1.0)
+            bg2: ui.Color.srgb(234u8, 238u8, 244u8, 1.0)
+            panel: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+            panel2: ui.Color.srgb(241u8, 244u8, 249u8, 1.0)
+            panel3: ui.Color.srgb(232u8, 237u8, 244u8, 1.0)
+            line: ui.Color.srgb(211u8, 220u8, 231u8, 1.0)
+            line_soft: ui.Color.srgb(227u8, 233u8, 241u8, 1.0)
+            ink: ui.Color.srgb(16u8, 23u8, 32u8, 1.0)
+            ink2: ui.Color.srgb(54u8, 65u8, 79u8, 1.0)
+            muted: ui.Color.srgb(79u8, 91u8, 106u8, 1.0)
+            faint: ui.Color.srgb(122u8, 134u8, 149u8, 1.0)
+            accent: ui.Color.srgb(37u8, 99u8, 235u8, 1.0)
+            accent_ink: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+            amber: ui.Color.srgb(201u8, 122u8, 0u8, 1.0)
+            sage: ui.Color.srgb(15u8, 122u8, 87u8, 1.0)
+            rust: ui.Color.srgb(190u8, 18u8, 60u8, 1.0)
+            slate: ui.Color.srgb(95u8, 112u8, 133u8, 1.0)
+            tile: ui.Color.srgb(247u8, 249u8, 252u8, 1.0)
+            diagram: ui.Color.srgb(79u8, 99u8, 121u8, 1.0)
+            selection: ui.Color.srgb(37u8, 99u8, 235u8, 0.12)
+            scrim: ui.Color.srgb(15u8, 23u8, 42u8, 0.30)
+        }
+    } else {
+        Pal {}
+    }
+}
+
+pub fn verdict_color(p: Pal, v: curfew.model.Verdict) -> ui.Color {
+    if v is .ClearNow { p.sage } else if v is .Regenerable { p.amber } else if v is .Review { p.rust } else { p.slate }
+}
+
+pub fn verdict_word(v: curfew.model.Verdict) -> str {
+    if v is .ClearNow { "Clear now".clone() } else if v is .Regenerable { "Regenerable".clone() } else if v is .Review { "Needs review".clone() } else { "Keep".clone() }
+}
+
+pub fn source_word(k: curfew.model.SourceType) -> str {
+    if k is .Launchd { "launchd".clone() } else if k is .Shell { "shell".clone() } else if k is .Ssh { "ssh".clone() } else if k is .Cron { "cron".clone() } else if k is .Supervisor { "supervisor".clone() } else if k is .Init { "init".clone() } else { "unknown".clone() }
+}
+
+pub fn action_word(a: curfew.model.Action) -> str {
+    if a is .Reap { "reap".clone() } else if a is .Quarantine { "quarantine".clone() } else if a is .Reclaim { "reclaim".clone() } else if a is .Uninstall { "uninstall".clone() } else if a is .Inspect { "inspect".clone() } else { "none".clone() }
+}
+
+pub fn confidence_word(c: curfew.model.Confidence) -> str {
+    if c is .Observed { "observed".clone() } else if c is .Logged { "logged".clone() } else if c is .Inferred { "inferred".clone() } else { "unknown".clone() }
+}
+
+/// Measured bytes, 1024-based (matches `du -sk` and the model's KiB math): 69 MB, 84 GB, 1.6 GB.
+pub fn fmt_bytes(b: u64) -> str {
+    let gib = 1024u64 * 1024u64 * 1024u64
+    let mib = 1024u64 * 1024u64
+    let kib = 1024u64
+    if b >= gib {
+        let t = (b * 10u64 + gib / 2u64) / gib
+        if t % 10u64 == 0u64 { return "${t / 10u64} GB" }
+        return "${t / 10u64}.${t % 10u64} GB"
+    }
+    if b >= mib {
+        let t = (b * 10u64 + mib / 2u64) / mib
+        if t % 10u64 == 0u64 { return "${t / 10u64} MB" }
+        return "${t / 10u64}.${t % 10u64} MB"
+    }
+    if b >= kib {
+        return "${(b + kib / 2u64) / kib} KB"
+    }
+    "${b} B"
+}
+
+/// Compact age: 45s, 17m, 4h 12m, 2d 7h.
+pub fn fmt_age(secs: u64) -> str {
+    if secs == 0u64 { return "—".clone() }
+    if secs < 60u64 { return "${secs}s" }
+    if secs < 3600u64 { return "${secs / 60u64}m" }
+    if secs < 86400u64 {
+        let h = secs / 3600u64
+        let m = (secs % 3600u64) / 60u64
+        if m == 0u64 { return "${h}h" }
+        return "${h}h ${m}m"
+    }
+    let d = secs / 86400u64
+    let h = (secs % 86400u64) / 3600u64
+    if h == 0u64 { return "${d}d" }
+    "${d}d ${h}h"
+}
+
+fn two(n: u8) -> str {
+    if n < 10u8 { return "0${n}" }
+    "${n}"
+}
+
+/// Clock label from epoch seconds (UTC): 18:04.
+pub fn fmt_hm(epoch: u64) -> str {
+    if epoch == 0u64 { return "—".clone() }
+    let dt = std.time.utc(std.time.Timestamp { ns: (epoch % 4000000000u64).to_i64() * 1_000_000_000i64 })
+    "${two(dt.time.hour)}:${two(dt.time.minute)}"
+}
+
+/// Day label from epoch seconds: Today, Yesterday, 21 Dec. A null date is Never, never guessed.
+pub fn fmt_day(epoch: u64, now: u64) -> str {
+    if epoch == 0u64 { return "Never".clone() }
+    let day = epoch / 86400u64
+    let today = now / 86400u64
+    if day == today && now >= epoch { return "Today".clone() }
+    if day + 1u64 == today { return "Yesterday".clone() }
+    let dt = std.time.utc(std.time.Timestamp { ns: (epoch % 4000000000u64).to_i64() * 1_000_000_000i64 })
+    "${dt.date.day.to_u64()} ${std.time.month_short(dt.date.month)}"
+}
+
+/// Last-used label: Today 18:01, Yesterday, 21 Dec, Never.
+pub fn fmt_last_used(epoch_opt: Option<u64>, now: u64) -> str {
+    match epoch_opt {
+        .None => "Never".clone(),
+        .Some(ts) => {
+            if ts == 0u64 { return "Never".clone() }
+            let day = fmt_day(ts, now)
+            if day == "Today" { return "Today ${fmt_hm(ts)}" }
+            if day == "Yesterday" { return "Yesterday".clone() }
+            day
+        }
+    }
+}
+
+/// Truncate to a UTF-8 boundary with an ellipsis (byte budget `max`).
+pub fn ellip(s: str, max: u64) -> str {
+    if max < 4u64 { return "".clone() }
+    if s.len() <= max { return s.clone() }
+    let cut = std.text.floor_char_boundary(s, max - 3u64)
+    "${s[0..cut]}…"
+}
+
+/// Replace the user's home prefix with `~` for display.
+pub fn pretty(path: str) -> str {
+    if std.text.find_sub_in(path, 0u64, path.len(), "/Users/") is .Some(at) {
+        let rest_from = at + 7u64
+        if rest_from < path.len() {
+            let slash = std.text.find_byte_in(path, rest_from, path.len(), 47u8)
+            if slash > rest_from && slash < path.len() {
+                return "~${path[slash..path.len()]}"
+            }
+        }
+    }
+    if path.len() > 0u64 { return path.clone() }
+    "—".clone()
+}
+
+pub fn ends_with(s: str, tail: str) -> bool {
+    if tail.len() > s.len() { return false }
+    s[s.len() - tail.len()..s.len()] == tail
+}
+
+pub fn has_sub(s: str, needle: str) -> bool {
+    std.text.find_sub_in(s, 0u64, s.len(), needle) is .Some(_)
+}
+
+/// First whitespace-delimited token.
+pub fn first_word(s: str) -> str {
+    let at = std.text.find_byte_in(s, 0u64, s.len(), 32u8)
+    if at > 0u64 && at < s.len() { return s[0u64..at].clone() }
+    s.clone()
+}
+
+/// Greedy word wrap to a byte/char budget per line (ASCII width proxy: 1 char ≈ 1 byte).
+pub fn wrap_lines(s: str, max_chars: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    let budget = if max_chars < 12u64 { 12u64 } else { max_chars }
+    let cur = ""
+    let words = std.text.split_whitespace(s)
+    for w in words {
+        if cur.len() == 0u64 {
+            cur = w.clone()
+        } else if cur.len() + 1u64 + w.len() <= budget {
+            cur = "${cur} ${w}"
+        } else {
+            out.push(cur.clone())
+            cur = w.clone()
+        }
+    }
+    if cur.len() > 0u64 { out.push(cur.clone()) }
+    out
+}
+
+/// Last path segment (after the final `/`).
+pub fn base_name(path: str) -> str {
+    let cut: u64 = loop (i: u64 = path.len()) {
+        if i == 0u64 { break 0u64 }
+        let j = i - 1u64
+        if path.byte(j) == 47u8 { break j + 1u64 }
+        continue(j)
+    }
+    path[cut..path.len()].clone()
+}

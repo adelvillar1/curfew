@@ -1,0 +1,273 @@
+/// Shared drawing primitives for the Curfew shell: text styles, chips, buttons, checkboxes,
+/// tiles + treemap, and the small canvas shapes (logo, session trees).
+namespace curfew.app
+
+pub fn st<Msg>(mut v: ui.View<Msg>, size: f32, face: u8, col: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(col) })
+}
+
+pub fn st_right<Msg>(mut v: ui.View<Msg>, size: f32, face: u8, col: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.aligned(size, face, ui.TextAlign.Right), color: .Some(col) })
+}
+
+pub fn st_bg<Msg>(mut v: ui.View<Msg>, bg: ui.Color, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(bg), radius })
+}
+
+pub fn panel_st<Msg>(mut v: ui.View<Msg>, p: Pal) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line), radius: 12.0, pad: ui.Insets.zero() })
+}
+
+pub fn hairline<Msg>(mut v: ui.View<Msg>, key: str, p: Pal) {
+    let st = v.style(ui.Style { bg: .Some(p.line_soft) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed(1.0) })
+}
+
+/// Semantic dot + word. Colour never appears without the word.
+pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, size: f32, p: Pal, word: str, col: ui.Color) {
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 4.0 })
+    let tst = st(mut v, size, ui.FACE_REGULAR, col)
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        v.rect("d", ui.Box { style: dot_st, w: .Fixed(6.0), h: .Fixed(6.0) })
+        v.text("t", word, tst)
+    }
+}
+
+pub fn chip_verdict<Msg>(mut v: ui.View<Msg>, key: str, p: Pal, vd: curfew.model.Verdict) {
+    chip(mut v, key, 11.5, p, verdict_word(vd), verdict_color(p, vd))
+}
+
+pub fn dot<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color, d: f32) {
+    let st = v.style(ui.Style { bg: .Some(col), radius: d / 2.0 })
+    v.rect(key, ui.Box { style: st, w: .Fixed(d), h: .Fixed(d) })
+}
+
+/// Button: primary (accent fill) or outlined; disabled dims and attaches no action.
+pub fn btn<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, p: Pal, label: str, primary: bool, enabled: bool, move msg: Msg) {
+    let bg = if primary { p.accent } else { p.panel }
+    let fg = if primary { p.accent_ink } else { p.ink }
+    let bcol = if primary { p.accent } else { p.line }
+    let op: f32 = if enabled { 1.0 } else { 0.42 }
+    let bst = v.style(ui.Style {
+        bg: .Some(bg), border_w: 1.0, border: .Some(bcol), hover_border: .Some(p.muted),
+        radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), opacity: op,
+    })
+    let tst = v.style(ui.Style {
+        font: ui.Font.sized(12.0, if primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+        color: .Some(fg),
+    })
+    v.row(key, ui.Box { style: bst, w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.text("l", label, tst)
+    }
+}
+
+/// Flat checkbox (14 pt box); disabled draws dim with no handler.
+pub fn check_box<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, p: Pal, on: bool, enabled: bool, move msg: Msg) {
+    let bg = if on { p.accent } else { p.panel }
+    let bc = if on { p.accent } else if enabled { p.muted } else { p.line }
+    let op: f32 = if enabled { 1.0 } else { 0.45 }
+    let bst = v.style(ui.Style { bg: .Some(bg), border_w: 1.5, border: .Some(bc), radius: 3.0, opacity: op })
+    v.row(key, ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center }) { mut v =>
+        v.rect("box", ui.Box { style: bst, w: .Fixed(14.0), h: .Fixed(14.0) })
+        if enabled { v.on_click(move msg) }
+    }
+}
+
+pub fn kv_row<Msg>(mut v: ui.View<Msg>, key: str, p: Pal, k: str, value: str, chars: u64) {
+    let kst = st(mut v, 11.0, ui.FACE_REGULAR, p.muted)
+    let vst = st(mut v, 11.0, ui.FACE_MONO, p.ink2)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+        v.col("k", ui.Box { w: .Fixed(78.0), h: .Hug, gap: 0.0 }) { mut v =>
+            v.text("kt", k, kst)
+        }
+        v.col("v", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            v.text("vt", ellip(value, chars), vst)
+        }
+    }
+}
+
+pub fn section_title<Msg>(mut v: ui.View<Msg>, p: Pal, text: str) {
+    let st = st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink)
+    v.row("sec", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        v.text("st", text, st)
+    }
+}
+
+/// Small stripe + dots logo (crescent) for the rail.
+pub fn paint_logo(mut c: ui.canvas.Ctx, p: Pal) {
+    fill_circle(mut c, 12.0, 13.5, 10.5, p.accent)
+    fill_circle(mut c, 15.5, 11.0, 9.0, p.bg2)
+    fill_circle(mut c, 18.5, 6.0, 1.7, p.ink)
+}
+
+pub fn fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, col: ui.Color) {
+    let n = 14u64
+    let steps: f32 = n.to_f32()
+    for i in 0..n {
+        let a0: f32 = 6.2831853 * i.to_f32() / steps
+        let a1: f32 = 6.2831853 * (i + 1u64).to_f32() / steps
+        let p0 = ui.canvas.Pt.new(cx + r * std.f32.cos(a0), cy + r * std.f32.sin(a0))
+        let p1 = ui.canvas.Pt.new(cx + r * std.f32.cos(a1), cy + r * std.f32.sin(a1))
+        c.tri_solid(ui.canvas.Pt.new(cx, cy), p0, p1, col, 0u32)
+    }
+}
+
+pub fn stroke_line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, col: ui.Color) {
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.0, ink: col })
+}
+
+/// A session tree: root ring at the top, helper circles sized by RSS below, trunk lines.
+pub fn paint_tree(mut c: ui.canvas.Ctx, p: Pal, w: f32, h: f32, weights: Vec<f32>, has_root: bool, broken: bool) {
+    let cx = w / 2.0
+    let root_y = 16.0
+    let ring_ink = if broken { p.rust } else { p.ink2 }
+    if has_root {
+        c.arc(ui.canvas.Pt.new(cx, root_y), 9.0, 0.0, 3.1415927, ui.canvas.StrokeStyle { width: 2.0, ink: ring_ink })
+        c.arc(ui.canvas.Pt.new(cx, root_y), 9.0, 3.1415927, 6.2831853, ui.canvas.StrokeStyle { width: 2.0, ink: ring_ink })
+        fill_circle(mut c, cx, root_y, 3.0, p.ink)
+    } else {
+        c.arc(ui.canvas.Pt.new(cx, root_y), 9.0, 0.0, 3.1415927, ui.canvas.StrokeStyle { width: 1.5, ink: p.faint })
+        c.arc(ui.canvas.Pt.new(cx, root_y), 9.0, 3.1415927, 6.2831853, ui.canvas.StrokeStyle { width: 1.5, ink: p.faint })
+    }
+    let n = weights.len()
+    if n == 0u64 { return }
+    let cols = if n > 5u64 { 3u64 } else if n > 2u64 { 3u64 } else { n }
+    let gap_x: f32 = 20.0
+    let gap_y: f32 = 18.0
+    for i in 0..n {
+        let col = i % cols
+        let row = i / cols
+        let cols_f = cols.to_f32()
+        let x = cx + (col.to_f32() - (cols_f - 1.0) / 2.0) * gap_x
+        let y = 46.0 + row.to_f32() * gap_y
+        // keep children inside the canvas
+        let xc = if x < 8.0 { 8.0 } else if x > w - 8.0 { w - 8.0 } else { x }
+        let yc = if y > h - 8.0 { h - 8.0 } else { y }
+        let wt = weights[i]
+        let mut_r: f32 = 2.5 + std.f32.sqrt(wt) * 1.9
+        if mut_r > 8.5 { mut_r = 8.5 }
+        stroke_line(mut c, cx, root_y + 10.0, xc, yc - mut_r - 1.0, p.faint)
+        fill_circle(mut c, xc, yc, mut_r, p.diagram)
+    }
+}
+
+/// One treemap tile value.
+pub struct TileV {
+    key: str = ""
+    name: str = ""
+    short: str = ""
+    size: str = ""
+    bytes: u64 = 0
+    verdict: curfew.model.Verdict = .Keep
+    idx: u64 = 0
+}
+
+fn tile_at(mut v: ui.View<Msg>, p: Pal, key: str, t: TileV, w: f32, h: f32, selected: bool, clickable: bool, pick_kind: MsgKind) {
+    let tsid = v.style(ui.Style {
+        bg: .Some(if selected { p.panel3 } else { p.tile }),
+        border_w: 1.0,
+        border: .Some(if selected { p.accent } else { p.line_soft }),
+        hover_border: .Some(p.ink2),
+        radius: 5.0,
+        pad: ui.Insets.zero(),
+    })
+    let edge_st = v.style(ui.Style { bg: .Some(verdict_color(p, t.verdict)), radius: 0.0 })
+    let nm_st = st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink)
+    let sz_st = st(mut v, 11.0, ui.FACE_MONO, p.ink)
+    let vd_st = st(mut v, 10.0, ui.FACE_REGULAR, p.ink2)
+    let inner_pad = ui.Insets { left: 7.0, top: 4.0, right: 7.0, bottom: 5.0 }
+    v.col(key, ui.Box { style: tsid, w: .Fixed(w), h: .Fixed(h), gap: 0.0 }) { mut v =>
+        if clickable { v.on_click(Msg { kind: pick_kind, a: t.idx, b: 0u64 }) }
+        v.rect("edge", ui.Box { style: edge_st, w: .Fill, h: .Fixed(3.0) })
+        v.col("in", ui.Box { pad: inner_pad, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            let chars = ((w - 14.0) / 6.0).to_u64()
+            if h >= 32.0 && chars >= 4u64 {
+                let label = if chars < 16u64 && t.short.len() > 0u64 { t.short.clone() } else { t.name.clone() }
+                v.text("nm", ellip(label.clone(), chars), nm_st)
+            }
+            v.space()
+            if h >= 30.0 {
+                v.text("sz", t.size, sz_st)
+            }
+            if w >= 96.0 && h >= 56.0 {
+                v.row("vd", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    dot(mut v, "d", verdict_color(p, t.verdict), 6.0)
+                    v.text("w", ellip(verdict_word(t.verdict), chars), vd_st)
+                }
+            }
+        }
+    }
+}
+
+/// Squarified-style treemap: full-height columns for the first tiles, the rest stacked in the
+/// last column; more than four tiles puts the tail in a bottom strip. Sizes are measured bytes.
+pub fn treemap(mut v: ui.View<Msg>, p: Pal, key: str, tiles: Vec<TileV>, W: f32, H: f32, sel: str, clickable: bool, pick_kind: MsgKind) {
+    let n = tiles.len()
+    if n == 0u64 { return }
+    let g: f32 = 4.0
+    if n == 1u64 {
+        tile_at(mut v, p, "t0", tiles[0].clone(), W, H, tiles[0].key == sel, clickable, pick_kind)
+        return
+    }
+    if n == 2u64 {
+        let s = tiles[0].bytes + tiles[1].bytes + 1u64
+        let w0 = (W - g) * tiles[0].bytes.to_f32() / s.to_f32()
+        let w1 = W - g - w0
+        v.row("map2", ui.Box { w: .Fixed(W), h: .Fixed(H), gap: g }) { mut v =>
+            tile_at(mut v, p, "t0", tiles[0].clone(), w0, H, tiles[0].key == sel, clickable, pick_kind)
+            tile_at(mut v, p, "t1", tiles[1].clone(), w1, H, tiles[1].key == sel, clickable, pick_kind)
+        }
+        return
+    }
+    if n == 3u64 {
+        let s = tiles[0].bytes + tiles[1].bytes + tiles[2].bytes + 1u64
+        let w0 = (W - g * 2.0) * tiles[0].bytes.to_f32() / s.to_f32()
+        let wc = W - g * 2.0 - w0
+        let sc = tiles[1].bytes + tiles[2].bytes + 1u64
+        let h1 = (H - g) * tiles[1].bytes.to_f32() / sc.to_f32()
+        let h2 = H - g - h1
+        v.row("map3", ui.Box { w: .Fixed(W), h: .Fixed(H), gap: g }) { mut v =>
+            tile_at(mut v, p, "t0", tiles[0].clone(), w0, H, tiles[0].key == sel, clickable, pick_kind)
+            v.col("c", ui.Box { w: .Fixed(wc), h: .Fixed(H), gap: g }) { mut v =>
+                tile_at(mut v, p, "t1", tiles[1].clone(), wc, h1, tiles[1].key == sel, clickable, pick_kind)
+                tile_at(mut v, p, "t2", tiles[2].clone(), wc, h2, tiles[2].key == sel, clickable, pick_kind)
+            }
+        }
+        return
+    }
+    // n >= 4: top block is tiles 0..4, tail (if any) in a bottom strip.
+    let htop = if n > 4u64 { (H - g) * 0.72 } else { H }
+    let hbot = H - htop - g
+    let s4 = tiles[0].bytes + tiles[1].bytes + tiles[2].bytes + tiles[3].bytes + 1u64
+    let w0 = (W - g * 2.0) * tiles[0].bytes.to_f32() / s4.to_f32()
+    let w1 = (W - g * 2.0) * tiles[1].bytes.to_f32() / s4.to_f32()
+    let wc = W - g * 2.0 - w0 - w1
+    let sc = tiles[2].bytes + tiles[3].bytes + 1u64
+    let h2 = (htop - g) * tiles[2].bytes.to_f32() / sc.to_f32()
+    let h3 = htop - g - h2
+    v.col(key, ui.Box { w: .Fixed(W), h: .Fixed(H), gap: g }) { mut v =>
+        v.row("top", ui.Box { w: .Fixed(W), h: .Fixed(htop), gap: g }) { mut v =>
+            tile_at(mut v, p, "t0", tiles[0].clone(), w0, htop, tiles[0].key == sel, clickable, pick_kind)
+            tile_at(mut v, p, "t1", tiles[1].clone(), w1, htop, tiles[1].key == sel, clickable, pick_kind)
+            v.col("c", ui.Box { w: .Fixed(wc), h: .Fixed(htop), gap: g }) { mut v =>
+                tile_at(mut v, p, "t2", tiles[2].clone(), wc, h2, tiles[2].key == sel, clickable, pick_kind)
+                tile_at(mut v, p, "t3", tiles[3].clone(), wc, h3, tiles[3].key == sel, clickable, pick_kind)
+            }
+        }
+        if n > 4u64 {
+            let rem = n - 4u64
+            let wrem = W - g * (rem.to_f32() - 1.0)
+            let tail = 0u64
+            for i in 4..n { tail = tail + tiles[i].bytes }
+            v.row("bot", ui.Box { w: .Fixed(W), h: .Fixed(hbot), gap: g }) { mut v =>
+                let xbytes = 0u64
+                for i in 4..n {
+                    let tw = if tail == 0u64 { wrem / rem.to_f32() } else { wrem * tiles[i].bytes.to_f32() / tail.to_f32() }
+                    tile_at(mut v, p, "tw${i}", tiles[i].clone(), tw, hbot, tiles[i].key == sel, clickable, pick_kind)
+                    xbytes = xbytes + tiles[i].bytes
+                }
+            }
+        }
+    }
+}

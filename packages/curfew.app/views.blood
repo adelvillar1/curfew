@@ -1,0 +1,749 @@
+/// Views: Overview, Processes, Ports. Everything shown is read from the ScanReport; no view
+/// computes a verdict or offers a mutation. Buttons that would act are dimmed and name M4.
+namespace curfew.app
+
+fn cap(s: str) -> str {
+    if s.len() == 0u64 { return s.clone() }
+    let b = s.byte(0u64)
+    if b >= 97u8 && b <= 122u8 {
+        let first = s[0u64..1u64].clone()
+        let rest = if s.len() > 1u64 { s[1u64..s.len()].clone() } else { "".clone() }
+        return "${std.text.ascii_upper_str(first)}${rest}"
+    }
+    s.clone()
+}
+
+pub fn harness_name(o: str) -> str {
+    if o == "omp" { return "omp".clone() }
+    if o == "dsh" { return "DSH".clone() }
+    if o == "zcode" { return "ZCode".clone() }
+    if o == "opencode" { return "OpenCode".clone() }
+    cap(o.clone())
+}
+
+pub fn proc_group(it: curfew.model.ResidueItem) -> str {
+    if it.origin == "session" { "Session-owned".clone() }
+    else if it.origin == "launchd" { "Launchd services".clone() }
+    else if it.origin == "app" { "App-owned".clone() }
+    else if it.origin == "orphan" || it.origin == "omp" { "Orphan candidates".clone() }
+    else if it.origin == "protected" { "Protected".clone() }
+    else { "Other".clone() }
+}
+
+fn hero_title(mut v: ui.View<Msg>, sk: Skins, title: str, max_chars: u64) {
+    v.text("h1", title, sk.h1)
+    let _ = max_chars
+}
+
+fn hero_body(mut v: ui.View<Msg>, sk: Skins, body: str, max_chars: u64) {
+    let lines = wrap_lines(body, max_chars)
+    for i in 0..lines.len() {
+        v.text("p${i}", lines[i].clone(), sk.hero_p)
+    }
+}
+
+fn foot_note(mut v: ui.View<Msg>, sk: Skins, text: str) {
+    v.spacer("fn_gap", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+    let lines = wrap_lines(text, 150u64)
+    for i in 0..lines.len() {
+        v.text("fn${i}", lines[i].clone(), sk.tiny_muted)
+    }
+}
+
+fn detail_head(mut v: ui.View<Msg>, p: Pal, sk: Skins, title: str, meta: str) {
+    let pad = ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 10.0 }
+    v.row("dh", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad }) { mut v =>
+        v.text("t", title, sk.h2)
+        v.space()
+        v.text("m", ellip(meta, 26u64), sk.mono_muted)
+    }
+    hairline(mut v, "dhr", p)
+}
+
+fn filter_chip(mut v: ui.View<Msg>, p: Pal, key: str, label: str, active: bool, move m: Msg) {
+    let bg: ui.Color = if active { p.panel2 } else { ui.Color.clear() }
+    let bc: ui.Color = if active { p.muted } else { p.line }
+    let st_id = v.style(ui.Style {
+        bg: .Some(bg), border_w: 1.0, border: .Some(bc), hover_border: .Some(p.muted),
+        radius: 12.0, pad: ui.Insets.xy(10.0, 5.0),
+    })
+    let ts = st(mut v, 11.5, ui.FACE_REGULAR, if active { p.ink } else { p.ink2 })
+    v.row(key, ui.Box { style: st_id, w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        v.on_click(move m)
+        v.text("l", label, ts)
+    }
+}
+
+fn sec_label(mut v: ui.View<Msg>, sk: Skins, p: Pal, text: str) {
+    v.spacer("sl_g", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+    hairline(mut v, "sl_hr", p)
+    v.spacer("sl_g2", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+    v.text("sl", text, st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+}
+
+fn stat_col(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, value: str, sub: str, col: ui.Color) {
+    let pad = ui.Insets { left: 14.0, top: 8.0, right: 12.0, bottom: 8.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad }) { mut v =>
+        v.row("k", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            dot(mut v, "d", col, 7.0)
+            v.text("l", label, sk.small_muted)
+        }
+        v.text("v", value, st(mut v, 24.0, ui.FACE_MEDIUM, col))
+        v.text("s", ellip(sub, 34u64), sk.tiny_muted)
+    }
+}
+
+fn bucket_tiles(dg: Digest) -> Vec<TileV> {
+    let ts = Vec.new<TileV>()
+    for i in 0..dg.buckets.len() {
+        let b = dg.buckets[i]
+        if b.bytes == 0u64 { continue }
+        ts.push(TileV {
+            key: b.key.clone(), name: b.name.clone(), short: b.short.clone(),
+            size: fmt_bytes(b.bytes), bytes: b.bytes, verdict: b.verdict, idx: i,
+        })
+    }
+    ts
+}
+
+fn selected_index(cur: u64, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    if cur < n { cur } else { 0u64 }
+}
+
+// ---------------------------------------------------------------- Overview
+
+fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let ts = tree_sessions(s.report)
+    let allp = proc_indices(s.report, 0u64, "".clone())
+    let mut_orphans = 0u64
+    for i in 0..allp.len() {
+        let o = s.report.items[allp[i]].origin.clone()
+        if o == "orphan" || o == "omp" { mut_orphans = mut_orphans + 1u64 }
+    }
+    let helpers = 0u64
+    for i in 0..ts.len() { helpers = helpers + session_helpers(s.report, ts[i]).len() }
+    let title = if mut_orphans > 0u64 { "Something is left behind." }
+        else if ts.len() > 0u64 { "The house is still warm." }
+        else { "The house is quiet." }
+    let body = if ts.len() > 0u64 {
+        "${ts.len()} session trees are live with ${helpers} helpers recorded. ${mut_orphans} orphan candidate(s) right now. ${fmt_bytes(dg.disk_clear)} is clear to reclaim; ${fmt_bytes(dg.disk_regen)} of cache can be regenerated; ${fmt_bytes(dg.disk_review)} needs a look."
+    } else {
+        "No live agent session tree is recorded. ${mut_orphans} orphan candidate(s). ${fmt_bytes(dg.disk_clear)} is clear to reclaim; ${fmt_bytes(dg.disk_regen)} of cache can be regenerated; ${fmt_bytes(dg.disk_review)} needs a look."
+    }
+    let body_chars = ((cw - 260.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            hero_title(mut v, sk, title, body_chars)
+            hero_body(mut v, sk, body, if body_chars < 40u64 { 40u64 } else { body_chars })
+        }
+        v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            btn(mut v, "prev", p, "Preview sweep · ${fmt_bytes(dg.disk_clear)}", true, true, msg(.Go, 6u64))
+            btn(mut v, "seedisk", p, "See all disk residue", false, true, msg(.Go, 3u64))
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+
+    // stats strip
+    v.col("stats", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        hairline(mut v, "hr_top", p)
+        v.row("srow", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            stat_col(mut v, p, sk, "s0", "Clear now", fmt_bytes(dg.disk_clear), "temp scratch · no owner", p.sage)
+            stat_col(mut v, p, sk, "s1", "Regenerable", fmt_bytes(dg.disk_regen), "cache · rebuild cost shown", p.amber)
+            stat_col(mut v, p, sk, "s2", "Needs review", fmt_bytes(dg.disk_review), "artifacts · worktrees · history", p.rust)
+            stat_col(mut v, p, sk, "s3", "Orphan processes", "${mut_orphans}", "witness lands in M5", p.slate)
+        }
+        hairline(mut v, "hr_bot", p)
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+
+    // atlas + trees
+    let lw = if wide { (cw - 18.0) * 0.587 } else { cw }
+    let rw = if wide { cw - 18.0 - lw } else { cw }
+    let tiles = bucket_tiles(dg)
+    let mut_tile = s.selected_tile
+    if mut_tile >= dg.buckets.len() { mut_tile = 0u64 }
+
+    if wide {
+        v.row("grid2", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            atlas_panel(mut v, s, p, sk, dg, tiles, lw, mut_tile)
+            trees_panel(mut v, s, p, sk, dg, ts, rw, mut_orphans)
+        }
+    } else {
+        v.col("grid2", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            atlas_panel(mut v, s, p, sk, dg, tiles, lw, mut_tile)
+            trees_panel(mut v, s, p, sk, dg, ts, rw, mut_orphans)
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
+    start_here(mut v, s, p, sk, dg, cw)
+    foot_note(mut v, sk, "Measured ${fmt_day(s.report.captured_at, s.now)} ${fmt_hm(s.report.captured_at)} on ${s.report.hostname}. Totals exclude protected paths; regenerable is a decision, not a suggestion. Sweep preview is read-only in M3; applying a sweep arrives in M4.")
+}
+
+fn window_closure_marker() -> u64 { 0u64 }
+
+fn atlas_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, tiles: Vec<TileV>, lw: f32, sel_tile: u64) {
+    let pan = panel_st(mut v, p)
+    let b = dg.buckets[sel_tile]
+    let scanned = dg.disk_clear + dg.disk_regen + dg.disk_review + dg.disk_keep
+    let mapped = dg.disk_clear + dg.disk_regen + dg.disk_review
+    v.col("atlas", ui.Box { style: pan, w: .Fixed(lw), h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("ah", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Residue atlas", sk.h2)
+            v.space()
+            v.text("m", "${fmt_bytes(mapped)} mapped · ${fmt_bytes(scanned)} scanned", sk.mono_muted)
+        }
+        let map_w = lw - 16.0
+        let map_h = 188.0
+        v.col("mapwrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            if tiles.len() > 0u64 {
+                treemap(mut v, p, "map", tiles, map_w, map_h, b.key.clone(), true, .PickTile)
+            } else {
+                v.text("empty", "No reclaimable residue found on this scan. Protected paths stay Keep.", sk.small_muted)
+            }
+        }
+        v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            chip(mut v, "lg0", 10.5, p, "Clear now", p.sage)
+            chip(mut v, "lg1", 10.5, p, "Regenerable", p.amber)
+            chip(mut v, "lg2", 10.5, p, "Needs review", p.rust)
+            v.space()
+            v.text("lg3", "+ ${fmt_bytes(dg.temp_bytes)} temp · Hermes protected", sk.tiny_muted)
+        }
+        hairline(mut v, "ahr", p)
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 8.0, right: 12.0, bottom: 9.0 } }) { mut v =>
+            v.col("ft", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("fl", "${b.name} · ${fmt_bytes(b.bytes)} · ${verdict_word(b.verdict)}", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                let line = "${b.why} ${bucket_note(b.clone())}"
+                v.text("fb", ellip(line, ((lw - 130.0) / 6.0).to_u64()), sk.tiny_muted)
+            }
+            btn(mut v, "open_disk", p, "Open in Disk →", false, true, msg(.OpenTileInDisk, sel_tile))
+        }
+    }
+}
+
+fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts: Vec<u64>, rw: f32, orphans: u64) {
+    let _ = dg
+    let pan = panel_st(mut v, p)
+    let n = if ts.len() > 3u64 { 3u64 } else { ts.len() }
+    let sel = selected_index(s.selected_tree, n)
+    v.col("trees", ui.Box { style: pan, w: .Fixed(rw), h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("th", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Session trees", sk.h2)
+            v.space()
+            v.text("m", "${ts.len()} sessions · ${orphans} orphans", sk.mono_muted)
+        }
+        if n == 0u64 {
+            v.col("tempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "No live agent session tree is recorded on this scan. A tree appears when a harness root process is live.", sk.small_muted)
+            }
+        } else {
+            let tw = (rw - 24.0 - 12.0 * (n.to_f32() - 1.0)) / n.to_f32()
+            v.row("trow", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+                for i in 0..n {
+                    let it = s.report.items[ts[i]]
+                    let hps = session_helpers(s.report, ts[i])
+                    let weights = Vec.new<f32>()
+                    for j in 0..hps.len() {
+                        let mb = s.report.items[hps[j]].bytes.to_f32() / 1048576.0
+                        weights.push(if mb < 1.0 { 1.0 } else { mb })
+                    }
+                    let rss = session_rss(s.report, ts[i])
+                    let root_pid = match it.evidence.pid { .Some(v) => v, .None => 0u32 }
+                    let broken = it.evidence.parent_exited
+                    v.col("tr${i}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                        v.on_click(msg(.PickTree, i))
+                        v.canvas("tree", ui.Size { w: tw, h: 92.0 }) { mut c, _ =>
+                            paint_tree(mut c, p, tw, 92.0, weights.clone(), root_pid != 0u32 || hps.len() > 0u64, broken)
+                        }
+                        v.text("nm", harness_name(it.origin.clone()), sk.body_bold)
+                        v.text("sb", "${session_state(it)} · root ${root_pid}", sk.tiny_muted)
+                        v.text("ct", "${hps.len()} helpers · ${fmt_bytes(rss)}", sk.mono_tiny)
+                    }
+                }
+            }
+            v.row("tleg", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 15.0, top: 4.0, right: 15.0, bottom: 4.0 } }) { mut v =>
+                v.text("l", "○ root   ● child   size = RSS   dashed = parent gone", sk.tiny_muted)
+            }
+        }
+        hairline(mut v, "thr", p)
+        let it_sel = if n > 0u64 { s.report.items[ts[sel]] } else { s.report.items[0] }
+        v.row("tfoot", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 8.0, right: 12.0, bottom: 9.0 } }) { mut v =>
+            v.col("tf", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                if n > 0u64 {
+                    v.text("fl", "${harness_name(it_sel.origin.clone())} session · ${session_state(it_sel)} · rule ${it_sel.rule}", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                    v.text("fb", ellip(if it_sel.evidence.note.len() > 0u64 { it_sel.evidence.note.clone() } else { "Live session; helpers are recorded from the process table.".clone() }, ((rw - 150.0) / 6.0).to_u64()), sk.tiny_muted)
+                } else {
+                    v.text("fl", "Nothing live to inspect", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                    v.text("fb", "Open Processes for the full table.", sk.tiny_muted)
+                }
+            }
+            btn(mut v, "openproc", p, "Open in Processes →", false, n > 0u64, msg(.OpenTreeInProcesses, sel))
+        }
+    }
+}
+
+fn start_here(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32) {
+    let cols: [ui.GridTrack; 6] = [ui.GridTrack.Fr { n: 1.9 }, ui.GridTrack.Fixed { pt: 120.0 }, ui.GridTrack.Fixed { pt: 92.0 }, ui.GridTrack.Fixed { pt: 92.0 }, ui.GridTrack.Fixed { pt: 112.0 }, ui.GridTrack.Fixed { pt: 84.0 }]
+    v.col("start", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        hairline(mut v, "shr", p)
+        v.grid("shead", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(2.0, 6.0) }, cols) { mut v =>
+            v.text("c0", "Start here", sk.tiny_muted)
+            v.text("c1", "Origin", sk.tiny_muted)
+            v.text_box("c2", "Size", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text_box("c3", "Age", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text("c4", "Verdict", sk.tiny_muted)
+            v.text("c5", "", sk.tiny_muted)
+        }
+        hairline(mut v, "shr2", p)
+        let mut_rows = 0u64
+        let title_w = ((cw - 620.0) / 6.2).to_u64()
+        if dg.temp_count > 0u64 {
+            let st_r = v.style(ui.Style { hover_bg: .Some(p.panel) })
+            v.grid("srow_t", ui.Box { style: st_r, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(2.0, 7.0) }, cols) { mut v =>
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("t", "Temp & scratch", sk.body_bold)
+                    v.text("s", ellip("$$TMPDIR · ${dg.temp_count} items older than 48 h", if title_w < 30u64 { 30u64 } else { title_w }), sk.mono_tiny)
+                }
+                v.text("c1", "Build / agents", sk.small_muted)
+                v.text_box("c2", fmt_bytes(dg.temp_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                v.text_box("c3", "2d+", .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, .ClearNow) }
+                v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center, justify: .End }) { mut v =>
+                    btn(mut v, "pb", p, "Preview", true, true, msg(.Go, 6u64))
+                }
+            }
+            hairline(mut v, "shr3", p)
+            mut_rows = mut_rows + 1u64
+        }
+        let take = if dg.disk_rows.len() > 3u64 { 3u64 } else { dg.disk_rows.len() }
+        for i in 0..take {
+            let c = dg.disk_rows[i]
+            let origin = if c.source is .Worktree { "Build".clone() } else if c.source is .SessionStore { "Session".clone() } else { "Disk".clone() }
+            let age = if c.age_secs == 0u64 { "mixed".clone() } else { fmt_age(c.age_secs) }
+            let st_r = v.style(ui.Style { hover_bg: .Some(p.panel) })
+            v.grid("srow_${i}", ui.Box { style: st_r, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(2.0, 7.0) }, cols) { mut v =>
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("t", ellip(cat_name(c.clone()), if title_w < 30u64 { 30u64 } else { title_w }), sk.body_bold)
+                    v.text("s", ellip(c.path.clone(), if title_w < 30u64 { 30u64 } else { title_w }), sk.mono_tiny)
+                }
+                v.text("c1", origin, sk.small_muted)
+                v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
+                v.text_box("c3", age, .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
+                v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center, justify: .End }) { mut v =>
+                    if c.verdict is .ClearNow {
+                        btn(mut v, "pb", p, "Preview", true, true, msg(.Go, 6u64))
+                    } else {
+                        btn(mut v, "pb", p, "Inspect", false, true, msg(.Go, 3u64))
+                    }
+                }
+            }
+            hairline(mut v, "shr4_${i}", p)
+            mut_rows = mut_rows + 1u64
+        }
+        if mut_rows == 0u64 {
+            v.col("sempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("e", "No reclaimable residue found on this scan.", sk.small_muted)
+            }
+        }
+    }
+}
+
+fn cat_name(c: Child) -> str {
+    if c.source is .Worktree { return c.name.clone() }
+    c.path.clone()
+}
+
+// ---------------------------------------------------------------- Processes
+
+fn proc_ports_text(it: curfew.model.ResidueItem) -> str {
+    if it.evidence.ports.len() == 0u64 { return "—".clone() }
+    let out = ""
+    for i in 0..it.evidence.ports.len() {
+        if i > 0u64 { out = "${out}," }
+        out = "${out}${it.evidence.ports[i]}"
+    }
+    out
+}
+
+fn view_processes(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let _ = dg
+    let allp = proc_indices(s.report, 0u64, "".clone())
+    let n_session = 0u64
+    let n_launchd = 0u64
+    let n_apps = 0u64
+    let n_orph = 0u64
+    for i in 0..allp.len() {
+        let o = s.report.items[allp[i]].origin.clone()
+        if o == "session" { n_session = n_session + 1u64 }
+        else if o == "launchd" { n_launchd = n_launchd + 1u64 }
+        else if o == "app" { n_apps = n_apps + 1u64 }
+        else if o == "orphan" || o == "omp" { n_orph = n_orph + 1u64 }
+    }
+    let body = "${allp.len()} processes on this Mac · ${n_launchd} launchd-supervised · ${n_apps} app-owned · ${n_session} session-owned · ${n_orph} orphan candidate(s). Launchd services and app children are shown but never offered for reaping."
+    let body_chars = ((cw - 220.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Processes", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+        v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            btn(mut v, "ports", p, "Listening ports · ${s.report.totals.ports}", false, true, msg(.Go, 2u64))
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+    v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        filter_chip(mut v, p, "f0", "All · ${allp.len()}", s.proc_filter == 0u64 && s.proc_session.len() == 0u64, msg(.ProcFilter, 0u64))
+        filter_chip(mut v, p, "f1", "Session-owned · ${n_session}", s.proc_filter == 1u64, msg(.ProcFilter, 1u64))
+        filter_chip(mut v, p, "f2", "Launchd · ${n_launchd}", s.proc_filter == 2u64, msg(.ProcFilter, 2u64))
+        filter_chip(mut v, p, "f3", "Apps · ${n_apps}", s.proc_filter == 3u64, msg(.ProcFilter, 3u64))
+        filter_chip(mut v, p, "f4", "Orphans · ${n_orph}", s.proc_filter == 4u64, msg(.ProcFilter, 4u64))
+    }
+    if s.proc_session.len() > 0u64 {
+        let sidx = session_index_by_id(s.report, s.proc_session.clone())
+        let hname = harness_name(s.report.items[sidx].origin.clone())
+        v.row("drill", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            chip(mut v, "dchip", 11.5, p, "Drilled from session: ${hname}", p.amber)
+            btn(mut v, "dclear", p, "← All processes", false, true, msg0(.ClearProcFilter))
+        }
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+    let filtered = proc_indices(s.report, s.proc_filter, s.proc_session.clone())
+    let iw = if wide { 320.0 } else { cw }
+    if wide {
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            proc_table(mut v, s, p, sk, filtered, cw - 18.0 - 320.0)
+            proc_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            proc_table(mut v, s, p, sk, filtered, cw)
+            proc_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    orphan_note(mut v, p, sk, n_orph)
+}
+
+fn proc_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, width: f32) {
+    let _ = width
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 5] = [ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 78.0 }, ui.GridTrack.Fixed { pt: 74.0 }, ui.GridTrack.Fixed { pt: 72.0 }, ui.GridTrack.Fixed { pt: 96.0 }]
+    let cap_rows = 120u64
+    let total = filtered.len()
+    let shown = if total > cap_rows { cap_rows } else { total }
+    let sel = selected_index(s.selected_proc, shown)
+    v.col("ptable", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.grid("phead", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 8.0 } }, cols) { mut v =>
+            v.text("c0", "PID / process", sk.tiny_muted)
+            v.text_box("c1", "RSS", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text_box("c2", "Age", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text("c3", "Port", sk.tiny_muted)
+            v.text("c4", "Verdict", sk.tiny_muted)
+        }
+        hairline(mut v, "phr", p)
+        if total == 0u64 {
+            v.col("pempty", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("t", "No process matches this filter.", sk.body_bold)
+                v.text("b", "Clear the session drill or pick All to see every process in the snapshot.", sk.small_muted)
+            }
+        }
+        let last_group = ""
+        for i in 0..shown {
+            let it = s.report.items[filtered[i]]
+            let g = proc_group(it)
+            if g != last_group {
+                last_group = g.clone()
+                let gst = v.style(ui.Style { bg: .Some(p.panel2) })
+                v.col("g${i}", ui.Box { style: gst, w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }) { mut v =>
+                    v.text("gt", g, st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                }
+            }
+            let selected = i == sel
+            let bg: ui.Color = if selected { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
+            v.grid("pr${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickProc, i))
+                v.row("c0", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("pid", pid_s, sk.mono_muted)
+                    v.text("nm", ellip(it.title.clone(), 46u64), sk.body)
+                    v.text("rl", it.origin.clone(), sk.tiny_muted)
+                }
+                v.text_box("c1", fmt_bytes(it.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c2", fmt_age(it.age_secs), .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
+                v.text("c3", proc_ports_text(it), sk.mono_muted)
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, it.verdict) }
+            }
+            hairline(mut v, "prhr${i}", p)
+        }
+        if total > shown {
+            v.col("pmore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.text("m", "Showing ${shown} of ${total} rows — narrow with a filter or a session drilldown.", sk.tiny_muted)
+            }
+        }
+    }
+}
+
+fn orphan_note(mut v: ui.View<Msg>, p: Pal, sk: Skins, orphans: u64) {
+    let empt = v.style(ui.Style {
+        bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line), radius: 12.0,
+        pad: ui.Insets.all(14.0), opacity: 1.0,
+    })
+    let _ = orphans
+    v.col("orphannote", ui.Box { style: empt, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        v.text("t", "Nothing orphaned right now.", sk.body_bold)
+        v.text("b", "The witness (M5) samples the process table every 15 s; when a session root exits and a child survives, it lands here as a candidate with the observed evidence chain.", sk.small_muted)
+    }
+}
+
+fn proc_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, iw: f32) {
+    let pan = panel_st(mut v, p)
+    let n = filtered.len()
+    let sel = selected_index(s.selected_proc, n)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    v.col("pinsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected process", "none")
+            v.col("pi0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+        } else {
+            let it = s.report.items[filtered[sel]]
+            let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "—".clone() }
+            let ppid_s = match it.evidence.ppid { .Some(pid) => "${pid}", .None => "—".clone() }
+            detail_head(mut v, p, sk, "Selected process", "pid ${pid_s}")
+            v.col("pi1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("nm", ellip(it.title.clone(), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                let note = if it.evidence.note.len() > 0u64 { it.evidence.note.clone() } else { "No note on this item.".clone() }
+                let nl = wrap_lines(note, chars)
+                for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                kv_row(mut v, "k1", p, "Group", proc_group(it), chars)
+                kv_row(mut v, "k2", p, "Origin", it.origin.clone(), chars)
+                kv_row(mut v, "k3", p, "PID / PPID", "${pid_s} / ${ppid_s}", chars)
+                kv_row(mut v, "k4", p, "RSS", fmt_bytes(it.bytes), chars)
+                kv_row(mut v, "k5", p, "Age", fmt_age(it.age_secs), chars)
+                kv_row(mut v, "k6", p, "Ports", proc_ports_text(it), chars)
+                kv_row(mut v, "k7", p, "Verdict", verdict_word(it.verdict), chars)
+                kv_row(mut v, "k8", p, "Rule", it.rule.clone(), chars)
+                kv_row(mut v, "k9", p, "Evidence", confidence_word(it.confidence), chars)
+                let cwd = match it.evidence.cwd { .Some(c) => c.clone(), .None => "—".clone() }
+                kv_row(mut v, "k10", p, "CWD", pretty(cwd), chars)
+                sec_label(mut v, sk, p, "Why it exists")
+                if it.evidence.why_exists.len() == 0u64 {
+                    v.text("w0", "No ancestry chain recorded — not guessed.", sk.tiny_muted)
+                } else {
+                    for j in 0..it.evidence.why_exists.len() {
+                        let r = it.evidence.why_exists[j]
+                        let mark = if r.parent_exited { "  ? (original parent exited)" }
+                            else if r.unreadable { "  (unreadable, not gone)" } else { "" }
+                        v.text("w${j}", ellip("${r.pid} ← ${r.ppid} · ${r.command.clone()}${mark}", chars), sk.mono_tiny)
+                    }
+                }
+                sec_label(mut v, sk, p, "Source")
+                v.text("src", ellip("${source_word(it.evidence.source.kind)} · ${it.evidence.source.name}", chars), sk.small_ink2)
+                v.text("srcd", ellip(it.evidence.source.description.clone(), chars), sk.tiny_muted)
+                let ks = it.evidence.source.details.keys_view()
+                let vs = it.evidence.source.details.values_view()
+                for j in 0..ks.len() {
+                    v.text("sd${j}", ellip("${ks[j]} · ${vs[j]}", chars), sk.mono_tiny)
+                }
+                let lbl = match it.evidence.launchd_label { .Some(l) => l.clone(), .None => "—".clone() }
+                kv_row(mut v, "k11", p, "launchd", lbl, chars)
+                sec_label(mut v, sk, p, "Logs")
+                let logs = match it.evidence.source.logs { .Some(l) => pretty(l), .None => "No logs pointer reported.".clone() }
+                v.text("logs", ellip(logs, chars), sk.mono_tiny)
+                sec_label(mut v, sk, p, "Warnings · ${it.evidence.warnings.len()}")
+                if it.evidence.warnings.len() == 0u64 {
+                    v.text("wrn0", "No warnings.", sk.tiny_muted)
+                } else {
+                    for j in 0..it.evidence.warnings.len() {
+                        let w = it.evidence.warnings[j]
+                        v.text("wrn${j}", ellip("${w.code} · ${w.text.clone()}", chars), sk.tiny)
+                    }
+                }
+                sec_label(mut v, sk, p, "File holders")
+                if it.evidence.file_holders.len() == 0u64 {
+                    v.text("fh0", "No open files reported by lsof.", sk.tiny_muted)
+                } else {
+                    let hs = ""
+                    for j in 0..it.evidence.file_holders.len() {
+                        if j > 0u64 { hs = "${hs}, " }
+                        hs = "${hs}${it.evidence.file_holders[j]}"
+                    }
+                    v.text("fh1", ellip("pids ${hs}", chars), sk.mono_tiny)
+                }
+                sec_label(mut v, sk, p, if it.verdict is .ClearNow { "Action" } else { "Why no action" })
+                let act = if it.verdict is .ClearNow && it.action is .Reap {
+                    "Reap… re-checks pid, start time and command before signalling. Available in M4.".clone()
+                } else {
+                    "Protected — not offered for action. ${it.rule}"
+                }
+                let al = wrap_lines(act, chars)
+                for j in 0..al.len() { v.text("act${j}", al[j].clone(), sk.tiny) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Ports
+
+fn proc_command_by_pid(report: curfew.model.ScanReport, pid: Option<u32>, chars: u64) -> str {
+    match pid {
+        .None => "—".clone(),
+        .Some(p) => {
+            for it in report.items {
+                if it.category is .Process {
+                    match it.evidence.pid {
+                        .Some(q) => if q == p { return ellip(it.title.clone(), chars) },
+                        .None => (),
+                    }
+                }
+            }
+            "—".clone()
+        }
+    }
+}
+
+fn view_ports(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
+    let _ = dg
+    let all = port_indices(s.report, 0u64)
+    let n_launchd = 0u64
+    let n_app = 0u64
+    let n_sess = 0u64
+    let n_other = 0u64
+    for i in 0..all.len() {
+        let o = s.report.items[all[i]].origin.clone()
+        if o == "launchd" { n_launchd = n_launchd + 1u64 }
+        else if o == "app" { n_app = n_app + 1u64 }
+        else if o == "session" { n_sess = n_sess + 1u64 }
+        else { n_other = n_other + 1u64 }
+    }
+    let body = "${all.len()} listening TCP ports · ${n_launchd} owned by a launchd job · ${n_app} by an app · ${n_sess} by a session · ${n_other} unowned, dead-job or missing-owner. A port becomes actionable only when its owner is an orphan candidate or a dead launchd job."
+    let body_chars = ((cw - 80.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Ports", sk.h1)
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+    v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        filter_chip(mut v, p, "f0", "All · ${all.len()}", s.port_filter == 0u64, msg(.PortFilter, 0u64))
+        filter_chip(mut v, p, "f1", "Launchd · ${n_launchd}", s.port_filter == 1u64, msg(.PortFilter, 1u64))
+        filter_chip(mut v, p, "f2", "App · ${n_app}", s.port_filter == 2u64, msg(.PortFilter, 2u64))
+        filter_chip(mut v, p, "f3", "Session · ${n_sess}", s.port_filter == 3u64, msg(.PortFilter, 3u64))
+        filter_chip(mut v, p, "f4", "Unowned · dead · ${n_other}", s.port_filter == 4u64, msg(.PortFilter, 4u64))
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+    let filtered = port_indices(s.report, s.port_filter)
+    let iw = if wide { 320.0 } else { cw }
+    if wide {
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            port_table(mut v, s, p, sk, filtered, cw - 18.0 - 320.0)
+            port_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            port_table(mut v, s, p, sk, filtered, cw)
+            port_inspector(mut v, s, p, sk, filtered, iw)
+        }
+    }
+    foot_note(mut v, sk, "Owner kinds come from lsof -nP -iTCP -sTCP:LISTEN plus launchctl membership. A PID-1 listener resolves to a socket-activated job only when exactly one job claims the port; ambiguity stays launchd.")
+}
+
+fn port_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, width: f32) {
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 5] = [ui.GridTrack.Fixed { pt: 58.0 }, ui.GridTrack.Fixed { pt: 112.0 }, ui.GridTrack.Fr { n: 1.4 }, ui.GridTrack.Fixed { pt: 168.0 }, ui.GridTrack.Fixed { pt: 96.0 }]
+    let sel = selected_index(s.selected_port, filtered.len())
+    let nw = ((width - 480.0) / 6.0).to_u64()
+    v.col("ptbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Listening TCP", sk.h2)
+            v.space()
+            v.text("m", "lsof · ${fmt_hm(s.report.captured_at)}", sk.mono_muted)
+        }
+        hairline(mut v, "phr", p)
+        v.grid("colhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 6.0, right: 15.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text("c0", "Port", sk.tiny_muted)
+            v.text("c1", "Address", sk.tiny_muted)
+            v.text("c2", "Process", sk.tiny_muted)
+            v.text("c3", "Owner", sk.tiny_muted)
+            v.text("c4", "Verdict", sk.tiny_muted)
+        }
+        hairline(mut v, "phr2", p)
+        if filtered.len() == 0u64 {
+            v.col("pempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "No listening port matches this filter.", sk.small_muted)
+            }
+        }
+        for i in 0..filtered.len() {
+            let it = s.report.items[filtered[i]]
+            let selected = i == sel
+            let bg: ui.Color = if selected { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            v.grid("row${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 15.0, top: 7.0, right: 15.0, bottom: 7.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickPort, i))
+                v.text("c0", port_number(it), sk.mono)
+                v.text("c1", ellip(port_addr(it), 18u64), sk.mono_muted)
+                v.text("c2", proc_command_by_pid(s.report, it.evidence.pid, if nw < 16u64 { 16u64 } else { nw }), sk.body)
+                v.text("c3", ellip(port_owner(it), 24u64), sk.tiny)
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, it.verdict) }
+            }
+            hairline(mut v, "phr_${i}", p)
+        }
+    }
+}
+
+fn port_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, iw: f32) {
+    let pan = panel_st(mut v, p)
+    let n = filtered.len()
+    let sel = selected_index(s.selected_port, n)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    v.col("pinsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected port", "none")
+            v.col("pi0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+        } else {
+            let it = s.report.items[filtered[sel]]
+            detail_head(mut v, p, sk, "Selected port", "port ${port_number(it)}")
+            v.col("pi1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
+                v.text("nm", "${port_addr(it)}:${port_number(it)}", st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                kv_row(mut v, "k1", p, "Owner", port_owner(it), chars)
+                kv_row(mut v, "k2", p, "Origin", it.origin.clone(), chars)
+                kv_row(mut v, "k3", p, "Process", proc_command_by_pid(s.report, it.evidence.pid, chars), chars)
+                kv_row(mut v, "k4", p, "Verdict", verdict_word(it.verdict), chars)
+                kv_row(mut v, "k5", p, "Rule", it.rule.clone(), chars)
+                kv_row(mut v, "k6", p, "Evidence", confidence_word(it.confidence), chars)
+                sec_label(mut v, sk, p, "Socket job / source")
+                let nl = wrap_lines(if it.evidence.note.len() > 0u64 { it.evidence.note.clone() } else { "No socket-job detail reported.".clone() }, chars)
+                for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                v.text("src", ellip("${source_word(it.evidence.source.kind)} · ${it.evidence.source.name}", chars), sk.small_ink2)
+                let ks = it.evidence.source.details.keys_view()
+                let vs = it.evidence.source.details.values_view()
+                for j in 0..ks.len() { v.text("sd${j}", ellip("${ks[j]} · ${vs[j]}", chars), sk.mono_tiny) }
+                sec_label(mut v, sk, p, "Owner process chain")
+                if it.evidence.why_exists.len() == 0u64 {
+                    v.text("w0", "No ancestry chain recorded — not guessed.", sk.tiny_muted)
+                } else {
+                    for j in 0..it.evidence.why_exists.len() {
+                        let r = it.evidence.why_exists[j]
+                        let mark = if r.parent_exited { "  ? (original parent exited)" } else if r.unreadable { "  (unreadable, not gone)" } else { "" }
+                        v.text("w${j}", ellip("${r.pid} ← ${r.ppid} · ${r.command.clone()}${mark}", chars), sk.mono_tiny)
+                    }
+                }
+                sec_label(mut v, sk, p, "Warnings · ${it.evidence.warnings.len()}")
+                if it.evidence.warnings.len() == 0u64 {
+                    v.text("wrn0", "No warnings.", sk.tiny_muted)
+                } else {
+                    for j in 0..it.evidence.warnings.len() {
+                        let w = it.evidence.warnings[j]
+                        v.text("wrn${j}", ellip("${w.code} · ${w.text.clone()}", chars), sk.tiny)
+                    }
+                }
+            }
+        }
+    }
+}

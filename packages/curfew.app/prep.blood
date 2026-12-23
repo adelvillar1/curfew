@@ -1,0 +1,381 @@
+/// UI-side aggregation over the read-only ScanReport.
+/// Labels, verdicts, rules and bytes are read from the model untouched; this file only
+/// groups paths into the four atlas buckets, sorts rows by measured bytes, and matches a
+/// session to its process tree (root pid, direct children, cwd inside the store path).
+namespace curfew.app
+
+pub struct Child {
+    key: str = ""
+    name: str = ""
+    path: str = ""
+    bytes: u64 = 0
+    verdict: curfew.model.Verdict = .Keep
+    rule: str = ""
+    note: str = ""
+    restore: str = ""
+    origin: str = ""
+    age_secs: u64 = 0
+    source: curfew.model.Category = .Disk
+}
+
+pub struct Bucket {
+    key: str = ""
+    name: str = ""
+    short: str = ""
+    bytes: u64 = 0
+    verdict: curfew.model.Verdict = .Keep
+    why: str = ""
+    children: Vec<Child> = []
+}
+
+pub struct Digest {
+    buckets: Vec<Bucket> = []
+    temp_bytes: u64 = 0
+    temp_count: u64 = 0
+    disk_rows: Vec<Child> = []
+    clear_ids: Vec<str> = []
+    disk_clear: u64 = 0
+    disk_regen: u64 = 0
+    disk_review: u64 = 0
+    disk_keep: u64 = 0
+}
+
+pub fn bucket_key(path: str, cat: curfew.model.Category) -> str {
+    if cat is .Worktree || cat is .SessionStore { return "artifacts" }
+    if has_sub(path, "/.cache/") || ends_with(path, "/.cache") { return "cache" }
+    if has_sub(path, "/Library/Caches/") || ends_with(path, "/Library/Caches") { return "libcache" }
+    if has_sub(path, "/Library/pnpm") || has_sub(path, "/.npm/") || ends_with(path, "/.npm")
+        || has_sub(path, "/.rustup") || has_sub(path, "/.bun/") || has_sub(path, "/.cargo/") {
+        return "package"
+    }
+    if has_sub(path, "/var/folders/") || has_sub(path, "/private/var/folders/") { return "temp" }
+    if has_sub(path, "/tmp/") || has_sub(path, "/private/tmp/") { return "temp" }
+    "artifacts"
+}
+
+fn worst_verdict(a: curfew.model.Verdict, b: curfew.model.Verdict) -> curfew.model.Verdict {
+    if a is .Review || b is .Review { return .Review }
+    if a is .Regenerable || b is .Regenerable { return .Regenerable }
+    if a is .ClearNow || b is .ClearNow { return .ClearNow }
+    .Keep
+}
+
+fn bucket_new(key: str, name: str, short: str, why: str) -> Bucket {
+    Bucket { key: key.clone(), name: name.clone(), short: short.clone(), verdict: .Keep, why: why.clone(), children: Vec.new<Child>() }
+}
+
+/// Aggregate every non-Keep disk/worktree/session item into the four atlas buckets.
+/// Keep items are excluded from the buckets (protected / live); temp Clear-now scratch is
+/// counted separately for the legend, never as a tile.
+pub fn digest(report: curfew.model.ScanReport) -> Digest {
+    let cache = bucket_new("cache", "~/.cache", "~/.cache", "Package and model caches. Rebuild cost: re-download or re-embed on next use.")
+    let lib = bucket_new("libcache", "~/Library/Caches", "Library caches", "App and compiler caches. Rebuild cost: cold compiles, re-downloads.")
+    let pkg = bucket_new("package", "Package caches", "Package caches", "Package and toolchain caches. Offline installs and cold Rust builds use them.")
+    let art = bucket_new("artifacts", "Project & worktrees", "Project & worktrees", "Build output, dirty worktrees and session history. Nothing here is disposable without a look.")
+    let dg = Digest {}
+    dg.buckets.push(cache)
+    dg.buckets.push(lib)
+    dg.buckets.push(pkg)
+    dg.buckets.push(art)
+    for it in report.items {
+        if it.category is .Process || it.category is .Port { continue }
+        if it.verdict is .ClearNow { dg.disk_clear = dg.disk_clear + it.bytes }
+        else if it.verdict is .Regenerable { dg.disk_regen = dg.disk_regen + it.bytes }
+        else if it.verdict is .Review { dg.disk_review = dg.disk_review + it.bytes }
+        else { dg.disk_keep = dg.disk_keep + it.bytes }
+        if it.verdict is .Keep { continue }
+        let raw_path = match it.evidence.path {
+            .Some(p) => p.clone(),
+            .None => it.title.clone(),
+        }
+        let path = pretty(raw_path.clone())
+        let bk = bucket_key(raw_path.clone(), it.category)
+        if bk == "temp" {
+            dg.temp_bytes = dg.temp_bytes + it.bytes
+            dg.temp_count = dg.temp_count + 1u64
+            if it.verdict is .ClearNow { dg.clear_ids.push(it.id.clone()) }
+            // temp Clear-now rows still live in the flat disk list as one aggregate; skip individual rows
+            continue
+        }
+        let name = if it.category is .SessionStore {
+            "${it.origin} store"
+        } else if it.category is .Worktree {
+            "worktree ${base_name(raw_path.clone())}"
+        } else {
+            base_name(raw_path.clone())
+        }
+        let c = Child {
+            key: it.id.clone(),
+            name: name.clone(),
+            path: path.clone(),
+            bytes: it.bytes,
+            verdict: it.verdict,
+            rule: it.rule.clone(),
+            note: it.evidence.note.clone(),
+            restore: it.restore.clone(),
+            origin: it.origin.clone(),
+            age_secs: it.age_secs,
+            source: it.category,
+        }
+        if it.verdict is .ClearNow { dg.clear_ids.push(it.id.clone()) }
+        let bi = if bk == "cache" { 0u64 } else if bk == "libcache" { 1u64 } else if bk == "package" { 2u64 } else { 3u64 }
+        dg.buckets[bi].children.push(c)
+        dg.disk_rows.push(Child {
+            key: it.id.clone(), name: name.clone(), path: path.clone(), bytes: it.bytes,
+            verdict: it.verdict, rule: it.rule.clone(), note: it.evidence.note.clone(),
+            restore: it.restore.clone(), origin: it.origin.clone(), age_secs: it.age_secs, source: it.category,
+        })
+    }
+    for bi in 0..dg.buckets.len() {
+        dg.buckets[bi].children.sort_by { a, b => b.bytes.cmp(a.bytes) }
+        let mut_bytes: u64 = 0u64
+        let mut_verdict = curfew.model.Verdict.Keep
+        for c in dg.buckets[bi].children {
+            mut_bytes = mut_bytes + c.bytes
+            mut_verdict = worst_verdict(mut_verdict, c.verdict)
+        }
+        dg.buckets[bi].bytes = mut_bytes
+        dg.buckets[bi].verdict = mut_verdict
+    }
+    dg.disk_rows.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    dg
+}
+
+pub fn bucket_index(dg: Digest, key: str) -> u64 {
+    for i in 0..dg.buckets.len() {
+        if dg.buckets[i].key == key { return i }
+    }
+    0u64
+}
+
+pub fn disk_row_index(dg: Digest, key: str) -> u64 {
+    for i in 0..dg.disk_rows.len() {
+        if dg.disk_rows[i].key == key { return i }
+    }
+    0u64
+}
+
+/// Top children as a one-line note: "uv 16.3 GB · huggingface 14.2 GB · hy3dgen 7.2 GB · other 5.2 GB".
+pub fn bucket_note(b: Bucket) -> str {
+    if b.children.len() == 0u64 { return "No residue items in this bucket.".clone() }
+    let out = ""
+    let shown = if b.children.len() > 3u64 { 3u64 } else { b.children.len() }
+    let mut_bytes: u64 = 0u64
+    for i in 0..shown {
+        let c = b.children[i]
+        if i > 0u64 { out = "${out} · " }
+        out = "${out}${c.name} ${fmt_bytes(c.bytes)}"
+    }
+    if b.children.len() > shown {
+        for i in shown..b.children.len() { mut_bytes = mut_bytes + b.children[i].bytes }
+        out = "${out} · other ${fmt_bytes(mut_bytes)}"
+    }
+    out
+}
+
+/// Process item indices for the Processes view under a filter:
+/// 0 all · 1 session-owned · 2 launchd · 3 apps · 4 orphans/candidates.
+pub fn proc_indices(report: curfew.model.ScanReport, filter: u64, session_key: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..report.items.len() {
+        let it = report.items[i]
+        if !(it.category is .Process) { continue }
+        if session_key != "" {
+            if !(proc_in_session(report, i, session_key.clone())) { continue }
+        }
+        let ok = if filter == 0u64 {
+            true
+        } else if filter == 1u64 {
+            it.origin == "session"
+        } else if filter == 2u64 {
+            it.origin == "launchd"
+        } else if filter == 3u64 {
+            it.origin == "app"
+        } else {
+            it.origin == "orphan" || it.origin == "omp"
+        }
+        if ok { out.push(i) }
+    }
+    out
+}
+
+pub fn proc_in_session(report: curfew.model.ScanReport, proc_idx: u64, session_key: str) -> bool {
+    let p = report.items[proc_idx]
+    let sess = report.items[session_index_by_id(report, session_key)]
+    let root_pid = match sess.evidence.pid { .Some(pid) => pid, .None => 0u32 }
+    let ppid = match p.evidence.ppid { .Some(v) => v, .None => 0u32 }
+    let pid = match p.evidence.pid { .Some(v) => v, .None => 0u32 }
+    if root_pid != 0u32 && (pid == root_pid || ppid == root_pid) { return true }
+    let store = match sess.evidence.path { .Some(v) => v.clone(), .None => "".clone() }
+    if store.len() > 0u64 {
+        let cwd = match p.evidence.cwd { .Some(v) => v.clone(), .None => "".clone() }
+        if cwd == store || cwd.starts_with("${store}/") { return true }
+    }
+    false
+}
+
+pub fn session_index_by_id(report: curfew.model.ScanReport, id: str) -> u64 {
+    for i in 0..report.items.len() {
+        let it = report.items[i]
+        if it.category is .SessionStore && it.id == id { return i }
+    }
+    0u64
+}
+
+pub fn session_indices(report: curfew.model.ScanReport) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..report.items.len() {
+        if report.items[i].category is .SessionStore { out.push(i) }
+    }
+    out
+}
+
+/// Session tree sessions: live (or Hermes protected) sessions with a root pid or recorded helpers.
+pub fn tree_sessions(report: curfew.model.ScanReport) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for it_i in session_indices(report) {
+        let it = report.items[it_i]
+        if it.rule == "session.history" { continue }
+        out.push(it_i)
+    }
+    out
+}
+
+pub fn session_state(item: curfew.model.ResidueItem) -> str {
+    if item.rule == "session.live" { "live".clone() } else if item.rule == "session.hermes_protected" { "protected · live".clone() } else if item.rule == "session.history" { "history".clone() } else { "inferred".clone() }
+}
+
+pub fn session_helpers(report: curfew.model.ScanReport, sess_idx: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let sid = report.items[sess_idx].id.clone()
+    let root_pid = match report.items[sess_idx].evidence.pid { .Some(v) => v, .None => 0u32 }
+    let store = match report.items[sess_idx].evidence.path { .Some(v) => v.clone(), .None => "".clone() }
+    for i in 0..report.items.len() {
+        let it = report.items[i]
+        if !(it.category is .Process) { continue }
+        let pid = match it.evidence.pid { .Some(v) => v, .None => 0u32 }
+        let ppid = match it.evidence.ppid { .Some(v) => v, .None => 0u32 }
+        if pid == root_pid { continue }
+        if root_pid != 0u32 && ppid == root_pid { out.push(i) }
+        else if store.len() > 0u64 {
+            let cwd = match it.evidence.cwd { .Some(v) => v.clone(), .None => "".clone() }
+            if cwd == store || cwd.starts_with("${store}/") { out.push(i) }
+        }
+        let _ = sid
+    }
+    out
+}
+
+pub fn session_rss(report: curfew.model.ScanReport, sess_idx: u64) -> u64 {
+    let total = 0u64
+    let root_pid = match report.items[sess_idx].evidence.pid { .Some(v) => v, .None => 0u32 }
+    for i in session_helpers(report, sess_idx) { total = total + report.items[i].bytes }
+    if root_pid != 0u32 {
+        for i in 0..report.items.len() {
+            let it = report.items[i]
+            if it.category is .Process {
+                match it.evidence.pid {
+                    .Some(pid) => if pid == root_pid { total = total + it.bytes },
+                    .None => (),
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Port items, optionally filtered: 0 all · 1 launchd · 2 app · 3 session · 4 unowned/dead/orphan.
+pub fn port_indices(report: curfew.model.ScanReport, filter: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..report.items.len() {
+        let it = report.items[i]
+        if !(it.category is .Port) { continue }
+        let ok = if filter == 0u64 {
+            true
+        } else if filter == 1u64 {
+            it.origin == "launchd"
+        } else if filter == 2u64 {
+            it.origin == "app"
+        } else if filter == 3u64 {
+            it.origin == "session"
+        } else {
+            it.origin == "unowned" || it.origin == "missing-owner" || it.origin == "launchd-dead-job" || it.origin == "orphan"
+        }
+        if ok { out.push(i) }
+    }
+    out
+}
+
+pub fn port_number(item: curfew.model.ResidueItem) -> str {
+    let id = item.id.clone()
+    if id.starts_with("port:") { return id[5u64..id.len()].clone() }
+    id
+}
+
+pub fn port_addr(item: curfew.model.ResidueItem) -> str {
+    let t = item.title.clone()
+    let open = std.text.find_byte_in(t, 0u64, t.len(), 40u8)
+    let close = std.text.find_byte_in(t, 0u64, t.len(), 41u8)
+    if open > 0u64 && close > open + 1u64 && close <= t.len() { return t[open + 1u64..close].clone() }
+    "—".clone()
+}
+
+/// "launchd · dev.dsh.web", "app · Firefox", "session · ZCode", "unowned".
+pub fn port_owner(item: curfew.model.ResidueItem) -> str {
+    let base = match item.evidence.launchd_label {
+        .Some(l) => "launchd · ${l}",
+        .None => if item.origin == "launchd" { "launchd".clone() }
+            else if item.origin == "app" { "app".clone() }
+            else if item.origin == "session" { "session".clone() }
+            else if item.origin == "unowned" { "unowned".clone() }
+            else if item.origin == "missing-owner" { "owner not reported".clone() }
+            else if item.origin == "launchd-dead-job" { "dead launchd job".clone() }
+            else if item.origin == "orphan" { "orphan candidate".clone() }
+            else { item.origin.clone() },
+    }
+    base
+}
+
+pub fn app_state(a: curfew.model.AppRecord) -> str {
+    if a.eligibility is .Running { "Running".clone() }
+    else if a.eligibility is .Protected { "Protected".clone() }
+    else if a.eligibility is .System { "System · protected".clone() }
+    else if a.eligibility is .PackageManager { "Package manager".clone() }
+    else if a.last_used is .None { "Never used".clone() }
+    else { "Installed".clone() }
+}
+
+pub fn app_residue_bytes(a: curfew.model.AppRecord) -> u64 {
+    let t = 0u64
+    for r in a.residue { t = t + r.bytes }
+    t
+}
+
+pub fn app_total_bytes(a: curfew.model.AppRecord) -> u64 {
+    a.bundle_bytes + app_residue_bytes(a)
+}
+
+pub fn app_indices(report: curfew.model.ScanReport, filter: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..report.apps.len() {
+        let a = report.apps[i]
+        let ok = if filter == 0u64 {
+            true
+        } else if filter == 1u64 {
+            a.last_used is .None && a.eligibility is .Normal
+        } else if filter == 2u64 {
+            a.eligibility is .Running
+        } else {
+            a.eligibility is .System || a.eligibility is .Protected || a.eligibility is .PackageManager
+        }
+        if ok { out.push(i) }
+    }
+    out
+}
+
+pub fn app_index_by_name(report: curfew.model.ScanReport, name: str) -> u64 {
+    for i in 0..report.apps.len() {
+        if report.apps[i].name == name { return i }
+    }
+    0u64
+}
