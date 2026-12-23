@@ -565,9 +565,11 @@ fn app_state_col(p: Pal, a: curfew.model.AppRecord) -> ui.Color {
 
 fn app_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, w: f32) {
     let pan = panel_st(mut v, p)
-    let cols: [ui.GridTrack; 7] = [ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 80.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 66.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 88.0 }, ui.GridTrack.Fixed { pt: 82.0 }]
+    // State column is 128 pt wide so "System · protected" and "Package manager"
+    // stay on one line (KI-20); the app-name track absorbs the difference.
+    let cols: [ui.GridTrack; 7] = [ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 80.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 66.0 }, ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 128.0 }, ui.GridTrack.Fixed { pt: 82.0 }]
     let sel = selected_index(s.selected_app, filtered.len())
-    let name_c = ((w - 560.0) / 6.2).to_u64()
+    let name_c = ((w - 600.0) / 6.2).to_u64()
     let cap_n = if filtered.len() > 120u64 { 120u64 } else { filtered.len() }
     v.col("atbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 11.0, right: 15.0, bottom: 8.0 } }) { mut v =>
