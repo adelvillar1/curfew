@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curfew — Memory (mockup)</title>
+<link rel="stylesheet" href="../2026-12-22-curfew-rewrite/tokens.css">
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.42;-webkit-font-smoothing:antialiased}
+  body:before{content:"";position:fixed;inset:0;background:var(--glow);pointer-events:none}
+  .app{position:relative;display:grid;grid-template-columns:214px minmax(0,1fr);height:100vh;min-height:760px}
+  .rail{border-right:1px solid var(--line-soft);background:var(--bg-2);display:flex;flex-direction:column;padding:16px 12px 14px;gap:12px}
+  .brand{display:flex;gap:9px;align-items:center;padding:2px 4px 6px}
+  .mark{width:23px;height:23px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+  .mark:after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--accent-ink);opacity:.8}
+  .brand h1{font-size:13px;letter-spacing:.09em;margin:0;line-height:1.1}
+  .brand small{display:block;color:var(--faint);font-size:10px;letter-spacing:.04em;margin-top:2px}
+  nav{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+  nav button{all:unset;display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border-radius:7px;color:var(--muted);font-size:12.5px;cursor:pointer}
+  nav button:hover{background:var(--panel)}
+  nav button.on{background:var(--panel-2);color:var(--ink)}
+  nav .cnt{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+  .rail .sp{flex:1}
+  .witness{border:1px solid var(--line-soft);border-radius:9px;padding:9px 10px;background:var(--panel);font-size:10.5px;color:var(--muted)}
+  .witness b{display:block;color:var(--ink-2);font-size:11px;margin-bottom:3px}
+  .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);margin-right:5px}
+  .machine{margin-top:8px;font-family:var(--mono);font-size:9.5px;color:var(--faint);line-height:1.5}
+  .main{display:flex;flex-direction:column;min-width:0}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:12px 26px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,var(--bg-2),var(--bg))}
+  .top .crumb{font-size:11px;color:var(--muted)}
+  .top .crumb b{color:var(--ink);font-weight:600}
+  .tools{display:flex;gap:8px}
+  .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink-2);padding:6px 10px;border-radius:7px;font:inherit;font-size:11px;cursor:pointer}
+  .btn:hover{border-color:var(--accent)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+  .btn.ghost{background:transparent;border-color:transparent;color:var(--accent)}
+  .btn.danger{background:var(--amber);border-color:var(--amber);color:var(--accent-ink);font-weight:600}
+  .content{padding:22px 26px 30px;overflow:auto}
+  .title-row{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-bottom:14px}
+  h2{font-size:22px;letter-spacing:-.02em;margin:0 0 4px}
+  .state{display:flex;align-items:center;gap:6px;color:var(--amber);font-weight:600;font-size:12.5px}
+  .state .ic{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block}
+  .lede{color:var(--muted);font-size:12px;margin:5px 0 0;max-width:720px}
+  .lede b{color:var(--ink-2);font-weight:500}
+  .stamp{font-family:var(--mono);font-size:10px;color:var(--faint);text-align:right;line-height:1.7;white-space:nowrap}
+  .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+  .metric{border:1px solid var(--line-soft);background:var(--panel);border-radius:10px;padding:11px 13px;min-width:0}
+  .metric .k{font-size:10.5px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}
+  .metric .v{font-size:21px;font-family:var(--mono);letter-spacing:-.03em;margin:4px 0 2px;color:var(--ink)}
+  .metric .s{font-size:10.5px;color:var(--faint)}
+  .metric.hot{border-top:2px solid var(--amber)}
+  .metal{display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--line-soft);background:var(--tile);margin:6px 0 7px}
+  .metal i{display:block;height:100%}
+  .legend{display:flex;flex-wrap:wrap;gap:10px;font-size:10.5px;color:var(--muted)}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{width:8px;height:8px;border-radius:2px;display:inline-block}
+  .two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr);gap:14px;margin-top:14px;align-items:start}
+  .panel{border:1px solid var(--line-soft);background:var(--panel);border-radius:11px;min-width:0}
+  .ph{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:11px 14px 9px}
+  .ph h3{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin:0}
+  .ph small{font-size:10px;color:var(--faint)}
+  table{width:100%;border-collapse:collapse;table-layout:fixed}
+  th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);font-weight:500;text-align:left;padding:7px 10px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);background:var(--bg-2)}
+  td{padding:8px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle;font-size:12px}
+  tr:last-child td{border-bottom:0}
+  tr.sel td{background:var(--selection)}
+  tbody tr{cursor:pointer}
+  tbody tr:hover td{background:var(--panel-2)}
+  tr.sel:hover td{background:var(--selection)}
+  .app-cell{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .app-cell b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .app-cell small{font-family:var(--mono);font-size:9.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .num{font-family:var(--mono);text-align:right;font-size:11.5px;color:var(--ink-2)}
+  .memcell{display:flex;flex-direction:column;gap:4px}
+  .memcell .mnum{font-family:var(--mono);font-size:11.5px;color:var(--ink)}
+  .bar{height:5px;border-radius:3px;background:var(--panel-3);overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:3px;background:var(--accent)}
+  .chip{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:600;white-space:nowrap}
+  .chip.amber{background:var(--amber-soft);color:var(--amber)}
+  .chip.rust{background:var(--rust-soft);color:var(--rust)}
+  .chip.sage{background:var(--sage-soft);color:var(--sage)}
+  .chip.slate{background:var(--slate-soft);color:var(--slate)}
+  .trend{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+  .inspector .body{padding:12px 14px 14px;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:12px}
+  .apphead{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+  .apphead h4{margin:0;font-size:16px;letter-spacing:-.01em}
+  .apphead small{display:block;font-family:var(--mono);font-size:10px;color:var(--faint);margin-top:3px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:11px}
+  .kv dt{color:var(--faint)}
+  .kv dd{margin:0;color:var(--ink-2);text-align:right;font-family:var(--mono)}
+  .actions{display:flex;flex-wrap:wrap;gap:7px}
+  .subhead{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+  .plist{display:flex;flex-direction:column;gap:0;border:1px solid var(--line-soft);border-radius:8px;overflow:hidden}
+  .prow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line-soft);font-size:11px;align-items:center}
+  .prow:last-child{border-bottom:0}
+  .prow b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .prow small{color:var(--faint);font-family:var(--mono);font-size:9.5px}
+  .prow .r{font-family:var(--mono);color:var(--ink-2);text-align:right;font-size:10.5px}
+  .ai{border:1px solid var(--line);border-radius:9px;padding:10px 11px;background:linear-gradient(180deg,var(--panel-2),var(--panel))}
+  .ai .aih{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+  .ai .aih b{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--accent)}
+  .ai .note{font-size:9.8px;color:var(--faint);margin-bottom:8px}
+  .alt{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:7px 0;border-top:1px solid var(--line-soft)}
+  .alt:first-of-type{border-top:0}
+  .alt b{font-size:11.5px;display:block}
+  .alt small{display:block;color:var(--muted);font-size:10.5px;margin-top:1px}
+  .alt .tag{font-size:9px;font-weight:600;white-space:nowrap;padding:2px 5px;border-radius:4px;background:var(--sage-soft);color:var(--sage)}
+  .alt .tag.nope{background:var(--slate-soft);color:var(--slate)}
+  .mini-note{font-size:10px;color:var(--faint);padding:7px 10px;border-top:1px solid var(--line-soft);background:var(--bg-2);border-radius:0 0 10px 10px}
+  .lower{margin-top:14px}
+  .proc-table td{padding:7px 10px}
+  .proc-table .pname{font-family:var(--mono);font-size:10.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .proc-table .pwin{font-size:10px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .footer-note{margin-top:12px;display:flex;justify-content:space-between;gap:14px;color:var(--faint);font-size:10px;line-height:1.6}
+  .overlay{position:fixed;inset:0;background:rgba(4,7,12,.68);display:none;align-items:center;justify-content:center;z-index:30;padding:24px}
+  .overlay.on{display:flex}
+  .modal{width:min(520px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+  .mh{padding:16px 18px 10px;display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+  .mh h3{margin:0;font-size:16px}.mh small{display:block;color:var(--faint);font-family:var(--mono);font-size:10px;margin-top:3px}
+  .mb{padding:0 18px 14px;display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--muted)}
+  .mb .box{border:1px solid var(--line-soft);border-radius:8px;padding:9px 10px;background:var(--bg-2);font-size:11px;line-height:1.5;color:var(--ink-2)}
+  .mb .warn{border-color:rgba(242,184,92,.35);background:var(--amber-soft);color:var(--amber)}
+  .mf{padding:11px 18px;border-top:1px solid var(--line-soft);background:var(--bg-2);display:flex;justify-content:flex-end;gap:8px}
+  .x{all:unset;color:var(--faint);cursor:pointer;font-size:18px;line-height:1}
+  [data-theme="light"] .chip.amber{color:#8a5200}
+  @media(max-width:1120px){.two{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><div class="mark"></div><div><h1>CURFEW</h1><small>residue watch</small></div></div>
+    <nav>
+      <button data-v="overview"><span>Overview</span><span class="cnt">1,452</span></button>
+      <button data-v="processes"><span>Processes</span><span class="cnt">806</span></button>
+      <button data-v="memory" class="on"><span>Memory</span><span class="cnt">55% free</span></button>
+      <button data-v="ports"><span>Ports</span><span class="cnt">37</span></button>
+      <button data-v="disk"><span>Disk</span><span class="cnt">108.7 GB</span></button>
+      <button data-v="sessions"><span>Sessions</span><span class="cnt">4 trees</span></button>
+      <button data-v="apps"><span>Apps</span><span class="cnt">108</span></button>
+      <button data-v="sweep"><span>Sweep</span><span class="cnt"></span></button>
+    </nav>
+    <div class="sp"></div>
+    <div class="witness"><b><span class="dot"></span>Witness armed · 14 samples</b>Memory history · last 1m ago<br>restart actions journaled</div>
+    <div class="machine">curfew-fixture-mac<br>macOS 27.2.1 · 16 GB<br>Last scan 12:53 · 9.2 s</div>
+  </aside>
+
+  <div class="main">
+    <div class="top">
+      <div class="crumb">Curfew / <b>Memory</b></div>
+      <div class="tools">
+        <button class="btn" id="theme">◐ Paper</button>
+        <button class="btn">⌘K Jump to…</button>
+        <button class="btn">Rescan</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="title-row">
+        <div>
+          <h2>Memory</h2>
+          <div class="state"><span class="ic"></span>Memory is under pressure — swap is filling</div>
+          <p class="lede"><b>1.32 GB of 2 GB swap in use.</b> Three apps hold <b>4.0 GB</b> across 44 processes. Restarting an app returns its memory without touching your files; unsaved work closes with it.</p>
+        </div>
+        <div class="stamp">sampled 12:53:08<br>witness · 15 s cadence<br>RSS shared pages counted per process</div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><div class="k">Physical</div><div class="v">16 GB</div><div class="s">1,048,576 pages · 16 KB</div></div>
+        <div class="metric"><div class="k">App memory</div><div class="v">4.37 GB</div><div class="s">5 named apps · 55 procs</div></div>
+        <div class="metric hot"><div class="k">Swap used</div><div class="v">1.32 GB</div><div class="s">of 2.00 GB · 66.0%</div></div>
+        <div class="metric"><div class="k">Free</div><div class="v">55%</div><div class="s">memory_pressure · amber</div></div>
+      </div>
+
+      <div class="panel" style="padding:11px 14px 12px">
+        <div class="ph" style="padding:0 0 7px"><h3>Memory atlas</h3><small>top apps by summed RSS · click a segment to inspect</small></div>
+        <div class="metal" aria-label="memory composition">
+          <i style="width:17.6%;background:var(--rust)"></i><i style="width:17.4%;background:var(--amber)"></i><i style="width:9.7%;background:var(--accent)"></i><i style="width:2.8%;background:var(--diagram)"></i><i style="width:1.3%;background:var(--slate)"></i><i style="width:6.4%;background:var(--panel-3)"></i><i style="width:44.8%;background:var(--tile)"></i>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--rust)"></i>Firefox 1.57 GB</span>
+          <span><i style="background:var(--amber)"></i>Hermes Agent 1.56 GB</span>
+          <span><i style="background:var(--accent)"></i>Opera 870 MB</span>
+          <span><i style="background:var(--diagram)"></i>Open Design 254 MB</span>
+          <span><i style="background:var(--slate)"></i>Tern 116 MB</span>
+          <span><i style="background:var(--panel-3)"></i>Other processes</span>
+          <span><i style="background:var(--tile);border:1px solid var(--line)"></i>Free / reclaimable</span>
+        </div>
+      </div>
+
+      <div class="two">
+        <div class="panel">
+          <div class="ph"><h3>Top apps</h3><small>restart candidates when ≥ 1 GB, ≥ 8% RAM, or growing ≥ 25%</small></div>
+          <table>
+            <colgroup><col style="width:32%"><col style="width:22%"><col style="width:9%"><col style="width:10%"><col style="width:27%"></colgroup>
+            <thead><tr><th>App</th><th>Memory</th><th>Procs</th><th>Oldest</th><th>State</th></tr></thead>
+            <tbody>
+              <tr class="sel" data-app="firefox">
+                <td><div class="app-cell"><b>Firefox</b><small>org.mozilla.firefox · 151.0</small></div></td>
+                <td><div class="memcell"><span class="mnum">1.57 GB</span><div class="bar"><i style="width:100%;background:var(--rust)"></i></div></div></td>
+                <td class="num">16</td><td class="num">2d 05h</td><td><span class="chip rust">Restart candidate</span></td>
+              </tr>
+              <tr data-app="hermes">
+                <td><div class="app-cell"><b>Hermes Agent</b><small>com.nousresearch.hermes-bundled</small></div></td>
+                <td><div class="memcell"><span class="mnum">1.56 GB</span><div class="bar"><i style="width:99%;background:var(--amber)"></i></div></div></td>
+                <td class="num">11</td><td class="num">3d 02h</td><td><span class="chip amber">High · watch</span></td>
+              </tr>
+              <tr data-app="opera">
+                <td><div class="app-cell"><b>Opera</b><small>com.operasoftware.Opera · 1.2</small></div></td>
+                <td><div class="memcell"><span class="mnum">870 MB</span><div class="bar"><i style="width:55%;background:var(--accent)"></i></div></div></td>
+                <td class="num">17</td><td class="num">2d 16h</td><td><span class="chip amber">Watch</span></td>
+              </tr>
+              <tr data-app="opendesign">
+                <td><div class="app-cell"><b>Open Design</b><small>dev.opendesign.app · 1.0</small></div></td>
+                <td><div class="memcell"><span class="mnum">254 MB</span><div class="bar"><i style="width:16%;background:var(--sage)"></i></div></div></td>
+                <td class="num">8</td><td class="num">2d 13h</td><td><span class="chip sage">Normal</span></td>
+              </tr>
+              <tr data-app="tern">
+                <td><div class="app-cell"><b>Tern</b><small>so.stencil.tern · 0.9</small></div></td>
+                <td><div class="memcell"><span class="mnum">116 MB</span><div class="bar"><i style="width:7%;background:var(--sage)"></i></div></div></td>
+                <td class="num">3</td><td class="num">2d 19h</td><td><span class="chip sage">Normal</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mini-note">App memory is the sum of every process under its bundle (helpers and plugins included): Firefox = browser + 15 plugin-container processes. Other processes: <b>4.8 GB</b>.</div>
+        </div>
+
+        <div class="panel inspector">
+          <div class="ph"><h3>Selected app · Firefox</h3><small>16 processes · 1.57 GB</small></div>
+          <div class="body">
+            <div class="apphead">
+              <div><h4>Firefox</h4><small>/Applications/Firefox.app · 151.0</small></div>
+              <span class="chip rust">Restart candidate</span>
+            </div>
+            <dl class="kv">
+              <dt>Total RSS</dt><dd>1,576 MB · 9.6% of RAM</dd>
+              <dt>Oldest process</dt><dd>2d 05h</dd>
+              <dt>Trend (last 14 samples)</dt><dd>+312 MB · growing</dd>
+              <dt>Largest process</dt><dd>plugin-container · 392 MB</dd>
+              <dt>Policy</dt><dd>app restart · graceful quit</dd>
+            </dl>
+            <div class="actions">
+              <button class="btn danger" id="openRestart">Restart Firefox…</button>
+              <button class="btn">Inspect in Processes</button>
+            </div>
+            <div class="ai" id="aiPanel">
+              <div class="aih"><b>Better-citizen alternatives</b><span style="display:flex;gap:6px;align-items:center"><span class="chip slate">AI suggestion · sample</span><button class="btn ghost" id="askAi" style="padding:2px 6px;font-size:10px">↻ Regenerate</button></span></div>
+              <div class="note">Generated on request · advisory, not a benchmark · the model sees app name/version, memory stats and installed app names only.</div>
+              <div class="alt"><div><b>Safari</b><small>Built-in system browser; usually fewer helper processes than Firefox.</small></div><span class="tag">System</span></div>
+              <div class="alt"><div><b>Orion</b><small>WebKit-based; lighter idle footprint reported by users.</small></div><span class="tag nope">Not installed</span></div>
+              <div class="alt"><div><b>LibreWolf</b><small>Firefox fork; same engine, fewer bundled services.</small></div><span class="tag nope">Not installed</span></div>
+              <div class="note" style="margin:6px 0 0;color:var(--muted)">Sample fixture output for design review; the app calls your configured model on request and labels suggestions as advisory.</div>
+            </div>
+            <div class="subhead"><span>Processes</span><span>top 3 of 16</span></div>
+            <div class="plist">
+              <div class="prow"><b>plugin-container</b><small>pid 28403</small><span class="r">392 MB</span></div>
+              <div class="prow"><b>plugin-container</b><small>pid 76326</small><span class="r">292 MB</span></div>
+              <div class="prow"><b>firefox</b><small>pid 76317</small><span class="r">273 MB</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel lower">
+        <div class="ph"><h3>Top processes</h3><small>RSS · age · restart path</small></div>
+        <table class="proc-table">
+          <colgroup><col style="width:8%"><col style="width:30%"><col style="width:17%"><col style="width:10%"><col style="width:11%"><col style="width:12%"><col style="width:12%"></colgroup>
+          <thead><tr><th>PID</th><th>Process</th><th>App / source</th><th>RSS</th><th>Age</th><th>Trend</th><th>Restart</th></tr></thead>
+          <tbody>
+            <tr><td class="num">31384</td><td><div class="pname">Hermes Agent Helper (Renderer)</div><div class="pwin">--type=renderer · Hermes Agent</div></td><td>Hermes Agent</td><td class="num">666 MB</td><td class="num">1d 16h</td><td class="trend">+144 MB</td><td><span class="chip slate">Protected · Hermes</span></td></tr>
+            <tr><td class="num">87724</td><td><div class="pname">python3.14 · gateway run</div><div class="pwin">ai.hermes.gateway</div></td><td>Hermes Agent</td><td class="num">617 MB</td><td class="num">2d 23h</td><td class="trend">+180 MB</td><td><span class="chip slate">Protected · Hermes</span></td></tr>
+            <tr><td class="num">28403</td><td><div class="pname">plugin-container</div><div class="pwin">--parentPid 76317 · 274 tab</div></td><td>Firefox</td><td class="num">392 MB</td><td class="num">1d 17h</td><td class="trend">+96 MB</td><td><button class="btn ghost" data-modal="firefox">Restart app…</button></td></tr>
+            <tr><td class="num">41845</td><td><div class="pname">omp</div><div class="pwin">session root · omp</div></td><td>omp session</td><td class="num">360 MB</td><td class="num">2d 16h</td><td class="trend">steady</td><td><span class="chip slate">Manual</span></td></tr>
+            <tr><td class="num">1316</td><td><div class="pname">node · dsh web</div><div class="pwin">com.dsh.web · port 57801</div></td><td>launchd · com.dsh.web</td><td class="num">268 MB</td><td class="num">4d 22h</td><td class="trend">stable</td><td><button class="btn ghost" data-modal="service">Restart service…</button></td></tr>
+          </tbody>
+        </table>
+        <div class="mini-note">Processes that belong to an app restart with the app. launchd user services restart via <span style="font-family:var(--mono)">launchctl kickstart -k gui/501/&lt;label&gt;</span>. Standalone processes show Inspect / Why instead of a restart button.</div>
+      </div>
+
+      <div class="footer-note"><span>Restart is preview → confirm → graceful quit → reopen → verify → journal intent/outcome. No force-kill by default.</span><span>Hermes runtime stays protected; its processes are shown, not acted on.</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="restartModal">
+  <div class="modal">
+    <div class="mh"><div><h3>Restart Firefox?</h3><small>app://firefox · 16 processes · 1.57 GB</small></div><button class="x">×</button></div>
+    <div class="mb">
+      <div class="box">Quit gracefully with Apple Events, wait up to 8 s, then reopen <b>/Applications/Firefox.app</b>. The app returns with a fresh process tree and its normal startup state.</div>
+      <div class="box warn">Unsaved tabs and form data will be lost. If Firefox does not quit within 8 s, Curfew stops and leaves it running — it does not force-kill.</div>
+      <div class="box" style="font-family:var(--mono);font-size:10px">plan: restart_app · quit → wait → verify gone → open -a · verify new pid<br>guard: not self/ancestor/system → journal intent → act → outcome</div>
+    </div>
+    <div class="mf"><button class="btn">Cancel</button><button class="btn danger">Restart Firefox</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="serviceModal">
+  <div class="modal">
+    <div class="mh"><div><h3>Restart com.dsh.web?</h3><small>launchd user service · gui/501/com.dsh.web · pid 1316 · 268 MB</small></div><button class="x">×</button></div>
+    <div class="mb">
+      <div class="box">Runs <b>launchctl kickstart -k gui/501/com.dsh.web</b>. A KeepAlive user service restarts in place; active connections to port 57801 briefly drop.</div>
+      <div class="box warn">The web service is briefly unavailable. System and Apple services are refused; no root is used.</div>
+    </div>
+    <div class="mf"><button class="btn">Cancel</button><button class="btn danger">Restart service</button></div>
+  </div>
+</div>
+
+<script>
+  const root=document.documentElement;
+  document.getElementById('theme').onclick=()=>{const d=root.dataset.theme==='dark';root.dataset.theme=d?'light':'dark';document.getElementById('theme').textContent=d?'◑ Night':'◐ Paper';};
+  const rm=document.getElementById('restartModal'), sm=document.getElementById('serviceModal');
+  document.getElementById('openRestart').onclick=()=>rm.classList.add('on');
+  document.querySelectorAll('[data-modal="firefox"]').forEach(b=>b.onclick=()=>rm.classList.add('on'));
+  document.querySelectorAll('[data-modal="service"]').forEach(b=>b.onclick=()=>sm.classList.add('on'));
+  document.querySelectorAll('.x').forEach(b=>b.onclick=()=>{rm.classList.remove('on');sm.classList.remove('on');});
+  [rm,sm].forEach(m=>m.onclick=e=>{if(e.target===m)m.classList.remove('on');});
+  document.querySelectorAll('tbody tr[data-app]').forEach(tr=>tr.onclick=()=>document.querySelectorAll('tbody tr').forEach(x=>x.classList.remove('sel'))||tr.classList.add('sel'));
+</script>
+</body>
+</html>
