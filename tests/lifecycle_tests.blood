@@ -1,0 +1,181 @@
+/// M4a sweep lifecycle model (pkg/verify): Idle -> Planned -> Applying ->
+/// Applied/Partial -> Restored. Invariants: no delete/quarantine without an
+/// intent, no double apply beyond planned entries, no applied action lost on
+/// restore, replay closes open intents idempotently.
+namespace curfew.tests
+
+@derive(Copy, Eq, Hash)
+enum LAct { Plan, IntentDelete, ApplyDelete, IntentQuarantine, ApplyQuarantine, FailQuarantine, ReplayDelete, ReplayQuarantine, Restore, RestoreAgain }
+
+@derive(Copy, Eq, Hash)
+struct LState {
+    phase: u8 = 0u8
+    planned: u8 = 0u8
+    intents: u8 = 0u8
+    outcomes: u8 = 0u8
+    open: u8 = 0u8
+    deleted: u8 = 0u8
+    quarantined: u8 = 0u8
+    restored: u8 = 0u8
+    replayed: u8 = 0u8
+    failed: u8 = 0u8
+}
+
+struct LifecycleModel {}
+
+impl verify.Model<LState, LAct> for LifecycleModel {
+    fn init(m: Self, mut out: Vec<LState>) {
+        let _ = m
+        out.push(LState {})
+    }
+
+    fn actions(m: Self, s: LState, mut out: Vec<LAct>) {
+        let _ = m
+        if s.phase == 0u8 && s.planned == 0u8 { out.push(LAct.Plan) }
+        if s.planned > 0u8 && s.intents < s.planned && s.open < s.planned && s.phase != 5u8 {
+            out.push(LAct.IntentDelete)
+            out.push(LAct.IntentQuarantine)
+        }
+        if s.open > 0u8 && (s.phase == 2u8 || s.phase == 3u8 || s.phase == 4u8) {
+            out.push(LAct.ApplyDelete)
+            out.push(LAct.ApplyQuarantine)
+            if s.failed < 2u8 { out.push(LAct.FailQuarantine) }
+            out.push(LAct.ReplayDelete)
+            out.push(LAct.ReplayQuarantine)
+        }
+        if s.quarantined > 0u8 && s.restored == 0u8 && s.phase != 5u8 { out.push(LAct.Restore) }
+        if s.restored > 0u8 { out.push(LAct.RestoreAgain) }
+    }
+
+    fn step(m: Self, s: LState, a: LAct) -> Option<LState> {
+        let _ = m
+        let n = s.clone()
+        match a {
+            LAct.Plan => {
+                if s.phase != 0u8 || s.planned != 0u8 { return .None }
+                n.phase = 1u8
+                n.planned = 2u8
+            }
+            LAct.IntentDelete | LAct.IntentQuarantine => {
+                if s.planned == 0u8 || s.intents >= s.planned || s.open >= s.planned || s.phase == 5u8 { return .None }
+                n.intents = s.intents + 1u8
+                n.open = s.open + 1u8
+                n.phase = 2u8
+            }
+            LAct.ApplyDelete => {
+                if s.open == 0u8 || s.phase == 5u8 { return .None }
+                n.outcomes = s.outcomes + 1u8
+                n.open = s.open - 1u8
+                n.deleted = s.deleted + 1u8
+                n.phase = if n.open == 0u8 { 3u8 } else { 2u8 }
+            }
+            LAct.ApplyQuarantine => {
+                if s.open == 0u8 || s.phase == 5u8 { return .None }
+                n.outcomes = s.outcomes + 1u8
+                n.open = s.open - 1u8
+                n.quarantined = s.quarantined + 1u8
+                n.phase = if n.open == 0u8 { 3u8 } else { 2u8 }
+            }
+            LAct.FailQuarantine => {
+                // A failed action leaves its intent open (no outcome written).
+                if s.open == 0u8 || s.phase == 5u8 { return .None }
+                n.failed = s.failed + 1u8
+                n.phase = 4u8
+            }
+            LAct.ReplayDelete => {
+                // Recovery completes an open intent and closes it once.
+                if s.open == 0u8 { return .None }
+                n.outcomes = s.outcomes + 1u8
+                n.open = s.open - 1u8
+                n.deleted = s.deleted + 1u8
+                n.replayed = s.replayed + 1u8
+                n.phase = if n.open == 0u8 { 3u8 } else { 4u8 }
+            }
+            LAct.ReplayQuarantine => {
+                if s.open == 0u8 { return .None }
+                n.outcomes = s.outcomes + 1u8
+                n.open = s.open - 1u8
+                n.quarantined = s.quarantined + 1u8
+                n.replayed = s.replayed + 1u8
+                n.phase = if n.open == 0u8 { 3u8 } else { 4u8 }
+            }
+            LAct.Restore => {
+                // restore_by_id replays unresolved intents first, so an open
+                // intent must be closed (recovery) before the Restored state.
+                if s.quarantined == 0u8 || s.restored != 0u8 || s.phase == 5u8 || s.open != 0u8 { return .None }
+                n.restored = s.quarantined
+                n.phase = 5u8
+            }
+            LAct.RestoreAgain => {
+                // Second restore is a no-op: state is unchanged.
+                if s.restored == 0u8 { return .None }
+            }
+        }
+        .Some(n)
+    }
+
+    fn check(m: Self, s: LState, mut broken: Vec<verify.FailureId>) {
+        let _ = m
+        if s.outcomes > s.intents { broken.push(verify.FailureId.invariant("no-outcome-without-intent", verify.FailureKind.Custom("outcomes > intents".clone()))) }
+        if s.open != s.intents - s.outcomes { broken.push(verify.FailureId.invariant("open-matches-intents", verify.FailureKind.Custom("open != intents - outcomes".clone()))) }
+        if s.deleted > s.outcomes { broken.push(verify.FailureId.invariant("no-delete-without-intent", verify.FailureKind.Custom("deleted > outcomes".clone()))) }
+        if s.deleted + s.quarantined > s.planned { broken.push(verify.FailureId.invariant("no-double-apply", verify.FailureKind.Custom("applied > planned".clone()))) }
+        if s.deleted + s.quarantined > s.outcomes { broken.push(verify.FailureId.invariant("no-apply-without-outcome", verify.FailureKind.Custom("applied > outcomes".clone()))) }
+        if s.intents > s.planned { broken.push(verify.FailureId.invariant("intents-within-planned", verify.FailureKind.Custom("intents > planned".clone()))) }
+        if s.restored > s.quarantined { broken.push(verify.FailureId.invariant("restore-loses-nothing", verify.FailureKind.Custom("restored > quarantined".clone()))) }
+        if s.phase == 5u8 && s.restored != s.quarantined { broken.push(verify.FailureId.invariant("restored-equals-quarantined", verify.FailureKind.Custom("restored != quarantined at Restored".clone()))) }
+        if s.phase == 1u8 && (s.intents != 0u8 || s.outcomes != 0u8) { broken.push(verify.FailureId.invariant("planned-before-applying", verify.FailureKind.Custom("activity before plan".clone()))) }
+        if s.phase == 5u8 && s.open != 0u8 { broken.push(verify.FailureId.invariant("restore-after-closed-intents", verify.FailureKind.Custom("open intent at Restored".clone()))) }
+    }
+}
+
+impl verify.Named<LAct> for LifecycleModel {
+    fn action_name(m: Self, a: LAct) -> str {
+        let _ = m
+        match a {
+            LAct.Plan => "Plan".clone(),
+            LAct.IntentDelete => "IntentDelete".clone(),
+            LAct.ApplyDelete => "ApplyDelete".clone(),
+            LAct.IntentQuarantine => "IntentQuarantine".clone(),
+            LAct.ApplyQuarantine => "ApplyQuarantine".clone(),
+            LAct.FailQuarantine => "FailQuarantine".clone(),
+            LAct.ReplayDelete => "ReplayDelete".clone(),
+            LAct.ReplayQuarantine => "ReplayQuarantine".clone(),
+            LAct.Restore => "Restore".clone(),
+            LAct.RestoreAgain => "RestoreAgain".clone(),
+        }
+    }
+}
+
+test "exec lifecycle model: pkg/verify explores Idle->Planned->Applying->Applied/Partial->Restored and Proved" {
+    let sp = verify.spec<LifecycleModel, LState, LAct>(LifecycleModel {})
+    let explored = sp.try_explore(verify.ExploreOptions {
+        name: "curfew-sweep-lifecycle".clone(), max_states: std.Option<u64>.Some(20000u64),
+        max_depth: std.Option<u64>.Some(64u64), deadlock: false,
+    })
+    let states = verify.Space.states_len(explored.space.clone())
+    let tag = match explored.verdict {
+        verify.Proof.Proved { stats } => {
+            let _ = stats
+            "Proved".clone()
+        }
+        verify.Proof.Bounded { states: bs, edges, depth, reason } => {
+            let _ = (edges, depth, reason)
+            "Bounded(${bs})".clone()
+        }
+        verify.Proof.Sampled { accepted, rejected, masked } => {
+            let _ = (accepted, rejected, masked)
+            "Sampled".clone()
+        }
+        verify.Proof.Violated { id, detail, witness, secondary } => {
+            let _ = (id, witness, secondary)
+            "Violated(${detail})".clone()
+        }
+        verify.Proof.Unknown { reason, detail } => {
+            let _ = reason
+            "Unknown(${detail})".clone()
+        }
+    }
+    assert states > 10u64
+    assert tag == "Proved"
+}
