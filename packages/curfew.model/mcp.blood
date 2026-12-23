@@ -1,0 +1,1083 @@
+/// MCP servers, harness usage & config model (Startup/MCP plan, milestone N2):
+/// pure rules over measured facts. The collector (`curfew.scan.mcp`) only
+/// observes; every redaction, grouping, attribution, status and review rule
+/// lives here. Read-only: no config edit, no process signal, no network, no
+/// model call, no root.
+///
+/// Status precedence (first match wins, plan Scope B):
+///   Broken (config command/script target missing)
+///   → Orphaned (running MCP process, no harness config, no launchd/app owner,
+///     no harness parent)
+///   → Disabled (config enabled=false, not running)
+///   → Remote idle (config URL, no local process; never probed)
+///   → App-managed/launchd (launchd job/app-owned MCP with no harness config)
+///   → In use (running and referenced by a harness config or observed parent)
+///   → Configured idle (enabled config, no process; stdio may start on demand
+///     — never called "unused")
+namespace curfew.model
+
+// ---- statuses (display strings are the JSON contract) ----
+pub const MV_IN_USE: str = "In use"
+pub const MV_CONFIGURED_IDLE: str = "Configured idle"
+pub const MV_DISABLED: str = "Disabled"
+pub const MV_ORPHANED: str = "Orphaned"
+pub const MV_BROKEN: str = "Broken"
+pub const MV_REMOTE_IDLE: str = "Remote idle"
+pub const MV_APP_MANAGED: str = "App-managed/launchd"
+
+/// Measured MCP process fact (collector output; no verdicts).
+pub struct McpProcFact {
+    pid: u32 = 0
+    ppid: u32 = 0
+    rss_bytes: u64 = 0
+    age_secs: u64 = 0
+    command: str = ""        // full ps command line (raw; redacted on display)
+    exe: str = ""
+    name: str = ""           // canonical server name
+    identity: str = ""       // command path / script path / URL host
+    harness: str = ""        // observed harness parent: hermes | dsh | ""
+    owner: str = ""          // launchd | app-managed | ""
+    label: str = ""          // launchd label when owner is set
+    matched_by: str = ""     // signal that matched
+}
+
+/// Measured harness config entry (collector output; no secrets). `command_checked`
+/// is false for relative commands/PATH names (existence is never guessed).
+@derive(std.Json)
+pub struct McpConfigFact {
+    harness: str = ""        // hermes | codex | opencode | claude | omp | zcode
+    config_path: str = ""
+    name: str = ""
+    transport: str = ""      // stdio | http
+    command: str = ""
+    args: Vec<str> = []
+    url_host: str = ""       // host only; path/query/tokens stripped at parse
+    enabled: bool = true
+    command_checked: bool = false
+    command_exists: bool = true
+    script_target: str = ""
+    script_exists: bool = true
+    notes: Vec<str> = []
+}
+
+/// What the collector hands to the model: measured facts + errors/notes.
+pub struct McpCapture {
+    procs: Vec<McpProcFact> = []
+    configs: Vec<McpConfigFact> = []
+    notes: Vec<str> = []
+    errors: Vec<str> = []
+    captured_at: u64 = 0
+    hostname: str = ""
+    home: str = ""
+    uid: u32 = 501
+}
+
+// ---------------------------------------------------------------- JSON shapes
+
+@derive(std.Json)
+pub struct McpUsedBy {
+    @std.Json(rename: "Harness")
+    harness: str
+    @std.Json(rename: "Source")
+    source: str              // Config | Observed | Config+Observed
+    @std.Json(rename: "Detail")
+    detail: str              // launchd label / app-managed label ("" otherwise)
+}
+
+@derive(std.Json)
+pub struct McpConfigRef {
+    @std.Json(rename: "Harness")
+    harness: str
+    @std.Json(rename: "Path")
+    path: str
+    @std.Json(rename: "Enabled")
+    enabled: bool
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "Transport")
+    transport: str
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Args")
+    args: Vec<str>
+    @std.Json(rename: "URL")
+    url: str
+    @std.Json(rename: "TargetMissing")
+    target_missing: bool
+}
+
+@derive(std.Json)
+pub struct McpServerEntry {
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "Key")
+    key: str
+    @std.Json(rename: "Transport")
+    transport: str
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Args")
+    args: Vec<str>
+    @std.Json(rename: "URL")
+    url: str
+    @std.Json(rename: "Running")
+    running: bool
+    @std.Json(rename: "PIDs")
+    pids: Vec<u32>
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64
+    @std.Json(rename: "AgeSecs")
+    age_secs: u64
+    @std.Json(rename: "UsedBy")
+    used_by: Vec<McpUsedBy>
+    @std.Json(rename: "ConfigRefs")
+    config_refs: Vec<McpConfigRef>
+    @std.Json(rename: "Status")
+    status: str
+    @std.Json(rename: "Rule")
+    rule: str
+    @std.Json(rename: "Owner")
+    owner: str
+    @std.Json(rename: "InstallSource")
+    install_source: str
+    @std.Json(rename: "Review")
+    review: bool
+    @std.Json(rename: "Shared")
+    shared: bool
+    @std.Json(rename: "Warning")
+    warning: str
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct McpConfigEntry {
+    @std.Json(rename: "Harness")
+    harness: str
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "Transport")
+    transport: str
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Args")
+    args: Vec<str>
+    @std.Json(rename: "URL")
+    url: str
+    @std.Json(rename: "Enabled")
+    enabled: bool
+    @std.Json(rename: "ConfigPath")
+    config_path: str
+    @std.Json(rename: "CommandChecked")
+    command_checked: bool
+    @std.Json(rename: "CommandExists")
+    command_exists: bool
+    @std.Json(rename: "ScriptTarget")
+    script_target: str
+    @std.Json(rename: "ScriptExists")
+    script_exists: bool
+    @std.Json(rename: "TargetMissing")
+    target_missing: bool
+    @std.Json(rename: "Status")
+    status: str
+    @std.Json(rename: "Rule")
+    rule: str
+    @std.Json(rename: "ServerKey")
+    server_key: str
+    @std.Json(rename: "Attribution")
+    attribution: str
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct McpReviewRow {
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "Key")
+    key: str
+    @std.Json(rename: "Status")
+    status: str
+    @std.Json(rename: "Rule")
+    rule: str
+    @std.Json(rename: "Harnesses")
+    harnesses: Vec<str>
+    @std.Json(rename: "ConfigPaths")
+    config_paths: Vec<str>
+    @std.Json(rename: "Detail")
+    detail: str
+}
+
+@derive(std.Json)
+pub struct McpCounts {
+    @std.Json(rename: "Running")
+    running: u64 = 0
+    @std.Json(rename: "RunningServers")
+    running_servers: u64 = 0
+    @std.Json(rename: "Servers")
+    servers: u64 = 0
+    @std.Json(rename: "Harnesses")
+    harnesses: u64 = 0
+    @std.Json(rename: "ConfigEntries")
+    config_entries: u64 = 0
+    @std.Json(rename: "Shared")
+    shared: u64 = 0
+    @std.Json(rename: "Review")
+    review: u64 = 0
+    @std.Json(rename: "Idle")
+    idle: u64 = 0
+    @std.Json(rename: "AppManaged")
+    app_managed: u64 = 0
+    @std.Json(rename: "InUse")
+    in_use: u64 = 0
+    @std.Json(rename: "ConfiguredIdle")
+    configured_idle: u64 = 0
+    @std.Json(rename: "RemoteIdle")
+    remote_idle: u64 = 0
+    @std.Json(rename: "Disabled")
+    disabled: u64 = 0
+    @std.Json(rename: "Orphaned")
+    orphaned: u64 = 0
+    @std.Json(rename: "Broken")
+    broken: u64 = 0
+}
+
+@derive(std.Json)
+pub struct McpDoc {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "Filter")
+    filter: str = ""
+    @std.Json(rename: "Count")
+    count: u64 = 0
+    @std.Json(rename: "Counts")
+    counts: McpCounts = McpCounts {}
+    @std.Json(rename: "Servers")
+    servers: Vec<McpServerEntry> = []
+    @std.Json(rename: "ConfigEntries")
+    config_entries: Vec<McpConfigEntry> = []
+    @std.Json(rename: "Review")
+    review: Vec<McpReviewRow> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+// ---------------------------------------------------------------- URL / arg redaction
+
+fn mcp_strip_scheme(url: str) -> str {
+    let t = url.trim()
+    let at = try { std.text.find(t.clone(), "://")? } catch { NotFound { .. } => 0u64 }
+    if at > 0u64 { return t[at + 3u64..].clone() }
+    t
+}
+
+/// Host only: strip scheme, credentials, port, path, query and fragment.
+/// `https://user:pw@api.example.test:8443/v1/mcp?token=X` -> `api.example.test`.
+pub fn mcp_url_host(url: str) -> str {
+    let rest = mcp_strip_scheme(url.clone())
+    let n = rest.len()
+    let end = 0u64
+    let have = false
+    for i in 0..n {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 || b == 32u8 || b == 9u8 || b == 10u8 {
+            end = i
+            have = true
+            break
+        }
+    }
+    if !have { end = n }
+    let authority = rest[0u64..end].clone()
+    // credentials: keep the part after the last '@'
+    let hostport = authority.clone()
+    for i in 0..authority.len() {
+        if authority.byte(i) == 64u8 { hostport = authority[i + 1u64..authority.len()].clone() }
+    }
+    // port: strip unless bracketed IPv6
+    let out = hostport.clone()
+    if hostport.starts_with("[") {
+        let close = try { std.text.find(hostport.clone(), "]")? } catch { NotFound { .. } => 0u64 }
+        if close > 0u64 { out = hostport[0u64..close + 1u64].clone() }
+    } else {
+        for i in 0..hostport.len() {
+            if hostport.byte(i) == 58u8 {
+                out = hostport[0u64..i].clone()
+                break
+            }
+        }
+    }
+    ascii_lower_str(out.trim().clone())
+}
+
+fn ascii_lower_str(s: str) -> str {
+    let out = "".clone()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        out = "${out}${std.text.from_scalar(lb.to_u32())}".clone()
+    }
+    out
+}
+
+/// Display redaction for one config arg: URL-ish values keep host only, other
+/// args use the startup redactor (secret-looking keys/values and oversized
+/// args are masked). Never emits credentials, tokens or query strings.
+pub fn mcp_redact_arg(arg: str) -> str {
+    let raw = arg.trim()
+    if raw.len() == 0u64 { return "".clone() }
+    let at = try { std.text.find(raw.clone(), "://")? } catch { NotFound { .. } => 0u64 }
+    if at > 0u64 {
+        let host = mcp_url_host(raw.clone())
+        if host.len() > 0u64 {
+            let scheme = if raw.starts_with("https://") { "https" } else if raw.starts_with("http://") { "http" } else { "" }
+            if scheme.len() > 0u64 { return "${scheme}://${host}".clone() }
+            return host.clone()
+        }
+    }
+    startup_redact_arg(raw.clone())
+}
+
+fn mcp_redact_args(args: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for a in args { out.push(sanitize_text(mcp_redact_arg(a.clone()))) }
+    out
+}
+
+fn mcp_redact_command(cmd: str) -> str {
+    sanitize_text(startup_redact_arg(cmd.trim().clone()))
+}
+
+// ---------------------------------------------------------------- argv / identity / name
+
+fn mcp_tokens(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cur = "".clone()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 34u8 || b == 39u8 {
+            if cur.len() > 0u64 { out.push(cur.clone()); cur = "".clone() }
+        } else {
+            cur = "${cur}${s[i..i + 1u64]}".clone()
+        }
+    }
+    if cur.len() > 0u64 { out.push(cur.clone()) }
+    out
+}
+
+fn mcp_find_at(s: str, needle: str) -> (bool, u64) {
+    if needle.len() == 0u64 { return (false, 0u64) }
+    let at = try { std.text.find(s.clone(), needle.clone())? } catch { NotFound { .. } => 0u64 }
+    if at == 0u64 && !s.starts_with(needle.clone()) { return (false, 0u64) }
+    (true, at)
+}
+
+/// Start of the absolute path token containing `at`: back to a `/` that is at
+/// index 0 or preceded by whitespace/a quote (paths with spaces stay whole).
+fn mcp_path_start(s: str, at0: u64) -> u64 {
+    let i = at0
+    loop {
+        if i == 0u64 { return 0u64 }
+        if s.byte(i) == 47u8 {
+            let prev = s.byte(i - 1u64)
+            if prev == 32u8 || prev == 9u8 || prev == 34u8 || prev == 39u8 { return i }
+        }
+        i -= 1u64
+    }
+    0u64
+}
+
+fn mcp_forward_to_break(s: str, at0: u64) -> u64 {
+    let at = at0
+    loop {
+        if at >= s.len() { break }
+        let b = s.byte(at)
+        if b == 32u8 || b == 9u8 || b == 34u8 || b == 39u8 { break }
+        at += 1u64
+    }
+    at
+}
+
+/// Command path / script / URL identity of a running process command line.
+/// Handles paths with spaces (`.app` bundles) and interpreter pipelines.
+pub fn mcp_process_identity(command: str) -> str {
+    let cmd = command.trim().clone()
+    if cmd.len() == 0u64 { return "".clone() }
+    // 1. explicit server script markers
+    for needle in ["mcp_server.py".clone(), "daemon-cli.mjs".clone(), "-mcp.mjs".clone(), "-mcp.js".clone(), "-mcp.cjs".clone()] {
+        let (ok, at) = mcp_find_at(cmd.clone(), needle.clone())
+        if ok {
+            let start = mcp_path_start(cmd.clone(), at)
+            let end = mcp_forward_to_break(cmd.clone(), at + needle.len())
+            if end > start { return cmd[start..end].clone() }
+        }
+    }
+    // 2. app bundle executables (may contain spaces): from the path start to
+    // the first ` -` argument boundary.
+    let (has_app, app_at) = mcp_find_at(cmd.clone(), ".app/Contents/".clone())
+    if has_app {
+        let start = mcp_path_start(cmd.clone(), app_at)
+        let end = 0u64
+        let have = false
+        for i in start..cmd.len() {
+            let b = cmd.byte(i)
+            if b == 32u8 && i + 1u64 < cmd.len() && cmd.byte(i + 1u64) == 45u8 {
+                end = i
+                have = true
+                break
+            }
+        }
+        if !have { end = cmd.len() }
+        if end > start { return cmd[start..end].trim().clone() }
+    }
+    // 3. `*-cli` executables
+    let toks = mcp_tokens(cmd.clone())
+    for t in toks.clone() {
+        let base = basename(t.clone())
+        if base.ends_with("-cli") && base.len() > 4u64 { return t.clone() }
+    }
+    // 4. first absolute path token, else the first token (relative command)
+    for t in toks.clone() {
+        if t.starts_with("/") { return t.clone() }
+    }
+    if toks.len() > 0u64 { return toks[0].clone() }
+    cmd
+}
+
+/// Executable-looking token inside config args (script, `*-cli`, daemon).
+fn mcp_identity_from_args(args: Vec<str>) -> str {
+    for a in args.clone() {
+        if basename(a.clone()) == "mcp_server.py" { return a.clone() }
+    }
+    for a in args.clone() {
+        if basename(a.clone()) == "daemon-cli.mjs" { return a.clone() }
+    }
+    for a in args.clone() {
+        let base = basename(a.clone())
+        if base.ends_with("-cli") && base.len() > 4u64 { return a.clone() }
+    }
+    for a in args { 
+        let base = basename(a.clone())
+        if base.ends_with("-mcp.mjs") || base.ends_with("-mcp.js") || base.ends_with("-mcp.cjs") { return a.clone() }
+    }
+    "".clone()
+}
+
+fn normalize_name(s: str) -> str {
+    let out = "".clone()
+    let last_dash = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        if alnum {
+            let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            out = "${out}${std.text.from_scalar(lb.to_u32())}".clone()
+            last_dash = false
+        } else if !last_dash {
+            out = "${out}-".clone()
+            last_dash = true
+        }
+    }
+    if out.ends_with("-") { return out[0u64..out.len() - 1u64].clone() }
+    out
+}
+
+/// Canonical server name derived from a running command line:
+/// `fleet/services/<svc>/service/mcp_server.py` -> `<svc>`, `<tool>-cli mcp` ->
+/// `<tool>`, `bridge-mcp.mjs` -> `bridge`, `daemon-cli.mjs mcp` -> `open-design-daemon`.
+pub fn mcp_name_of(command: str) -> str {
+    let cmd = command.trim().clone()
+    if cmd.len() == 0u64 { return "".clone() }
+    let id = mcp_process_identity(cmd.clone())
+    let base = basename(id.clone())
+    if base == "mcp_server.py" {
+        let comps = id.split("/")
+        for i in 0..comps.len() {
+            if comps[i] == "service" && i > 0u64 { return normalize_name(comps[i - 1u64].clone()) }
+        }
+        if comps.len() >= 2u64 { return normalize_name(comps[comps.len() - 2u64].clone()) }
+        return "mcp-server".clone()
+    }
+    if base == "daemon-cli.mjs" { return "open-design-daemon".clone() }
+    if cmd.contains("--od-mcp-managed") { return "open-design".clone() }
+    let mut_b = base.clone()
+    if mut_b.ends_with(".mjs") || mut_b.ends_with(".cjs") || mut_b.ends_with(".py") {
+        mut_b = mut_b[0u64..mut_b.len() - 4u64].clone()
+    } else if mut_b.ends_with(".js") {
+        mut_b = mut_b[0u64..mut_b.len() - 3u64].clone()
+    }
+    if mut_b.ends_with("-cli") && mut_b.len() > 4u64 { mut_b = mut_b[0u64..mut_b.len() - 4u64].clone() }
+    if mut_b.ends_with("-mcp") && mut_b.len() > 4u64 { mut_b = mut_b[0u64..mut_b.len() - 4u64].clone() }
+    let n = normalize_name(mut_b)
+    if n.len() == 0u64 { return "mcp".clone() }
+    n
+}
+
+/// Canonical identity of a config entry (must agree with the process identity
+/// so a server shared across harnesses groups into one row).
+pub fn mcp_config_identity(f: McpConfigFact) -> str {
+    if f.transport == "http" || f.url_host.len() > 0u64 { return "url:${f.url_host}".clone() }
+    if f.script_target.len() > 0u64 { return f.script_target.clone() }
+    let from_args = mcp_identity_from_args(f.args.clone())
+    if from_args.len() > 0u64 { return from_args }
+    let cmd = f.command.trim().clone()
+    if cmd.starts_with("/") {
+        let id = mcp_process_identity(cmd.clone())
+        if id.len() > 0u64 { return id }
+    }
+    cmd
+}
+
+pub fn mcp_config_key(f: McpConfigFact) -> str {
+    "${f.name}|${mcp_config_identity(f.clone())}".clone()
+}
+
+pub fn mcp_proc_key(p: McpProcFact) -> str {
+    "${p.name}|${p.identity}".clone()
+}
+
+// ---------------------------------------------------------------- process matching
+
+fn mcp_is_noise(command: str) -> bool {
+    let c = command.clone()
+    if c.contains("crashpad_handler") { return true }
+    if c.contains("--annotation=") { return true }
+    if c.contains("--with-feature") || c.contains("--enable-features") || c.contains("--disable-features") { return true }
+    if c.contains("--type=") { return true }
+    false
+}
+
+/// Signal that marks a process as an MCP server, or "" when it is not one.
+/// Browser flags (`webmcp`), crashpad annotations and unrelated `mcp` strings
+/// never match: only a standalone `mcp` argv token, `mcp_server.py`,
+/// `*mcp*.mjs`, `daemon-cli.mjs mcp`, `--od-mcp-managed` or an exact config
+/// command/script target.
+pub fn mcp_match_process(command: str, config_targets: Vec<str>) -> str {
+    let cmd = command.trim().clone()
+    if cmd.len() == 0u64 { return "".clone() }
+    if mcp_is_noise(cmd.clone()) { return "".clone() }
+    if cmd.contains("--od-mcp-managed") { return "od-mcp-managed".clone() }
+    let toks = mcp_tokens(cmd.clone())
+    if toks.len() == 0u64 { return "".clone() }
+    // A shell wrapper (`bash -c "... curfew mcp ..."`) is never an MCP server
+    // itself; the server child is matched on its own command line. Curfew's
+    // own `mcp` verb (this scanner) is never an MCP server either.
+    let prog = basename(toks[0].clone())
+    if prog == "bash" || prog == "sh" || prog == "zsh" || prog == "dash" || prog == "ksh" { return "".clone() }
+    if prog == "curfew" { return "".clone() }
+    for i in 0..toks.len() {
+        if toks[i] == "mcp" {
+            if i == 1u64 { return "mcp-subcommand".clone() }
+            if i >= 2u64 {
+                let prev = toks[i - 1u64].clone()
+                if prev.ends_with("-cli") || prev.ends_with(".mjs") || prev.ends_with(".js") || prev.ends_with(".cjs") || prev.ends_with(".py") || prev.ends_with(".ts") {
+                    return "mcp-subcommand".clone()
+                }
+            }
+        }
+    }
+    for t in toks.clone() {
+        if basename(t.clone()) == "mcp_server.py" { return "mcp-server-py".clone() }
+    }
+    for t in toks.clone() {
+        let base = basename(t.clone())
+        if base.ends_with(".mjs") || base.ends_with(".js") || base.ends_with(".cjs") {
+            let lower = ascii_lower_str(base.clone())
+            if lower.contains("mcp") { return "mcp-script".clone() }
+        }
+    }
+    for i in 0..toks.len() {
+        for target in config_targets.clone() {
+            if target.len() > 1u64 && target.starts_with("/") && toks[i] == target {
+                if i == 1u64 { return "config-target".clone() }
+                if i >= 2u64 && toks[i - 1u64].starts_with("-") { return "config-target".clone() }
+            }
+        }
+    }
+    "".clone()
+}
+
+// ---------------------------------------------------------------- install source
+
+/// Where a server comes from (derived from its command/identity path): used by
+/// the review panel and the later uninstall boundaries (N3).
+pub fn mcp_install_source(path: str) -> str {
+    let p = path.trim().clone()
+    if p.len() == 0u64 { return "".clone() }
+    if p.starts_with("http://") || p.starts_with("https://") { return "remote config".clone() }
+    if p.contains("/.local/share/") {
+        let at = try { std.text.find(p.clone(), "/.local/share/")? } catch { NotFound { .. } => 0u64 }
+        let rest = p[at + 14u64..].clone()
+        let segs = rest.split("/")
+        if segs.len() > 0u64 && segs[0].len() > 0u64 { return "user-local (~/.local/share/${segs[0]})".clone() }
+        return "user-local (~/.local/share)".clone()
+    }
+    if p.contains("/Projects/") || p.contains("/Developer/") { return "project source".clone() }
+    if p.contains("/.hermes/") { return "hermes runtime".clone() }
+    if p.contains(".app/Contents/") || p.starts_with("/Applications/") { return "app bundle".clone() }
+    if p.starts_with("/opt/homebrew/") || p.starts_with("/usr/local/") { return "homebrew".clone() }
+    "".clone()
+}
+
+// ---------------------------------------------------------------- status rules
+
+pub struct McpStatus {
+    status: str = ""
+    rule: str = ""
+}
+
+/// Status precedence (first match wins). `observed` means a harness parent
+/// (Hermes/DSH gateway) was observed in the process ancestry; `owned` means a
+/// launchd label or app-managed process owns it.
+pub fn mcp_status_of(broken: bool, running: bool, has_config: bool, has_enabled: bool, all_remote: bool, owned: bool, observed: bool) -> McpStatus {
+    if broken { return McpStatus { status: MV_BROKEN.clone(), rule: "mcp.broken".clone() } }
+    if running && !has_config && !owned && !observed { return McpStatus { status: MV_ORPHANED.clone(), rule: "mcp.orphaned".clone() } }
+    if !running && has_config && !has_enabled { return McpStatus { status: MV_DISABLED.clone(), rule: "mcp.disabled".clone() } }
+    if !running && has_config && all_remote { return McpStatus { status: MV_REMOTE_IDLE.clone(), rule: "mcp.remote_idle".clone() } }
+    if owned && !has_config { return McpStatus { status: MV_APP_MANAGED.clone(), rule: "mcp.app_managed".clone() } }
+    if running && (has_config || observed) { return McpStatus { status: MV_IN_USE.clone(), rule: "mcp.in_use".clone() } }
+    if has_config && has_enabled { return McpStatus { status: MV_CONFIGURED_IDLE.clone(), rule: "mcp.configured_idle".clone() } }
+    McpStatus { status: MV_CONFIGURED_IDLE.clone(), rule: "mcp.configured_idle".clone() }
+}
+
+pub fn mcp_status_is_review(s: str) -> bool {
+    s == MV_BROKEN || s == MV_ORPHANED || s == MV_DISABLED
+}
+
+pub fn mcp_status_is_idle(s: str) -> bool {
+    s == MV_CONFIGURED_IDLE || s == MV_REMOTE_IDLE
+}
+
+// ---------------------------------------------------------------- assembly helpers
+
+fn mcp_sort_unique(xs: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let taken = Vec.new<str>()
+    let step = 0u64
+    while step < xs.len() {
+        let best = ""
+        let have = false
+        for x in xs.clone() {
+            if taken.contains(x.clone()) { continue }
+            if !have || std.text.cmp(x.clone(), best.clone()) is .Less {
+                best = x.clone()
+                have = true
+            }
+        }
+        if !have { break }
+        taken.push(best.clone())
+        out.push(best.clone())
+        step += 1u64
+    }
+    out
+}
+
+fn mcp_broken_target(configs: Vec<McpConfigFact>) -> str {
+    for c in configs.clone() {
+        if c.command_checked && !c.command_exists { return c.command.clone() }
+        if c.script_target.len() > 0u64 && !c.script_exists { return c.script_target.clone() }
+    }
+    "".clone()
+}
+
+fn mcp_ref_of(c: McpConfigFact, broken: bool) -> McpConfigRef {
+    McpConfigRef {
+        harness: sanitize_text(c.harness.clone()),
+        path: sanitize_text(c.config_path.clone()),
+        enabled: c.enabled,
+        name: sanitize_text(c.name.clone()),
+        transport: c.transport.clone(),
+        command: mcp_redact_command(c.command.clone()),
+        args: mcp_redact_args(c.args.clone()),
+        url: sanitize_text(mcp_url_host(c.url_host.clone())),
+        target_missing: broken,
+    }
+}
+
+fn mcp_cfg_broken(c: McpConfigFact) -> bool {
+    if c.command_checked && !c.command_exists { return true }
+    c.script_target.len() > 0u64 && !c.script_exists
+}
+
+fn mcp_installed_of(command: str, configs: Vec<McpConfigFact>, procs: Vec<McpProcFact>) -> str {
+    for p in procs.clone() {
+        let s = mcp_install_source(p.identity.clone())
+        if s.len() > 0u64 { return s }
+        let s2 = mcp_install_source(p.command.clone())
+        if s2.len() > 0u64 { return s2 }
+    }
+    for c in configs.clone() {
+        if c.transport == "http" || c.url_host.len() > 0u64 { return "remote config".clone() }
+        let id = mcp_config_identity(c.clone())
+        let s = mcp_install_source(id.clone())
+        if s.len() > 0u64 { return s }
+        let s2 = mcp_install_source(c.command.clone())
+        if s2.len() > 0u64 { return s2 }
+    }
+    "".clone()
+}
+
+fn mcp_display_command(configs: Vec<McpConfigFact>, procs: Vec<McpProcFact>) -> (str, Vec<str>) {
+    // Prefer a config entry's declared command/args (redacted); otherwise take
+    // the running process command line split at its identity token.
+    for c in configs.clone() {
+        let cmd = mcp_redact_command(c.command.clone())
+        return (cmd, mcp_redact_args(c.args.clone()))
+    }
+    for p in procs.clone() {
+        let id = p.identity.clone()
+        let rest = mcp_remainder_after(p.command.clone(), id.clone())
+        return (mcp_redact_command(id.clone()), mcp_redact_args(mcp_tokens(rest)))
+    }
+    ("".clone(), Vec.new<str>())
+}
+
+fn mcp_remainder_after(command: str, identity: str) -> str {
+    if identity.len() == 0u64 { return "".clone() }
+    let (ok, at) = mcp_find_at(command.clone(), identity.clone())
+    if !ok { return "".clone() }
+    let end = at + identity.len()
+    if end >= command.len() { return "".clone() }
+    command[end..command.len()].trim().clone()
+}
+
+fn mcp_entry_of(key: str, name: str, procs: Vec<McpProcFact>, configs: Vec<McpConfigFact>) -> McpServerEntry {
+    let pids = Vec.new<u32>()
+    let sorted_procs = Vec.new<McpProcFact>()
+    let taken_p = Vec.new<u64>()
+    let step_p = 0u64
+    while step_p < procs.len() {
+        let best = 0u64
+        let have = false
+        for i in 0..procs.len() {
+            if taken_p.contains(i) { continue }
+            if !have || procs[i].pid < procs[best].pid {
+                best = i
+                have = true
+            }
+        }
+        if !have { break }
+        taken_p.push(best)
+        sorted_procs.push(procs[best].clone())
+        step_p += 1u64
+    }
+    let rss = 0u64
+    let age = 0u64
+    for p in sorted_procs.clone() {
+        pids.push(p.pid)
+        rss += p.rss_bytes
+        if p.age_secs > age { age = p.age_secs }
+    }
+    let running = pids.len() > 0u64
+    // observed harnesses + owners
+    let obs_raw = Vec.new<str>()
+    let owner = ""
+    let owner_label = ""
+    for p in sorted_procs.clone() {
+        if p.harness.len() > 0u64 { obs_raw.push(p.harness.clone()) }
+        if p.owner.len() > 0u64 && owner.len() == 0u64 {
+            owner = p.owner.clone()
+            owner_label = p.label.clone()
+        }
+    }
+    let observed_harnesses = mcp_sort_unique(obs_raw.clone())
+    let observed = observed_harnesses.len() > 0u64
+    let owned = owner.len() > 0u64
+    let shared = observed_harnesses.len() >= 2u64
+    let has_config = configs.len() > 0u64
+    let has_enabled = false
+    let all_remote = has_config
+    for c in configs.clone() {
+        if c.enabled { has_enabled = true }
+        if !(c.transport == "http" || c.url_host.len() > 0u64) { all_remote = false }
+    }
+    let broken_target = mcp_broken_target(configs.clone())
+    let broken = broken_target.len() > 0u64
+    let st = mcp_status_of(broken, running, has_config, has_enabled, all_remote, owned, observed)
+    let review = mcp_status_is_review(st.status.clone())
+    // chips: config harnesses + observed harnesses + owner chip
+    let harnesses_raw = Vec.new<str>()
+    for c in configs.clone() { harnesses_raw.push(c.harness.clone()) }
+    for h in observed_harnesses.clone() { harnesses_raw.push(h.clone()) }
+    if owned { harnesses_raw.push(owner.clone()) }
+    let harnesses = mcp_sort_unique(harnesses_raw.clone())
+    let chips = Vec.new<McpUsedBy>()
+    for h in harnesses {
+        let cfg = false
+        for c in configs.clone() { if c.harness == h { cfg = true } }
+        let obs = observed_harnesses.contains(h.clone()) || (owned && owner == h)
+        let source = if cfg && obs { "Config+Observed".clone() } else if cfg { "Config".clone() } else { "Observed".clone() }
+        let detail = if owned && owner == h { owner_label.clone() } else { "".clone() }
+        chips.push(McpUsedBy { harness: sanitize_text(h.clone()), source, detail: sanitize_text(detail.clone()) })
+    }
+    let refs = Vec.new<McpConfigRef>()
+    for c in configs.clone() {
+        refs.push(mcp_ref_of(c.clone(), mcp_cfg_broken(c.clone())))
+    }
+    let (command, args) = mcp_display_command(configs.clone(), sorted_procs.clone())
+    let mut_transport = "stdio".clone()
+    let mut_url = "".clone()
+    let first_cfg = configs.len() > 0u64
+    if first_cfg {
+        for c in configs.clone() {
+            if c.transport == "http" || c.url_host.len() > 0u64 {
+                mut_transport = "http".clone()
+                mut_url = sanitize_text(mcp_url_host(c.url_host.clone()))
+                break
+            }
+        }
+    }
+    let notes = Vec.new<str>()
+    for c in configs.clone() {
+        for n in c.notes.clone() { if !notes.contains(n.clone()) { notes.push(sanitize_text(n.clone())) } }
+    }
+    let warning = "".clone()
+    if broken {
+        warning = "config target missing: ${broken_target}".clone()
+        notes.push("config target missing: ${broken_target}".clone())
+    } else if st.status == MV_ORPHANED {
+        warning = "running MCP process with no harness config reference, no launchd/app owner and no harness parent".clone()
+    } else if st.status == MV_DISABLED {
+        warning = "config disabled; no process running".clone()
+    } else if st.status == MV_APP_MANAGED {
+        if owner == "launchd" { notes.push("launchd job ${owner_label}".clone()) }
+        else if owner == "app-managed" { notes.push("app-managed MCP${if owner_label.len() > 0u64 { " (${owner_label})" } else { "" }}".clone()) }
+    } else if st.status == MV_REMOTE_IDLE {
+        notes.push("remote URL only — never probed; host shown only".clone())
+    } else if st.status == MV_IN_USE {
+        if shared {
+            let hs = std.text.join(observed_harnesses.clone(), ", ")
+            warning = "shared by ${hs} — removing from one harness leaves the other(s) running".clone()
+        }
+        if !has_config && observed {
+            notes.push("observed under harness parent ${std.text.join(observed_harnesses.clone(), ", ")} (no config entry parsed)".clone())
+        }
+    } else if st.status == MV_CONFIGURED_IDLE {
+        warning = "stdio server configured; may start on demand — configured, not unused".clone()
+        notes.push("enabled in config with no running process; not called unused".clone())
+    }
+    let install = mcp_installed_of("".clone(), configs.clone(), sorted_procs.clone())
+    McpServerEntry {
+        name: sanitize_text(name.clone()),
+        key: sanitize_text(key.clone()),
+        transport: mut_transport,
+        command,
+        args,
+        url: mut_url,
+        running,
+        pids,
+        rss_bytes: rss,
+        age_secs: age,
+        used_by: chips,
+        config_refs: refs,
+        status: st.status.clone(),
+        rule: st.rule.clone(),
+        owner: sanitize_text(owner.clone()),
+        install_source: sanitize_text(install.clone()),
+        review,
+        shared,
+        warning: sanitize_text(warning.clone()),
+        notes,
+    }
+}
+
+fn mcp_entry_before(a: McpServerEntry, b: McpServerEntry) -> bool {
+    let c = std.text.cmp(a.name.clone(), b.name.clone())
+    if c is .Less { return true }
+    if c is .Greater { return false }
+    std.text.cmp(a.key.clone(), b.key.clone()) is .Less
+}
+
+fn mcp_sort_entries(items: Vec<McpServerEntry>) -> Vec<McpServerEntry> {
+    let out = Vec.new<McpServerEntry>()
+    let taken = Vec.new<u64>()
+    let step = 0u64
+    while step < items.len() {
+        let best = 0u64
+        let have = false
+        for i in 0..items.len() {
+            if taken.contains(i) { continue }
+            if !have || mcp_entry_before(items[i].clone(), items[best].clone()) {
+                best = i
+                have = true
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(items[best].clone())
+        step += 1u64
+    }
+    out
+}
+
+fn mcp_entry_for_key(key: str, name: str, cap: McpCapture) -> McpServerEntry {
+    let procs = Vec.new<McpProcFact>()
+    for p in cap.procs.clone() {
+        if mcp_proc_key(p.clone()) == key { procs.push(p.clone()) }
+    }
+    let configs = Vec.new<McpConfigFact>()
+    for c in cap.configs.clone() {
+        if mcp_config_key(c.clone()) == key { configs.push(c.clone()) }
+    }
+    mcp_entry_of(key, name, procs, configs)
+}
+
+fn mcp_config_entry_of(c: McpConfigFact, cap: McpCapture) -> McpConfigEntry {
+    let key = mcp_config_key(c.clone())
+    let entry = mcp_entry_for_key(key.clone(), c.name.clone(), cap.clone())
+    let attributed = false
+    for p in cap.procs.clone() {
+        if mcp_proc_key(p.clone()) == key && p.harness.len() > 0u64 { attributed = true }
+    }
+    let suffix = if entry.owner.len() > 0u64 { "+${entry.owner}" } else if attributed { "+observed".clone() } else { "".clone() }
+    let attribution = "configured${suffix}".clone()
+    let notes = Vec.new<str>()
+    for n in c.notes.clone() { notes.push(sanitize_text(n.clone())) }
+    let target_missing = mcp_cfg_broken(c.clone())
+    McpConfigEntry {
+        harness: sanitize_text(c.harness.clone()),
+        name: sanitize_text(c.name.clone()),
+        transport: c.transport.clone(),
+        command: mcp_redact_command(c.command.clone()),
+        args: mcp_redact_args(c.args.clone()),
+        url: sanitize_text(mcp_url_host(c.url_host.clone())),
+        enabled: c.enabled,
+        config_path: sanitize_text(c.config_path.clone()),
+        command_checked: c.command_checked,
+        command_exists: c.command_exists,
+        script_target: mcp_redact_command(c.script_target.clone()),
+        script_exists: c.script_exists,
+        target_missing,
+        status: entry.status.clone(),
+        rule: entry.rule.clone(),
+        server_key: sanitize_text(key.clone()),
+        attribution,
+        notes,
+    }
+}
+
+pub fn mcp_entries(cap: McpCapture) -> Vec<McpServerEntry> {
+    let keys = Vec.new<str>()
+    let names = Vec.new<str>()
+    for p in cap.procs.clone() {
+        let k = mcp_proc_key(p.clone())
+        if !keys.contains(k.clone()) { keys.push(k.clone()); names.push(p.name.clone()) }
+    }
+    for c in cap.configs.clone() {
+        let k = mcp_config_key(c.clone())
+        if !keys.contains(k.clone()) { keys.push(k.clone()); names.push(c.name.clone()) }
+    }
+    let entries = Vec.new<McpServerEntry>()
+    for i in 0..keys.len() {
+        entries.push(mcp_entry_for_key(keys[i].clone(), names[i].clone(), cap.clone()))
+    }
+    mcp_sort_entries(entries)
+}
+
+fn mcp_counts(entries: Vec<McpServerEntry>, cap: McpCapture) -> McpCounts {
+    let c = McpCounts {}
+    c.servers = entries.len()
+    c.config_entries = cap.configs.len()
+    let running_procs = 0u64
+    for p in cap.procs.clone() { let _ = p; running_procs += 1u64 }
+    c.running = running_procs
+    let harnesses_raw = Vec.new<str>()
+    for e in entries.clone() {
+        if e.running { c.running_servers += 1u64 }
+        if e.shared { c.shared += 1u64 }
+        if e.review { c.review += 1u64 }
+        if mcp_status_is_idle(e.status.clone()) { c.idle += 1u64 }
+        if e.status == MV_IN_USE { c.in_use += 1u64 }
+        else if e.status == MV_CONFIGURED_IDLE { c.configured_idle += 1u64 }
+        else if e.status == MV_REMOTE_IDLE { c.remote_idle += 1u64 }
+        else if e.status == MV_DISABLED { c.disabled += 1u64 }
+        else if e.status == MV_ORPHANED { c.orphaned += 1u64 }
+        else if e.status == MV_BROKEN { c.broken += 1u64 }
+        else if e.status == MV_APP_MANAGED { c.app_managed += 1u64 }
+        for u in e.used_by.clone() { harnesses_raw.push(u.harness.clone()) }
+    }
+    c.harnesses = mcp_sort_unique(harnesses_raw).len()
+    c
+}
+
+fn mcp_review_rows(entries: Vec<McpServerEntry>) -> Vec<McpReviewRow> {
+    let out = Vec.new<McpReviewRow>()
+    for e in entries.clone() {
+        if !e.review { continue }
+        let harnesses = Vec.new<str>()
+        for u in e.used_by.clone() { harnesses.push(u.harness.clone()) }
+        let paths = Vec.new<str>()
+        for r in e.config_refs.clone() { paths.push(r.path.clone()) }
+        let detail = if e.warning.len() > 0u64 { e.warning.clone() } else { e.rule.clone() }
+        out.push(McpReviewRow {
+            name: e.name.clone(), key: e.key.clone(), status: e.status.clone(), rule: e.rule.clone(),
+            harnesses, config_paths: paths, detail: sanitize_text(detail.clone()),
+        })
+    }
+    out
+}
+
+pub fn parse_mcp_filter(raw: str) -> str {
+    let t = raw.trim()
+    if t == "" || t == "all" { return "all".clone() }
+    if t == "running" || t == "review" || t == "idle" { return t.clone() }
+    "".clone()
+}
+
+pub fn mcp_entry_matches(e: McpServerEntry, filter: str) -> bool {
+    if filter == "" || filter == "all" { return true }
+    if filter == "running" { return e.running }
+    if filter == "review" { return e.review }
+    if filter == "idle" { return mcp_status_is_idle(e.status.clone()) }
+    false
+}
+
+/// Final JSON document. Counts, ConfigEntries and Review cover the whole
+/// capture; Servers/Count follow the selected filter.
+pub fn mcp_doc(cap: McpCapture, filter: str) -> McpDoc {
+    let all = mcp_entries(cap.clone())
+    let counts = mcp_counts(all.clone(), cap.clone())
+    let selected = Vec.new<McpServerEntry>()
+    for e in all.clone() {
+        if mcp_entry_matches(e.clone(), filter.clone()) { selected.push(e.clone()) }
+    }
+    let cfg_entries = Vec.new<McpConfigEntry>()
+    for c in cap.configs.clone() { cfg_entries.push(mcp_config_entry_of(c.clone(), cap.clone())) }
+    let notes = Vec.new<str>()
+    for n in cap.notes.clone() { notes.push(sanitize_text(n.clone())) }
+    notes.push("filter: ${filter} (Count/Servers are selected; Counts/ConfigEntries/Review cover the whole capture)".clone())
+    notes.push("status precedence (first match wins): Broken > Orphaned > Disabled > Remote idle > App-managed/launchd > In use > Configured idle".clone())
+    notes.push("Configured idle = enabled in harness config with no running process; stdio servers may start on demand — not called unused".clone())
+    notes.push("Remote idle = URL config with no local process; never probed; URL host shown only".clone())
+    notes.push("Shared = running under 2+ harness parents (config and/or observed chips list every harness)".clone())
+    notes.push("read-only inventory: no config edit, no process signal, no harness restart, no network, no model call, no root".clone())
+    let errors = Vec.new<str>()
+    for e in cap.errors.clone() { errors.push(sanitize_text(e.clone())) }
+    McpDoc {
+        captured_at: cap.captured_at,
+        hostname: sanitize_text(cap.hostname.clone()),
+        version: "2.0.0-mcp-n2".clone(),
+        filter: filter.clone(),
+        count: selected.len(),
+        counts,
+        servers: selected,
+        config_entries: cfg_entries,
+        review: mcp_review_rows(all.clone()),
+        errors,
+        notes,
+    }
+}
+
+/// Exit codes (same 0–6 scheme as the rest of the CLI): 2 no entries match the
+/// filter, 1 review items (Broken/Orphaned/Disabled) or collector errors, 0
+/// clean. 4 invalid flags and 5 fixture load failure are decided by the CLI.
+pub fn mcp_exit_code(doc: McpDoc) -> u8 {
+    if doc.count == 0u64 { return 2u8 }
+    if doc.counts.review > 0u64 || doc.errors.len() > 0u64 { return 1u8 }
+    0u8
+}

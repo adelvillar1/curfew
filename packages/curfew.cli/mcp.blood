@@ -1,0 +1,77 @@
+/// Text rendering for `curfew mcp` (N2, read-only inventory). Pure assembly:
+/// every value comes from `curfew.model.mcp_doc`; nothing is invented and no
+/// action is offered (actions arrive in N3).
+namespace curfew.cli
+
+const MCP_NAME_W: u64 = 20
+const MCP_STATUS_W: u64 = 21
+const MCP_OWNER_W: u64 = 11
+const MCP_PIDS_W: u64 = 16
+const MCP_RSS_W: u64 = 9
+const MCP_USED_W: u64 = 48
+
+fn mcp_pids_cell(e: curfew.model.McpServerEntry) -> str {
+    if e.pids.len() == 0u64 { return "-".clone() }
+    let s = "".clone()
+    for p in e.pids.clone() {
+        if s.len() == 0u64 { s = "${p}".clone() } else { s = "${s},${p}".clone() }
+    }
+    s
+}
+
+fn mcp_rss_cell(e: curfew.model.McpServerEntry) -> str {
+    if e.rss_bytes == 0u64 { return "-".clone() }
+    curfew.cli.fmt_bytes(e.rss_bytes)
+}
+
+fn mcp_used_cell(e: curfew.model.McpServerEntry) -> str {
+    if e.used_by.len() == 0u64 { return "none".clone() }
+    let s = "".clone()
+    for u in e.used_by.clone() {
+        let chip = if u.detail.len() > 0u64 {
+            "${u.harness}(${u.source} ${u.detail})".clone()
+        } else {
+            "${u.harness}(${u.source})".clone()
+        }
+        if s.len() == 0u64 { s = chip.clone() } else { s = "${s}, ${chip}".clone() }
+    }
+    s
+}
+
+fn mcp_owner_cell(e: curfew.model.McpServerEntry) -> str {
+    if e.owner.len() > 0u64 { return e.owner.clone() }
+    if e.review && e.status == curfew.model.MV_ORPHANED { return "none".clone() }
+    "-".clone()
+}
+
+/// `curfew mcp` human output: counts, status totals, one row per server with
+/// harness chips, review queue, warnings, errors and notes.
+pub fn render_mcp(doc: curfew.model.McpDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let c = doc.counts.clone()
+    out.push("mcp: ${doc.count} server(s) · filter ${doc.filter} · running ${c.running} process(es) in ${c.running_servers} server(s) · harnesses ${c.harnesses} · config entries ${c.config_entries} · shared ${c.shared} · review ${c.review} · idle ${c.idle} · app-managed/launchd ${c.app_managed}".clone())
+    out.push("status: In use ${c.in_use} · Configured idle ${c.configured_idle} · Disabled ${c.disabled} · Orphaned ${c.orphaned} · Broken ${c.broken} · Remote idle ${c.remote_idle} · App-managed/launchd ${c.app_managed}".clone())
+    out.push("${supad_end("Name".clone(), MCP_NAME_W)}  ${supad_end("Status".clone(), MCP_STATUS_W)}  ${supad_end("Owner".clone(), MCP_OWNER_W)}  ${supad_end("PIDs".clone(), MCP_PIDS_W)}  ${supad_start("RSS".clone(), MCP_RSS_W)}  UsedBy (harness/source)".clone())
+    for e in doc.servers.clone() {
+        out.push("${supad_end(sufit(e.name.clone(), MCP_NAME_W), MCP_NAME_W)}  ${supad_end(sufit(e.status.clone(), MCP_STATUS_W), MCP_STATUS_W)}  ${supad_end(sufit(mcp_owner_cell(e.clone()), MCP_OWNER_W), MCP_OWNER_W)}  ${supad_end(sufit(mcp_pids_cell(e.clone()), MCP_PIDS_W), MCP_PIDS_W)}  ${supad_start(mcp_rss_cell(e.clone()), MCP_RSS_W)}  ${sufit(mcp_used_cell(e.clone()), MCP_USED_W)}".clone())
+    }
+    if doc.count == 0u64 { out.push("no server matches this filter".clone()) }
+    if doc.review.len() > 0u64 {
+        out.push("review queue:".clone())
+        for r in doc.review.clone() {
+            let det = if r.detail.len() > 0u64 { " — ${r.detail}".clone() } else { "".clone() }
+            out.push("  ${r.name} — ${r.status} (${r.rule})${det}".clone())
+        }
+    }
+    for e in doc.servers.clone() {
+        if e.warning.len() > 0u64 {
+            out.push("  warn ${e.name}: ${e.warning}".clone())
+        }
+        if e.status == curfew.model.MV_APP_MANAGED && e.owner.len() > 0u64 {
+            out.push("  owner ${e.name}: ${e.owner}".clone())
+        }
+    }
+    for er in doc.errors.clone() { out.push("  error: ${er}".clone()) }
+    for n in doc.notes.clone() { out.push("  note: ${n}".clone()) }
+    out
+}

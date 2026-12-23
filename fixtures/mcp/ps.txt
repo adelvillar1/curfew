@@ -1,0 +1,27 @@
+    1     0     0   1200 10:00:00   0:00.00 Ss  ??      ?? /sbin/launchd
+  1146     1   501 485000 09:30:00   0:00.10 S   ??       0 /bin/bash /Users/owner/Projects/dsh-salvage/scripts/dsh-web-agent.sh
+  1316  1146   501 300000 09:29:50  12:00.00 S   ??       0 /opt/homebrew/bin/node /Users/owner/Projects/deepseek-harness-main/apps/cli/lib/bin.js web --port 57801 --host 127.0.0.1
+  1412  1316   501   3472 09:29:00   0:10.00 S   ??       0 /opt/homebrew/bin/python3.15 -u /Users/owner/Projects/fleet/services/sys1/service/mcp_server.py
+  1413  1316   501   3472 09:29:00   0:10.00 S   ??       0 /opt/homebrew/bin/python3.15 -u /Users/owner/Projects/fleet/services/sdm1/service/mcp_server.py
+  1414  1316   501   3472 09:29:00   0:10.00 S   ??       0 /opt/homebrew/bin/python3.15 -u /Users/owner/Projects/fleet/services/sem1/service/mcp_server.py
+  1415  1316   501   3472 09:29:00   0:10.00 S   ??       0 /opt/homebrew/bin/python3.15 -u /Users/owner/Projects/fleet/services/gen1/service/mcp_server.py
+  1416  1316   501   3472 09:29:00   0:10.00 S   ??       0 /opt/homebrew/bin/python3.15 -u /Users/owner/Projects/fleet/services/blend1/service/mcp_server.py
+  1420  1316   501   3744 09:28:00   0:05.00 S   ??       0 /Users/owner/.local/share/wordcraft-cli/0.18.1/wordcraft-cli mcp --automation-read-root /Users/owner/Documents --automation-write-root /Users/owner/Documents/wordcraft-out --author DeepSeek Harness
+  1421  1316   501   3488 09:28:00   0:05.00 S   ??       0 /Users/owner/.local/share/gridcraft-cli/0.19.1/gridcraft-cli mcp
+  1422  1316   501   3488 09:27:00   0:05.00 S   ??       0 /Users/owner/.local/share/deckcraft-cli/0.18.1/deckcraft-cli mcp --automation-read-root /Users/owner/Documents --automation-write-root /Users/owner/Documents/deckcraft-out
+  1423  1316   501   3744 09:27:00   0:05.00 S   ??       0 /Users/owner/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli mcp --compact --automation-read-root /Users/owner/Documents --automation-write-root /Users/owner/Documents/pdfcraft-out
+ 62544  1316   501   6144 09:26:00   0:20.00 S   ??       0 /Applications/Open Design.app/Contents/Frameworks/Open Design Helper.app/Contents/MacOS/Open Design Helper /Applications/Open Design.app/Contents/Resources/app/prebundled/daemon/daemon-cli.mjs mcp
+ 87719     1   501  20000 09:25:00   0:00.20 S   ??       0 /usr/bin/osascript -l JavaScript -e ObjC.import('stdlib')
+ 87720 87719   501  12000 09:24:50   0:01.00 S   ??       0 /Applications/Hermes Agent.app/Contents/Resources/agent-payload/tools/python-3.14.9/bin/python3 -P -c import os,sys
+ 87724 87720   501  90000 09:24:45   3:00.00 S   ??       0 /Applications/Hermes Agent.app/Contents/Resources/agent-payload/tools/python-3.14.9/bin/python3 -P -c import os,sys
+ 87750 87724   501   3984 09:20:00   0:01.00 S   ??       0 /Users/owner/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli mcp --compact
+ 87751 87724   501   3984 09:20:00   0:01.00 S   ??       0 /Users/owner/.local/share/wordcraft-cli/0.18.1/wordcraft-cli mcp --automation-read-root /Users/owner/Documents --automation-write-root /Users/owner/Documents/wordcraft-out --author Hermes
+ 87752 87724   501   3968 09:20:00   0:01.00 S   ??       0 /Applications/Hermes Agent.app/Contents/Resources/agent-payload/venv/bin/python3 -u /Users/owner/Projects/fleet/services/sys1/service/mcp_server.py
+ 84187 87724   501   2818 09:19:30   0:00.10 S   ??       0 /bin/bash -c ./build/curfew mcp --json
+ 84188 87724   501   3520 09:19:20   0:00.10 S   ??       0 ./build/curfew mcp --json
+  1137     1   501   6224 09:19:00   0:01.00 S   ??       0 /opt/homebrew/bin/node /Users/owner/Projects/dsh-salvage/bridge/bridge-mcp.mjs
+ 66813     1   501  32336 09:18:00   0:05.00 S   ??       0 /Applications/Open Design.app/Contents/MacOS/Open Design --headless --od-mcp-managed
+  9000     1   501   4096 09:17:00   0:01.00 S   ??       0 /opt/homebrew/bin/node /Users/owner/.local/bin/loop-mcp.mjs
+ 49415 49404   501  52720 10:00:00   0:01.00 S   ??       0 /Applications/Opera.app/Contents/Frameworks/Opera Framework.framework/Versions/142.0/Helpers/Opera Helper.app/Contents/MacOS/Opera Helper --type=utility --with-feature:enable-webmcp=on --disable-features=WebMCP
+  1214     1   501   4448 10:00:00   0:01.00 S   ??       0 /Applications/Google Drive.app/Contents/MacOS/crashpad_handler --database=/Users/owner/Library/Google/Crashpad --annotation=enable_mcp_ipc_server=off
+  9100 49404   501   2000 10:00:00   0:01.00 S   ??       0 /usr/bin/tail -f /Users/owner/Library/Logs/mcp.log

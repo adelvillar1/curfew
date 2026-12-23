@@ -1,0 +1,15 @@
+{
+  "numStartups": 5,
+  "installMethod": "fixture",
+  "customApiKeyResponses": {
+    "approved": ["FAKE-CLAUDE-API-KEY-zzz999"],
+    "rejected": []
+  },
+  "mcpServers": {},
+  "projects": {
+    "/Users/owner/Projects/demo": {
+      "mcpServers": {},
+      "history": ["FAKE-CLAUDE-HISTORY-SECRET-445566"]
+    }
+  }
+}

@@ -1,0 +1,950 @@
+/// MCP collector (Startup/MCP plan, N2): read-only inventory of running MCP
+/// processes (argv/executable signals + ancestry + launchd labels) and harness
+/// config entries (Hermes YAML, Codex TOML, OpenCode JSON, Claude JSON,
+/// omp/ZCode JSON when present; DSH read-only/unsupported).
+///
+/// Safety: configs are parsed and redacted at parse time — env values,
+/// `env_vars`, headers, bearer tokens and URL query strings/tokens are never
+/// stored or emitted. No config is edited, no process is signalled, no harness
+/// is restarted, no root, no network, no model call. `--store` is accepted for
+/// QA isolation and nothing is written there in N2.
+namespace curfew.scan
+
+pub const MCP_CONFIG_READ_CAP: u64 = 2u64 * 1024u64 * 1024u64
+
+fn mcp_path_exists(exists: Option<Vec<str>>, p: str) -> bool needs { std.sys.Fs } {
+    if p.len() == 0u64 { return false }
+    match exists {
+        .Some(list) => list.contains(p.clone()),
+        .None => try { std.sys.Fs.exists(p.clone())? } catch { std.sys.IoError { .. } => false },
+    }
+}
+
+fn mcp_fact(harness: str, path: str, name: str, transport: str, command: str, args: Vec<str>, url_host: str, enabled: bool, exists: Option<Vec<str>>) -> curfew.model.McpConfigFact needs { std.sys.Fs } {
+    let cmd = command.trim().clone()
+    let script = curfew.model.startup_script_target(cmd.clone(), args.clone())
+    let checked = cmd.starts_with("/")
+    let cmd_exists = if checked { mcp_path_exists(exists.clone(), cmd.clone()) } else { true }
+    let script_exists = if script.len() > 0u64 && script.starts_with("/") { mcp_path_exists(exists.clone(), script.clone()) } else { true }
+    let notes = Vec.new<str>()
+    if checked && !cmd_exists { notes.push("command missing: ${cmd}".clone()) }
+    if script.len() > 0u64 && script.starts_with("/") && !script_exists { notes.push("script target missing: ${script}".clone()) }
+    curfew.model.McpConfigFact {
+        harness: harness.clone(),
+        config_path: path.clone(),
+        name: name.clone(),
+        transport: transport.clone(),
+        command: cmd,
+        args: args.clone(),
+        url_host: curfew.model.mcp_url_host(url_host.clone()),
+        enabled,
+        command_checked: checked,
+        command_exists: cmd_exists,
+        script_target: script,
+        script_exists,
+        notes,
+    }
+}
+
+// ---------------------------------------------------------------- YAML (Hermes mcp_servers)
+
+fn mcp_indent(line: str) -> u64 {
+    let n = 0u64
+    loop {
+        if n >= line.len() { break }
+        let b = line.byte(n)
+        if b == 32u8 { n += 1u64 } else if b == 9u8 { n += 2u64 } else { break }
+    }
+    n
+}
+
+/// Cut an unquoted `# comment` and trim.
+fn mcp_strip_comment(s: str) -> str {
+    let in_s = false
+    let in_d = false
+    let esc = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if esc { esc = false; continue }
+        if b == 92u8 && in_d { esc = true; continue }
+        if b == 39u8 && !in_d { in_s = !in_s; continue }
+        if b == 34u8 && !in_s { in_d = !in_d; continue }
+        if b == 35u8 && !in_s && !in_d {
+            if i == 0u64 || s.byte(i - 1u64) == 32u8 || s.byte(i - 1u64) == 9u8 {
+                return s[0u64..i].trim().clone()
+            }
+        }
+    }
+    s.trim().clone()
+}
+
+fn mcp_unquote(s: str) -> str {
+    let t = s.trim().clone()
+    if t.len() >= 2u64 {
+        let a = t.byte(0u64)
+        let z = t.byte(t.len() - 1u64)
+        if (a == 34u8 && z == 34u8) || (a == 39u8 && z == 39u8) {
+            return t[1u64..t.len() - 1u64].clone()
+        }
+    }
+    t
+}
+
+fn mcp_yaml_scalar(raw: str) -> str {
+    mcp_unquote(mcp_strip_comment(raw.clone()))
+}
+
+fn mcp_yaml_bool(raw: str) -> bool {
+    let v = mcp_yaml_scalar(raw.clone())
+    not_false(mcp_lower(v))
+}
+
+fn not_false(lower: str) -> bool {
+    if lower == "false" || lower == "no" || lower == "off" || lower == "0" { return false }
+    true
+}
+
+fn mcp_lower(s: str) -> str {
+    let out = "".clone()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        out = "${out}${std.text.from_scalar(lb.to_u32())}".clone()
+    }
+    out
+}
+
+fn mcp_yaml_flow_list(rest: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let t = rest.trim().clone()
+    let at = try { std.text.find(t.clone(), "[")? } catch { NotFound { .. } => return out }
+    let inner = t[at + 1u64..].clone()
+    let end = try { std.text.find(inner.clone(), "]")? } catch { NotFound { .. } => inner.len() }
+    let body = inner[0u64..end].clone()
+    for part in body.split(",") {
+        let v = mcp_yaml_scalar(part.clone())
+        if v.len() > 0u64 { out.push(v.clone()) }
+    }
+    out
+}
+
+/// Line-based reader for the Hermes `mcp_servers:` mapping. Only names,
+/// command, args (redacted later), url host, enabled and transport are read;
+/// `env`, `headers` and any other nested block are skipped entirely.
+pub fn parse_hermes_yaml(text: str, harness: str, path: str, exists: Option<Vec<str>>) -> Vec<curfew.model.McpConfigFact> needs { std.sys.Fs } {
+    let out = Vec.new<curfew.model.McpConfigFact>()
+    let lines = Vec.new<str>()
+    for line in text.lines() { lines.push(line.clone()) }
+    let in_top = false
+    let entry_indent = 0u64
+    let entry_indent_set = false
+    let have_entry = false
+    let cur_name = "".clone()
+    let cur_command = "".clone()
+    let cur_args = Vec.new<str>()
+    let cur_url = "".clone()
+    let cur_enabled = true
+    let mode = "".clone()
+    let block_indent = 0u64
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let trimmed = line.trim().clone()
+        let indent = mcp_indent(line.clone())
+        i += 1u64
+        if trimmed.len() == 0u64 || trimmed.starts_with("#") { continue }
+        if !in_top {
+            if indent == 0u64 && trimmed == "mcp_servers:" { in_top = true }
+            else if indent == 0u64 && trimmed.starts_with("mcp_servers:") && trimmed.contains("{") {
+                // inline flow mapping is not supported; leave empty (never guess)
+                break
+            }
+            continue
+        }
+        if indent == 0u64 { break }
+        if !entry_indent_set {
+            if trimmed.ends_with(":") && !trimmed.starts_with("-") {
+                entry_indent = indent
+                entry_indent_set = true
+            } else {
+                continue
+            }
+        }
+        if indent == entry_indent && !trimmed.starts_with("-") && trimmed.contains(":") {
+            if have_entry {
+                out.push(mcp_hermes_emit(harness.clone(), path.clone(), cur_name.clone(), cur_command.clone(), cur_args.clone(), cur_url.clone(), cur_enabled, exists.clone()))
+            }
+            let at = try { std.text.find(trimmed.clone(), ":")? } catch { NotFound { .. } => 0u64 }
+            cur_name = mcp_unquote(trimmed[0u64..at].clone())
+            cur_command = "".clone()
+            cur_args = Vec.new<str>()
+            cur_url = "".clone()
+            cur_enabled = true
+            mode = "".clone()
+            block_indent = 0u64
+            have_entry = true
+            continue
+        }
+        if !have_entry { continue }
+        if mode == "args" {
+            if indent > block_indent {
+                if trimmed.starts_with("- ") {
+                    let v = mcp_yaml_scalar(trimmed[2u64..].clone())
+                    if v.len() > 0u64 { cur_args.push(v.clone()) }
+                    continue
+                }
+                if trimmed.contains(":") && !trimmed.starts_with("-") {
+                    mode = "skip".clone()
+                    block_indent = indent
+                    continue
+                }
+                continue
+            } else {
+                mode = "".clone()
+            }
+        }
+        if mode == "skip" {
+            if indent > block_indent { continue }
+            mode = "".clone()
+        }
+        if indent <= entry_indent { continue }
+        if trimmed.starts_with("-") { continue }
+        let at = try { std.text.find(trimmed.clone(), ":")? } catch { NotFound { .. } => 0u64 }
+        if at == 0u64 { continue }
+        let key = trimmed[0u64..at].trim().clone()
+        let rest = trimmed[at + 1u64..].trim().clone()
+        if key == "command" {
+            cur_command = mcp_yaml_scalar(rest.clone())
+        } else if key == "url" {
+            cur_url = mcp_yaml_scalar(rest.clone())
+        } else if key == "enabled" {
+            cur_enabled = mcp_yaml_bool(rest.clone())
+        } else if key == "args" {
+            if rest.len() > 0u64 && rest.starts_with("[") {
+                for v in mcp_yaml_flow_list(rest.clone()) { cur_args.push(v.clone()) }
+            } else if rest.len() > 0u64 {
+                cur_args.push(mcp_yaml_scalar(rest.clone()))
+            } else {
+                mode = "args".clone()
+                block_indent = indent
+            }
+        } else if rest.len() == 0u64 {
+            // nested block (env, headers, ...) — never read
+            mode = "skip".clone()
+            block_indent = indent
+        }
+    }
+    if have_entry {
+        out.push(mcp_hermes_emit(harness, path, cur_name, cur_command, cur_args, cur_url, cur_enabled, exists))
+    }
+    out
+}
+
+fn mcp_hermes_emit(harness: str, path: str, name: str, command: str, args: Vec<str>, url: str, enabled: bool, exists: Option<Vec<str>>) -> curfew.model.McpConfigFact needs { std.sys.Fs } {
+    let transport = if url.len() > 0u64 { "http".clone() } else { "stdio".clone() }
+    mcp_fact(harness, path, name, transport, command, args, url, enabled, exists)
+}
+
+// ---------------------------------------------------------------- TOML (Codex mcp_servers)
+
+fn mcp_toml_strip_comment(s: str) -> str {
+    mcp_strip_comment(s)
+}
+
+fn mcp_toml_string(v: str) -> str {
+    let t = mcp_toml_strip_comment(v.clone())
+    let out = mcp_unquote(t.clone())
+    // basic unescape for \" and \\
+    let res = "".clone()
+    let esc = false
+    for i in 0..out.len() {
+        let b = out.byte(i)
+        if esc {
+            if b == 110u8 { res = "${res}\n".clone() }
+            else if b == 116u8 { res = "${res}\t".clone() }
+            else { res = "${res}${out[i..i + 1u64]}".clone() }
+            esc = false
+            continue
+        }
+        if b == 92u8 { esc = true; continue }
+        res = "${res}${out[i..i + 1u64]}".clone()
+    }
+    res
+}
+
+fn mcp_toml_array(v: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let t = v.trim().clone()
+    let at = try { std.text.find(t.clone(), "[")? } catch { NotFound { .. } => return out }
+    let close = try { std.text.rfind(t.clone(), "]")? } catch { NotFound { .. } => t.len() }
+    if close <= at { return out }
+    let body = t[at + 1u64..close].clone()
+    for part in body.split(",") {
+        let p = part.trim().clone()
+        if p.len() == 0u64 { continue }
+        out.push(mcp_toml_string(p.clone()))
+    }
+    out
+}
+
+fn mcp_toml_bracket_open(v: str) -> bool {
+    let t = v.trim().clone()
+    if !t.starts_with("[") { return false }
+    let opens = 0u64
+    let closes = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == 91u8 { opens += 1u64 }
+        if b == 93u8 { closes += 1u64 }
+    }
+    opens > closes
+}
+
+/// Line-based reader for Codex `[mcp_servers.<name>]` tables. Nested
+/// `[mcp_servers.<name>.env]` tables and `env_vars` / `bearer_token_env_var`
+/// keys are skipped and never stored.
+pub fn parse_codex_toml(text: str, harness: str, path: str, exists: Option<Vec<str>>) -> Vec<curfew.model.McpConfigFact> needs { std.sys.Fs } {
+    let out = Vec.new<curfew.model.McpConfigFact>()
+    let lines = Vec.new<str>()
+    for line in text.lines() { lines.push(line.clone()) }
+    let active = false
+    let cur_name = "".clone()
+    let cur_command = "".clone()
+    let cur_args = Vec.new<str>()
+    let cur_url = "".clone()
+    let cur_enabled = true
+    let i = 0u64
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        let s = mcp_toml_strip_comment(raw.clone())
+        i += 1u64
+        if s.len() == 0u64 { continue }
+        if s.starts_with("[") {
+            if active {
+                out.push(mcp_codex_emit(harness.clone(), path.clone(), cur_name.clone(), cur_command.clone(), cur_args.clone(), cur_url.clone(), cur_enabled, exists.clone()))
+            }
+            active = false
+            let t = s.trim().clone()
+            let t = if t.starts_with("[[") { t[2u64..t.len() - 2u64].clone() } else { t[1u64..t.len() - 1u64].trim().clone() }
+            let parts = t.split(".")
+            if parts.len() == 2u64 && parts[0].trim() == "mcp_servers" {
+                active = true
+                cur_name = mcp_unquote(parts[1].trim().clone())
+                cur_command = "".clone()
+                cur_args = Vec.new<str>()
+                cur_url = "".clone()
+                cur_enabled = true
+            }
+            continue
+        }
+        if !active { continue }
+        let eq = try { std.text.find(s.clone(), "=")? } catch { NotFound { .. } => continue }
+        if eq == 0u64 { continue }
+        let key = s[0u64..eq].trim().clone()
+        let mut_val = s[eq + 1u64..].trim().clone()
+        if key == "args" && mcp_toml_bracket_open(mut_val.clone()) {
+            while i < lines.len() && mcp_toml_bracket_open(mut_val.clone()) {
+                mut_val = "${mut_val} ${mcp_toml_strip_comment(lines[i].clone())}".clone()
+                i += 1u64
+            }
+        }
+        if key == "command" {
+            cur_command = mcp_toml_string(mut_val.clone())
+        } else if key == "args" {
+            cur_args = mcp_toml_array(mut_val.clone())
+        } else if key == "enabled" {
+            cur_enabled = not_false(mcp_lower(mcp_toml_strip_comment(mut_val.clone())))
+        } else if key == "url" {
+            cur_url = mcp_toml_string(mut_val.clone())
+        }
+        // every other key (env_vars, bearer_token_env_var, cwd, timeout) is ignored
+    }
+    if active {
+        out.push(mcp_codex_emit(harness, path, cur_name, cur_command, cur_args, cur_url, cur_enabled, exists))
+    }
+    out
+}
+
+fn mcp_codex_emit(harness: str, path: str, name: str, command: str, args: Vec<str>, url: str, enabled: bool, exists: Option<Vec<str>>) -> curfew.model.McpConfigFact needs { std.sys.Fs } {
+    let transport = if url.len() > 0u64 { "http".clone() } else { "stdio".clone() }
+    mcp_fact(harness, path, name, transport, command, args, url, enabled, exists)
+}
+
+// ---------------------------------------------------------------- JSON (OpenCode / Claude / omp / ZCode)
+
+pub struct McpJsonResult {
+    entries: Vec<curfew.model.McpConfigFact> = []
+    error: str = ""
+}
+
+fn mcp_json_opt_str(cur: std.json.Cursor, key: str) -> Option<str> {
+    let v: std.Option<str> = try { cur.opt_str(key.clone())? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    v
+}
+
+fn mcp_json_opt_bool(cur: std.json.Cursor, key: str) -> Option<bool> {
+    let v: std.Option<bool> = try { cur.opt_bool(key.clone())? } catch { std.json.Bad { .. } => std.Option<bool>.None }
+    v
+}
+
+fn mcp_json_array_strings(cur: std.json.Cursor) -> Vec<str> {
+    let out = Vec.new<str>()
+    let p = cur
+    loop {
+        let el: std.Option<std.json.Cursor> = try { p.next_elem()? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+        match el {
+            .Some(c) => {
+                let s: std.Option<str> = try { .Some(c.as_str()?) } catch { std.json.Bad { .. } => std.Option<str>.None }
+                match s {
+                    .Some(v) => out.push(v.clone()),
+                    .None => ()
+                }
+                continue
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+fn mcp_json_file(text: str, harness: str, path: str, root_key: str, exists: Option<Vec<str>>) -> McpJsonResult needs { std.sys.Fs } {
+    let res = McpJsonResult {}
+    let src = std.bytes.of_str(text.clone())
+    let c = std.json.Cursor.new(src)
+    let root = try { c.opt_field(root_key.clone())? } catch {
+        std.json.Bad { .. } => return McpJsonResult { error: "malformed".clone() }
+    }
+    match root {
+        .None => {
+            // A valid document without the section contributes no entries
+            // (empty mcpServers sections on a present JSON file are not entries).
+            // Still validate the whole document so malformed JSON is an error.
+            let probe = std.json.Cursor.new(std.bytes.of_str(text.clone()))
+            let valid = try { mcp_json_validate_object(probe)? } catch { std.json.Bad { .. } => false }
+            if !valid {
+                res.error = "malformed".clone()
+            }
+            res
+        }
+        .Some(rootc) => {
+            let parsed = try { parse_mcp_json_object(rootc, harness.clone(), path.clone(), exists.clone())? } catch {
+                std.json.Bad { .. } => McpJsonResult { error: "malformed".clone() }
+            }
+            if parsed.error.len() > 0u64 { res.error = parsed.error.clone() } else { res.entries = parsed.entries }
+            res
+        }
+    }
+}
+
+fn mcp_json_validate_object(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let p = c
+    loop {
+        match p.next_field()? {
+            .Some(_) => continue,
+            .None => break
+        }
+    }
+    true
+}
+
+fn parse_mcp_json_object(root: std.json.Cursor, harness: str, path: str, exists: Option<Vec<str>>) -> McpJsonResult needs { std.sys.Fs } fails { std.json.Bad } {
+    let res = McpJsonResult {}
+    let entries = Vec.new<curfew.model.McpConfigFact>()
+    let r = root
+    loop {
+        match r.next_field()? {
+            .None => break,
+            .Some(f) => {
+                let name = f.key_str()?
+                if name.len() == 0u64 { continue }
+                let entry = f.value
+                let ty = mcp_json_opt_str(entry, "type".clone()) ?? "".clone()
+                let url = mcp_json_opt_str(entry, "url".clone()) ?? "".clone()
+                let enabled = mcp_json_opt_bool(entry, "enabled".clone()) ?? true
+                let command = "".clone()
+                let args = Vec.new<str>()
+                let cmd_field: std.Option<std.json.Cursor> = try { entry.opt_field("command".clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+                match cmd_field {
+                    .Some(cur) => {
+                        let s: std.Option<str> = try { .Some(cur.as_str()?) } catch { std.json.Bad { .. } => std.Option<str>.None }
+                        match s {
+                            .Some(v) => { command = v.clone() }
+                            .None => {
+                                let arr = mcp_json_array_strings(cur)
+                                if arr.len() > 0u64 {
+                                    command = arr[0].clone()
+                                    for i in 1u64..arr.len() { args.push(arr[i].clone()) }
+                                }
+                            }
+                        }
+                    }
+                    .None => ()
+                }
+                let args_field: std.Option<std.json.Cursor> = try { entry.opt_field("args".clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+                match args_field {
+                    .Some(cur) => {
+                        for a in mcp_json_array_strings(cur) { args.push(a.clone()) }
+                    }
+                    .None => ()
+                }
+                let lty = mcp_lower(ty.clone())
+                let transport = if url.len() > 0u64 || lty == "http" || lty == "remote" || lty == "sse" { "http".clone() } else { "stdio".clone() }
+                entries.push(mcp_fact(harness.clone(), path.clone(), name, transport, command, args, url, enabled, exists.clone()))
+                continue
+            }
+        }
+    }
+    res.entries = entries
+    res
+}
+
+// ---------------------------------------------------------------- config loading (live / fixture)
+
+struct McpConfigLoad {
+    configs: Vec<curfew.model.McpConfigFact> = []
+    notes: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+fn mcp_read_text(path: str) -> (bool, str, str) needs { std.sys.Fs } {
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return (false, "".clone(), "".clone()) }
+    let bytes = try { std.sys.Fs.read_regular_bounded(path.clone(), MCP_CONFIG_READ_CAP)? } catch {
+        std.sys.IoError { .. } => return (true, "".clone(), "unreadable or larger than ${MCP_CONFIG_READ_CAP} bytes (skipped)".clone())
+    }
+    let text = try { bytes.into_str()? } catch { std.Malformed { .. } => return (true, "".clone(), "not valid UTF-8".clone()) }
+    (true, text.clone(), "".clone())
+}
+
+fn mcp_harness_note(harness: str, present: bool, entries: u64, path: str) -> str {
+    if !present { return "config ${harness}: no config file".clone() }
+    if entries == 0u64 && harness == "claude" { return "config claude: 0 entry(ies) — empty mcpServers sections are not entries".clone() }
+    "config ${harness}: ${entries} entry(ies) — ${path}".clone()
+}
+
+struct McpLoadPart {
+    entries: Vec<curfew.model.McpConfigFact> = []
+    notes: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+fn mcp_json_part(text: str, harness: str, path: str, root_key: str, present: bool, exists: Option<Vec<str>>) -> McpLoadPart needs { std.sys.Fs } {
+    let part = McpLoadPart {}
+    if !present {
+        part.notes.push(mcp_harness_note(harness.clone(), false, 0u64, path.clone()))
+        return part
+    }
+    let res = mcp_json_file(text, harness.clone(), path.clone(), root_key, exists)
+    if res.error.len() > 0u64 {
+        part.errors.push("config ${harness}: malformed JSON (${path})".clone())
+        return part
+    }
+    let n = res.entries.len()
+    for e in res.entries { part.entries.push(e.clone()) }
+    part.notes.push(mcp_harness_note(harness.clone(), true, n, path.clone()))
+    part
+}
+
+fn mcp_configs_live(home: str, pwd: str) -> McpConfigLoad needs { std.sys.Fs } {
+    let load = McpConfigLoad {}
+    let exists: Option<Vec<str>> = .None
+
+    // Hermes YAML
+    let hermes_path = "${home}/.hermes/config.yaml".clone()
+    let (hp, ht, he) = mcp_read_text(hermes_path.clone())
+    if he.len() > 0u64 {
+        load.errors.push("config hermes: ${he} (${hermes_path})".clone())
+    } else if hp {
+        let entries = parse_hermes_yaml(ht.clone(), "hermes".clone(), hermes_path.clone(), exists.clone())
+        let n = entries.len()
+        for e in entries { load.configs.push(e.clone()) }
+        load.notes.push(mcp_harness_note("hermes".clone(), true, n, hermes_path.clone()))
+    } else {
+        load.notes.push(mcp_harness_note("hermes".clone(), false, 0u64, hermes_path.clone()))
+    }
+
+    // Codex TOML
+    let codex_path = "${home}/.codex/config.toml".clone()
+    let (cp, ct, ce) = mcp_read_text(codex_path.clone())
+    if ce.len() > 0u64 {
+        load.errors.push("config codex: ${ce} (${codex_path})".clone())
+    } else if cp {
+        let entries = parse_codex_toml(ct.clone(), "codex".clone(), codex_path.clone(), exists.clone())
+        let n = entries.len()
+        for e in entries { load.configs.push(e.clone()) }
+        load.notes.push(mcp_harness_note("codex".clone(), true, n, codex_path.clone()))
+    } else {
+        load.notes.push(mcp_harness_note("codex".clone(), false, 0u64, codex_path.clone()))
+    }
+
+    // OpenCode JSON (`mcp`)
+    let oc_path = "${home}/.config/opencode/opencode.json".clone()
+    let (ocp, oct, oce) = mcp_read_text(oc_path.clone())
+    if oce.len() > 0u64 {
+        load.errors.push("config opencode: ${oce} (${oc_path})".clone())
+    } else {
+        let part = mcp_json_part(oct.clone(), "opencode".clone(), oc_path.clone(), "mcp".clone(), ocp, exists.clone())
+        for e in part.entries { load.configs.push(e.clone()) }
+        for n in part.notes { load.notes.push(n.clone()) }
+        for e in part.errors { load.errors.push(e.clone()) }
+    }
+
+    // Claude JSON: ~/.claude.json + ~/.claude/settings.json + project .mcp.json
+    let c1 = "${home}/.claude.json".clone()
+    let c2 = "${home}/.claude/settings.json".clone()
+    let c3 = if pwd.len() > 0u64 { "${pwd}/.mcp.json".clone() } else { "".clone() }
+    let claude_files = Vec.new<str>()
+    claude_files.push(c1.clone())
+    claude_files.push(c2.clone())
+    if c3.len() > 0u64 { claude_files.push(c3.clone()) }
+    let c_total = 0u64
+    let c_present = false
+    for f in claude_files {
+        let (fp, ft, fe) = mcp_read_text(f.clone())
+        if fe.len() > 0u64 {
+            load.errors.push("config claude: ${fe} (${f})".clone())
+            continue
+        }
+        if !fp { continue }
+        c_present = true
+        let res = mcp_json_file(ft.clone(), "claude".clone(), f.clone(), "mcpServers".clone(), exists.clone())
+        if res.error.len() > 0u64 {
+            load.errors.push("config claude: malformed JSON (${f})".clone())
+            continue
+        }
+        c_total += res.entries.len()
+        for e in res.entries { load.configs.push(e.clone()) }
+    }
+    load.notes.push(mcp_harness_note("claude".clone(), c_present, c_total, c1.clone()))
+
+    // omp (only if config exists)
+    let omp_path = "${home}/.omp/agent/mcp.json".clone()
+    let (op, ot, oe) = mcp_read_text(omp_path.clone())
+    if oe.len() > 0u64 {
+        load.errors.push("config omp: ${oe} (${omp_path})".clone())
+    } else {
+        let part = mcp_json_part(ot.clone(), "omp".clone(), omp_path.clone(), "mcpServers".clone(), op, exists.clone())
+        for e in part.entries { load.configs.push(e.clone()) }
+        for n in part.notes { load.notes.push(n.clone()) }
+        for e in part.errors { load.errors.push(e.clone()) }
+    }
+
+    // ZCode (only if config exists)
+    let zc_path = "${home}/.zcode/cli/config.json".clone()
+    let (zp, zt, ze) = mcp_read_text(zc_path.clone())
+    if ze.len() > 0u64 {
+        load.errors.push("config zcode: ${ze} (${zc_path})".clone())
+    } else {
+        let part = mcp_json_part(zt.clone(), "zcode".clone(), zc_path.clone(), "mcpServers".clone(), zp, exists.clone())
+        for e in part.entries { load.configs.push(e.clone()) }
+        for n in part.notes { load.notes.push(n.clone()) }
+        for e in part.errors { load.errors.push(e.clone()) }
+    }
+
+    // DSH: no safely parseable MCP server config — read-only/manual; attribution
+    // comes from the observed parent (DSH web/gateway); no config bytes read.
+    load.notes.push("config dsh: read-only/manual — no safely parseable MCP server config (profile manifests only); attribution from observed parent only".clone())
+    load
+}
+
+fn mcp_configs_fixture(dir: str) -> McpConfigLoad needs { std.sys.Fs } {
+    let load = McpConfigLoad {}
+    let cfg = "${dir}/config".clone()
+    let exists_raw = Vec.new<str>()
+    for l in fixture_lines_named(dir.clone(), "exists.txt".clone()) { exists_raw.push(l.clone()) }
+    let exists: Option<Vec<str>> = .Some(exists_raw.clone())
+
+    let hermes_path = "${cfg}/hermes/config.yaml".clone()
+    let hermes_text = mcp_fixture_file(hermes_path.clone())
+    let hermes_present = hermes_text.len() > 0u64
+    if hermes_present {
+        let entries = parse_hermes_yaml(hermes_text.clone(), "hermes".clone(), hermes_path.clone(), exists.clone())
+        let n = entries.len()
+        for e in entries { load.configs.push(e.clone()) }
+        load.notes.push(mcp_harness_note("hermes".clone(), true, n, hermes_path.clone()))
+    } else {
+        load.notes.push(mcp_harness_note("hermes".clone(), false, 0u64, hermes_path.clone()))
+    }
+
+    let codex_path = "${cfg}/codex/config.toml".clone()
+    let codex_text = mcp_fixture_file(codex_path.clone())
+    let codex_present = codex_text.len() > 0u64
+    if codex_present {
+        let entries = parse_codex_toml(codex_text.clone(), "codex".clone(), codex_path.clone(), exists.clone())
+        let n = entries.len()
+        for e in entries { load.configs.push(e.clone()) }
+        load.notes.push(mcp_harness_note("codex".clone(), true, n, codex_path.clone()))
+    } else {
+        load.notes.push(mcp_harness_note("codex".clone(), false, 0u64, codex_path.clone()))
+    }
+
+    let oc_path = "${cfg}/opencode/opencode.json".clone()
+    let oc_text = mcp_fixture_file(oc_path.clone())
+    let oc_part = mcp_json_part(oc_text.clone(), "opencode".clone(), oc_path.clone(), "mcp".clone(), oc_text.len() > 0u64, exists.clone())
+    for e in oc_part.entries { load.configs.push(e.clone()) }
+    for n in oc_part.notes { load.notes.push(n.clone()) }
+    for e in oc_part.errors { load.errors.push(e.clone()) }
+
+    // Claude JSON: three fixture files with empty mcpServers sections
+    let c1 = "${cfg}/claude/claude.json".clone()
+    let c2 = "${cfg}/claude/settings.json".clone()
+    let c3 = "${cfg}/claude/project.mcp.json".clone()
+    let c_files = Vec.new<str>()
+    c_files.push(c1.clone())
+    c_files.push(c2.clone())
+    c_files.push(c3.clone())
+    let c_total = 0u64
+    let c_present = false
+    for f in c_files {
+        let text = mcp_fixture_file(f.clone())
+        if text.len() == 0u64 { continue }
+        c_present = true
+        let res = mcp_json_file(text.clone(), "claude".clone(), f.clone(), "mcpServers".clone(), exists.clone())
+        if res.error.len() > 0u64 {
+            load.errors.push("config claude: malformed JSON (${f})".clone())
+            continue
+        }
+        c_total += res.entries.len()
+        for e in res.entries { load.configs.push(e.clone()) }
+    }
+    load.notes.push(mcp_harness_note("claude".clone(), c_present, c_total, c1.clone()))
+
+    let omp_path = "${cfg}/omp/mcp.json".clone()
+    let omp_text = mcp_fixture_file(omp_path.clone())
+    let omp_part = mcp_json_part(omp_text.clone(), "omp".clone(), omp_path.clone(), "mcpServers".clone(), omp_text.len() > 0u64, exists.clone())
+    for e in omp_part.entries { load.configs.push(e.clone()) }
+    for n in omp_part.notes { load.notes.push(n.clone()) }
+    for e in omp_part.errors { load.errors.push(e.clone()) }
+
+    let zc_path = "${cfg}/zcode/config.json".clone()
+    let zc_text = mcp_fixture_file(zc_path.clone())
+    let zc_part = mcp_json_part(zc_text.clone(), "zcode".clone(), zc_path.clone(), "mcpServers".clone(), zc_text.len() > 0u64, exists.clone())
+    for e in zc_part.entries { load.configs.push(e.clone()) }
+    for n in zc_part.notes { load.notes.push(n.clone()) }
+    for e in zc_part.errors { load.errors.push(e.clone()) }
+
+    // DSH: unsupported/read-only. The fixture marker file is never read (only
+    // its presence is checked), so no bytes from it can leak.
+    let _ = fixture_has_named(dir.clone(), "config/dsh/unsupported.txt".clone())
+    load.notes.push("config dsh: read-only/manual — no safely parseable MCP server config (profile manifests only); attribution from observed parent only".clone())
+    load
+}
+
+fn mcp_fixture_file(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch { std.sys.IoError { .. } => "".clone(), std.Malformed { .. } => "".clone() }
+}
+
+fn fixture_has_named(dir: str, rel: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists("${dir}/${rel}".clone())? } catch { std.sys.IoError { .. } => false }
+}
+
+fn fixture_lines_named(dir: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let text = mcp_fixture_file("${dir}/${rel}".clone())
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.len() > 0u64 { out.push(l.clone()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- assembly (process matching + ancestry)
+
+pub struct McpInput {
+    home: str = ""
+    uid: u32 = 501
+    captured_at: u64 = 0
+    hostname: str = ""
+    ps_text: str = ""
+    launchctl_list: str = ""
+    configs: Vec<curfew.model.McpConfigFact> = []
+    notes: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+fn mcp_harness_of_command(command: str) -> str {
+    let c = command.clone()
+    if c.contains("Hermes Agent.app") || c.contains("/.hermes/") { return "hermes".clone() }
+    if c.contains("deepseek-harness") || c.contains("apps/cli/lib/bin.js web") || c.contains("dsh-web-agent.sh") || c.contains("/.dsh/") { return "dsh".clone() }
+    "".clone()
+}
+
+fn mcp_harness_of_label(label: str) -> str {
+    let l = label.clone()
+    if l.starts_with("ai.hermes.") || l.contains("nousresearch.hermes") { return "hermes".clone() }
+    if l.starts_with("com.dsh.web") || l.starts_with("dev.dsh.web") || l.starts_with("com.deepseek.dsh") { return "dsh".clone() }
+    "".clone()
+}
+
+fn mcp_find_proc(procs: Vec<curfew.model.ProcFact>, pid: u32) -> Option<curfew.model.ProcFact> {
+    for p in procs.clone() {
+        if p.pid == pid { return .Some(p.clone()) }
+    }
+    .None
+}
+
+fn mcp_harness_from_ancestry(ppid: u32, child_start: u64, procs: Vec<curfew.model.ProcFact>, labels: Map<u32, str>) -> str {
+    let cur = ppid
+    let depth = 0u64
+    while depth < 16u64 {
+        if cur == 0u32 || cur == 1u32 { break }
+        match mcp_find_proc(procs.clone(), cur) {
+            .None => break,
+            .Some(parent) => {
+                // PID reuse guard: a parent that started after its child is a
+                // recycled pid, not the real ancestor.
+                if parent.start_time > child_start && child_start > 0u64 { break }
+                match labels.lookup(cur) {
+                    .Some(l) => {
+                        let h = mcp_harness_of_label(l.clone())
+                        if h.len() > 0u64 { return h }
+                    }
+                    .None => ()
+                }
+                let h = mcp_harness_of_command(parent.command.clone())
+                if h.len() > 0u64 { return h }
+                cur = parent.ppid
+            }
+        }
+        depth += 1u64
+    }
+    "".clone()
+}
+
+fn mcp_config_targets(configs: Vec<curfew.model.McpConfigFact>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for c in configs.clone() {
+        if c.command.starts_with("/") && !out.contains(c.command.clone()) { out.push(c.command.clone()) }
+        if c.script_target.starts_with("/") && !out.contains(c.script_target.clone()) { out.push(c.script_target.clone()) }
+        let id = curfew.model.mcp_config_identity(c.clone())
+        if id.starts_with("/") && !out.contains(id.clone()) { out.push(id.clone()) }
+    }
+    out
+}
+
+pub fn assemble_mcp(inp: McpInput) -> curfew.model.McpCapture {
+    let out = curfew.model.McpCapture {}
+    out.home = inp.home.clone()
+    out.uid = inp.uid
+    out.captured_at = inp.captured_at
+    out.hostname = inp.hostname.clone()
+    for c in inp.configs.clone() { out.configs.push(c.clone()) }
+    for n in inp.notes.clone() { out.notes.push(n.clone()) }
+    for e in inp.errors.clone() { out.errors.push(e.clone()) }
+
+    let ps = parse_ps(inp.ps_text.clone(), inp.captured_at)
+    let labels = Map.new<u32, str>()
+    for r in parse_launchctl_rows(inp.launchctl_list.clone()) {
+        match r.pid {
+            .Some(p) => if p > 0u32 { labels.insert(p, r.label.clone()) },
+            .None => ()
+        }
+    }
+    let procs = ps.procs.clone()
+    let targets = mcp_config_targets(inp.configs.clone())
+    let name_by_identity = Map.new<str, str>()
+    for c in inp.configs.clone() {
+        let id = curfew.model.mcp_config_identity(c.clone())
+        if id.len() > 0u64 {
+            match name_by_identity.lookup(id.clone()) {
+                .Some(_) => (),
+                .None => name_by_identity.insert(id.clone(), c.name.clone())
+            }
+        }
+    }
+    let facts = Vec.new<curfew.model.McpProcFact>()
+    for p in procs.clone() {
+        let sig = curfew.model.mcp_match_process(p.command.clone(), targets.clone())
+        if sig.len() == 0u64 { continue }
+        let identity = curfew.model.mcp_process_identity(p.command.clone())
+        let mut_name = curfew.model.mcp_name_of(p.command.clone())
+        match name_by_identity.lookup(identity.clone()) {
+            .Some(n) => mut_name = n.clone(),
+            .None => ()
+        }
+        let name = mut_name.clone()
+        let label = labels.lookup(p.pid) ?? "".clone()
+        let owner = if label.len() > 0u64 {
+            if label.starts_with("application.") { "app-managed".clone() } else { "launchd".clone() }
+        } else { "".clone() }
+        let harness = mcp_harness_from_ancestry(p.ppid, p.start_time, procs.clone(), labels.clone())
+        facts.push(curfew.model.McpProcFact {
+            pid: p.pid,
+            ppid: p.ppid,
+            rss_bytes: p.rss_bytes,
+            age_secs: p.age_secs,
+            command: p.command.clone(),
+            exe: p.exe.clone(),
+            name: name.clone(),
+            identity: identity.clone(),
+            harness: harness.clone(),
+            owner: owner.clone(),
+            label: label.clone(),
+            matched_by: sig.clone(),
+        })
+    }
+    out.procs = facts
+    out
+}
+
+// ---------------------------------------------------------------- live collection
+
+/// Live read-only inventory. No config is written, no process is signalled,
+/// no harness restarted; `store` is accepted for QA isolation and nothing is
+/// written to it in N2.
+pub fn collect_mcp(store: str) -> curfew.model.McpCapture needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.FsSys
+} {
+    let timer = std.time.Timer.start()
+    let home = home_dir()
+    let uid = caller_uid()
+    let now = now_secs()
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "".clone() }
+    let pwd = cwd_now()
+    let load = mcp_configs_live(home.clone(), pwd.clone())
+    let inp = McpInput {
+        home: home.clone(), uid, captured_at: now, hostname: host.clone(),
+        configs: load.configs.clone(), notes: load.notes.clone(), errors: load.errors.clone(),
+    }
+    if store.len() > 0u64 {
+        inp.notes.push("store override: ${store} (mcp N2 is read-only and writes no state)".clone())
+    }
+    let psout = run_tool_bounded("/bin/ps", ["-axo".clone(), "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=".clone(), "-ww".clone()], TIMEOUT_SHORT_NS)
+    if psout.ok { inp.ps_text = psout.stdout.clone() } else { inp.errors.push("ps failed (${psout.code}): ${psout.stderr.trim()}".clone()) }
+    let lc = run_tool_bounded("/bin/launchctl", ["list".clone()], TIMEOUT_SHORT_NS)
+    if lc.ok { inp.launchctl_list = lc.stdout.clone() } else { inp.notes.push("launchctl list failed (${lc.code}) — launchd ownership unavailable".clone()) }
+    let cap = assemble_mcp(inp)
+    cap.notes.push("capture: ${timer.elapsed_ms()} ms — /bin/ps, /bin/launchctl list; configs parsed read-only (Hermes YAML, Codex TOML, OpenCode/Claude/omp/ZCode JSON; DSH unsupported); every call bounded; no root; no network; no model call".clone())
+    cap
+}
+
+// ---------------------------------------------------------------- deterministic fixture collection
+
+pub fn collect_mcp_fixture(dir: str) -> curfew.model.McpCapture needs { std.sys.Fs } {
+    let meta = mcp_fixture_file("${dir}/meta.txt".clone())
+    let home = "/Users/owner".clone()
+    let uid = 501u32
+    let host = "curfew-fixture-mac".clone()
+    let captured_at = 1797940800u64
+    for line in meta.lines() {
+        let l = line.trim().clone()
+        if !l.contains("=") { continue }
+        let parts = l.split("=")
+        if parts.len() < 2u64 { continue }
+        let k = parts[0].trim().clone()
+        let v = parts[1].trim().clone()
+        if k == "home" { home = v.clone() }
+        else if k == "uid" { uid = num32(v.clone()) }
+        else if k == "host" { host = v.clone() }
+        else if k == "captured_at" { captured_at = num(v.clone()) }
+    }
+    let load = mcp_configs_fixture(dir.clone())
+    let inp = McpInput {
+        home: home.clone(), uid, captured_at, hostname: host.clone(),
+        ps_text: mcp_fixture_file("${dir}/ps.txt".clone()),
+        launchctl_list: mcp_fixture_file("${dir}/launchctl_list.txt".clone()),
+        configs: load.configs.clone(), notes: load.notes.clone(), errors: load.errors.clone(),
+    }
+    inp.notes.push("capture: fixture ${dir} (no subprocesses, no host facts)".clone())
+    assemble_mcp(inp)
+}

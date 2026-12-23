@@ -1,0 +1,8 @@
+/usr/bin/sandbox-exec
+/Users/owner/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli
+/Users/owner/.local/share/wordcraft-cli/0.18.1/wordcraft-cli
+/Users/owner/.local/share/deckcraft-cli/0.18.1/deckcraft-cli
+/Users/owner/.local/share/gridcraft-cli/0.19.1/gridcraft-cli
+/Users/owner/Projects/dsh-salvage/plugins/what-would-jev-do/server.mjs
+/Users/owner/Projects/fleet/services/sys1/service/mcp_server.py
+/Users/owner/Projects/dsh-salvage/gridcraft-mcp/sandbox.sb

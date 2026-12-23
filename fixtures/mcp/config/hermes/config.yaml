@@ -1,0 +1,56 @@
+# Hermes Agent MCP config fixture (startup/MCP plan, N2)
+# Fake secrets only — no real credential belongs in a fixture.
+model:
+  provider: fake
+mcp_servers:
+  pdfcraft:
+    command: /Users/owner/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli
+    args:
+      - mcp
+      - --compact
+    enabled: true
+  wwjd:
+    command: node
+    args:
+      - /Users/owner/Projects/dsh-salvage/plugins/what-would-jev-do/server.mjs
+    enabled: true
+  sys1:
+    command: python3
+    args:
+      - -u
+      - /Users/owner/Projects/fleet/services/sys1/service/mcp_server.py
+    env:
+      SYS1_API_KEY: FAKE-HERMES-ENV-SECRET-0a1b2c
+      FAKE_TOKEN: FAKE-TOKEN-HERMES-d4e5f6
+    enabled: true
+  wordcraft:
+    command: /Users/owner/.local/share/wordcraft-cli/0.18.1/wordcraft-cli
+    args:
+      - mcp
+      - --automation-read-root
+      - /Users/owner/Documents
+      - --automation-write-root
+      - /Users/owner/Documents/wordcraft-out
+      - --author
+      - Hermes
+      - --token
+      - FAKE-ARG-SECRET-HERMES-778899
+    enabled: true
+  deckcraft:
+    command: /Users/owner/.local/share/deckcraft-cli/0.18.1/deckcraft-cli
+    args:
+      - mcp
+      - --automation-read-root
+      - /Users/owner/Documents
+      - --automation-write-root
+      - /Users/owner/Documents/deckcraft-out
+    enabled: true
+    timeout: 30
+  gridcraft:
+    command: /usr/bin/sandbox-exec
+    args:
+      - -f
+      - /Users/owner/Projects/dsh-salvage/gridcraft-mcp/sandbox.sb
+      - /Users/owner/.local/share/gridcraft-cli/0.19.1/gridcraft-cli
+      - mcp
+    enabled: true

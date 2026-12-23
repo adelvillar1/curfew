@@ -23,6 +23,7 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew startup disable|enable|quarantine <label> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew startup login-remove <name> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew startup restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -90,8 +91,8 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.summary = true
                 } else if v == "--once" {
                     a.once = true
-                } else if v == "--user" || v == "--system" || v == "--login" || v == "--review" || v == "--running" {
-                    let f = if v == "--user" { "user".clone() } else if v == "--system" { "system".clone() } else if v == "--login" { "login".clone() } else if v == "--review" { "review".clone() } else { "running".clone() }
+                } else if v == "--user" || v == "--system" || v == "--login" || v == "--review" || v == "--running" || v == "--idle" {
+                    let f = if v == "--user" { "user".clone() } else if v == "--system" { "system".clone() } else if v == "--login" { "login".clone() } else if v == "--review" { "review".clone() } else if v == "--idle" { "idle".clone() } else { "running".clone() }
                     if a.startup_filter != "" && a.startup_filter != f { a.ok = false } else { a.startup_filter = f.clone() }
                 } else if v == "--interval" {
                     match std.sys.Env.arg(i + 1u64) {
@@ -891,7 +892,8 @@ fn run_startup(args: Args) -> u8 needs {
         || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.apps.len() > 0u64
         || args.ids.len() > 0u64 || args.exact || args.short || args.tree || args.warnings
         || args.listening || args.summary || args.sources.len() > 0u64 || args.since != ""
-        || args.parents.len() > 0u64 || args.once || args.interval != "" {
+        || args.parents.len() > 0u64 || args.once || args.interval != ""
+        || args.startup_filter == "idle" {
         err("curfew startup: usage is curfew startup [--json] [--user|--system|--login|--review|--running] [--fixtures DIR] [--store DIR]\n")
         return 4u8
     }
@@ -914,6 +916,52 @@ fn run_startup(args: Args) -> u8 needs {
         for l in curfew.cli.render_startup(doc.clone()) { say("${l}\n") }
     }
     curfew.model.startup_exit_code(doc, cap.login_denied)
+}
+
+/// `curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]`:
+/// read-only MCP inventory (Startup/MCP plan, N2 — no actions). Exit codes:
+/// 0 clean, 1 review items (Broken/Orphaned/Disabled) or collector errors,
+/// 2 no matches, 4 invalid flags, 5 fixture dir missing. No uninstall/restore
+/// in N2 (N3); nothing is written, no config edited, no process signalled.
+fn run_mcp(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.rest.len() > 0u64 {
+        err("curfew mcp: no actions in N2 (uninstall/restore arrive in N3)\n")
+        usage()
+        return 4u8
+    }
+    if args.dry_run || args.yes || args.fresh || args.pids.len() > 0u64 || args.ports.len() > 0u64
+        || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64
+        || args.exact || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" {
+        err("curfew mcp: usage is curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]\n")
+        return 4u8
+    }
+    let filter = if args.startup_filter.len() > 0u64 { args.startup_filter.clone() } else { "all".clone() }
+    if curfew.model.parse_mcp_filter(filter.clone()) == "" {
+        usage()
+        return 4u8
+    }
+    let cap = if args.use_fixtures {
+        let dir = if args.fixtures.len() > 0u64 { args.fixtures.clone() } else { "fixtures/mcp".clone() }
+        let present = try { std.sys.Fs.exists(dir.clone())? } catch { std.sys.IoError { .. } => false }
+        if !present {
+            err("curfew mcp: cannot read fixture dir ${dir}\n")
+            return 5u8
+        }
+        curfew.scan.collect_mcp_fixture(dir.clone())
+    } else {
+        curfew.scan.collect_mcp(args.store.clone())
+    }
+    let doc = curfew.model.mcp_doc(cap.clone(), filter.clone())
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_mcp(doc.clone()) { say("${l}\n") }
+    }
+    curfew.model.mcp_exit_code(doc)
 }
 
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
@@ -974,6 +1022,9 @@ pub fn main() -> u8 needs {
     }
     if args.verb == "startup" {
         return run_startup(args)
+    }
+    if args.verb == "mcp" {
+        return run_mcp(args)
     }
     let is_scan = args.verb == "scan"
     let is_sweep = args.verb == "sweep"

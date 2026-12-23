@@ -1,0 +1,611 @@
+/// MCP servers (N2): fixture inventory + golden, config readers (Hermes YAML,
+/// Codex TOML, OpenCode/Claude/omp/ZCode JSON, DSH read-only), secret redaction,
+/// canonical grouping, harness attribution, status precedence, idle-not-unused,
+/// review queue, filters + exit matrix, JSON round trip, --store isolation,
+/// no network/model/config write/process stop.
+namespace curfew.tests
+
+fn mc_fixture_doc() -> curfew.model.McpDoc needs { std.sys.Fs } {
+    curfew.model.mcp_doc(curfew.scan.collect_mcp_fixture("fixtures/mcp".clone()), "all".clone())
+}
+
+fn mc_entry(doc: curfew.model.McpDoc, name: str) -> Option<curfew.model.McpServerEntry> {
+    for e in doc.servers {
+        if e.name == name { return .Some(e.clone()) }
+    }
+    .None
+}
+
+fn mc_need(doc: curfew.model.McpDoc, name: str) -> curfew.model.McpServerEntry needs { std.sys.Fs } fails { MissingItem } {
+    match mc_entry(doc, name.clone()) {
+        .Some(e) => e,
+        .None => fail MissingItem {},
+    }
+}
+
+fn mc_fixture_entry(name: str) -> curfew.model.McpServerEntry needs { std.sys.Fs } fails { MissingItem } {
+    mc_need(mc_fixture_doc(), name.clone())?
+}
+
+fn mc_counts_config(cap: curfew.model.McpCapture, harness: str) -> u64 {
+    let n = 0u64
+    for c in cap.configs.clone() { if c.harness == harness { n += 1u64 } }
+    n
+}
+
+fn mc_chip(e: curfew.model.McpServerEntry, harness: str) -> Option<curfew.model.McpUsedBy> {
+    for u in e.used_by.clone() {
+        if u.harness == harness { return .Some(u.clone()) }
+    }
+    .None
+}
+
+fn mc_has_note(xs: Vec<str>, needle: str) -> bool {
+    for x in xs { if x.contains(needle.clone()) { return true } }
+    false
+}
+
+fn mc_proc(pid: u32, name: str, identity: str, harness: str, owner: str, label: str) -> curfew.model.McpProcFact {
+    curfew.model.McpProcFact {
+        pid, ppid: 1u32, rss_bytes: 1024u64, age_secs: 100u64,
+        command: "test ${identity}".clone(),
+        exe: identity.clone(), name: name.clone(), identity: identity.clone(),
+        harness: harness.clone(), owner: owner.clone(), label: label.clone(), matched_by: "test".clone(),
+    }
+}
+
+fn mc_cfg(harness: str, name: str, transport: str, command: str, url: str, enabled: bool) -> curfew.model.McpConfigFact {
+    curfew.model.McpConfigFact {
+        harness: harness.clone(), config_path: "/tmp/fixture-config".clone(), name: name.clone(),
+        transport: transport.clone(), command: command.clone(), args: Vec.new<str>(),
+        url_host: url.clone(), enabled,
+        command_checked: false, command_exists: true, script_target: "".clone(), script_exists: true,
+        notes: Vec.new<str>(),
+    }
+}
+
+fn mc_cap_of(procs: Vec<curfew.model.McpProcFact>, configs: Vec<curfew.model.McpConfigFact>) -> curfew.model.McpCapture {
+    curfew.model.McpCapture {
+        procs: procs.clone(), configs: configs.clone(), captured_at: 1797940800u64, hostname: "curfew-fixture-mac".clone(),
+        home: "/Users/owner".clone(), uid: 501u32,
+    }
+}
+
+fn mc_status_of_cap(cap: curfew.model.McpCapture, name: str) -> (str, str) {
+    let doc = curfew.model.mcp_doc(cap, "all".clone())
+    for e in doc.servers {
+        if e.name == name { return (e.status.clone(), e.rule.clone()) }
+    }
+    ("".clone(), "".clone())
+}
+
+// ---- fixture inventory, counts, golden, secrets ----
+
+test "mcp fixture: counts, golden, round trip, no secrets, host-independent" {
+    provide { std.sys.SystemFs } {
+        let cap = curfew.scan.collect_mcp_fixture("fixtures/mcp".clone())
+        let doc = curfew.model.mcp_doc(cap.clone(), "all".clone())
+        let got = std.json.encode(doc.clone())
+        assert got == std.sys.Fs.read_text("fixtures/mcp_contract.golden")?.trim()
+        for k in ["\"CapturedAt\":1797940800", "\"Hostname\":\"curfew-fixture-mac\"", "\"Version\":\"2.0.0-mcp-n2\"",
+                  "\"Filter\":\"all\"", "\"Count\":18", "\"Counts\":{\"Running\":16,\"RunningServers\":13,\"Servers\":18",
+                  "\"Harnesses\":6,\"ConfigEntries\":10,\"Shared\":3,\"Review\":3,\"Idle\":3,\"AppManaged\":2",
+                  "\"Servers\":[", "\"ConfigEntries\":[", "\"Review\":[", "\"Errors\":[]", "\"Notes\":["] {
+            assert got.contains(k.clone())
+        }
+        let dec = std.json.decode<curfew.model.McpDoc>(got.clone())?
+        assert std.json.encode(dec.clone()) == got
+
+        // counts reconcile: every server has exactly one status
+        let c = doc.counts.clone()
+        assert c.running == 16u64 && c.running_servers == 13u64 && c.servers == 18u64
+        assert c.harnesses == 6u64 && c.config_entries == 10u64 && c.shared == 3u64
+        assert c.review == 3u64 && c.idle == 3u64 && c.app_managed == 2u64
+        assert c.in_use + c.configured_idle + c.remote_idle + c.disabled + c.orphaned + c.broken + c.app_managed == c.servers
+        assert c.in_use == 10u64 && c.configured_idle == 2u64 && c.remote_idle == 1u64
+        assert c.disabled == 1u64 && c.orphaned == 1u64 && c.broken == 1u64
+        assert doc.count == 18u64 && doc.servers.len() == 18u64
+        assert doc.config_entries.len() == 10u64 && doc.review.len() == 3u64 && doc.errors.len() == 0u64
+        // shared = running under 2+ harness parents
+        let shared = 0u64
+        for e in doc.servers.clone() { if e.shared { shared += 1u64 } }
+        assert shared == 3u64
+
+        // fake secrets (env values, env_vars, headers, bearer env names, URL
+        // query tokens, DSH marker file bytes) never reach the JSON
+        assert !got.contains("FAKE")
+        assert !got.contains("SYS1_API_KEY") && !got.contains("OPENCODE_API_KEY")
+        assert !got.contains("X-API-Key") && !got.contains("customApiKeyResponses")
+        assert !got.contains("env_vars") && !got.contains("bearer_token_env_var")
+        assert !got.contains("NODE_REPL_NODE_PATH") && !got.contains("api_key=")
+        assert !got.contains("FAKE-DSH") && !got.contains("fixture-config")
+        // host-independent fixture home only; real host never in the golden
+        assert got.contains("/Users/owner") && !got.contains("/Users/alejandrodelvillar")
+    }
+}
+
+// ---- named servers, grouping, attribution, status ----
+
+test "mcp named servers: shared pdfcraft/wordcraft/sys1, DSH 10, Hermes 3, launchd/app 2, orphan, broken, disabled, remote, idle" {
+    provide { std.sys.SystemFs } {
+        let doc = mc_fixture_doc()
+        // shared servers: one row, both harness chips, two pids
+        let pdf = mc_fixture_entry("pdfcraft".clone())?
+        assert pdf.pids == [1423u32, 87750u32]
+        assert pdf.status == "In use" && pdf.rule == "mcp.in_use" && pdf.review == false && pdf.shared
+        assert pdf.owner == "" && pdf.install_source == "user-local (~/.local/share/pdfcraft-cli)"
+        assert pdf.warning.contains("shared by dsh, hermes")
+        assert pdf.config_refs.len() == 1u64 && pdf.config_refs[0].harness == "hermes" && pdf.config_refs[0].enabled
+        match mc_chip(pdf.clone(), "hermes".clone()) {
+            .Some(u) => assert u.source == "Config+Observed",
+            .None => assert false
+        }
+        match mc_chip(pdf.clone(), "dsh".clone()) {
+            .Some(u) => assert u.source == "Observed",
+            .None => assert false
+        }
+        let word = mc_fixture_entry("wordcraft".clone())?
+        assert word.pids == [1420u32, 87751u32] && word.shared && word.status == "In use"
+        let sys = mc_fixture_entry("sys1".clone())?
+        assert sys.pids == [1412u32, 87752u32] && sys.shared && sys.status == "In use"
+
+        // DSH fleet 10 processes: 5 fleet + 4 craft + open-design daemon
+        assert mc_fixture_entry("blend1".clone())?.pids == [1416u32]
+        assert mc_fixture_entry("gen1".clone())?.pids == [1415u32]
+        assert mc_fixture_entry("sdm1".clone())?.pids == [1413u32]
+        assert mc_fixture_entry("sem1".clone())?.pids == [1414u32]
+        let odd = mc_fixture_entry("open-design-daemon".clone())?
+        assert odd.pids == [62544u32] && odd.status == "In use"
+        assert odd.key == "open-design-daemon|/Applications/Open Design.app/Contents/Resources/app/prebundled/daemon/daemon-cli.mjs"
+        assert odd.install_source == "app bundle"
+        // deckcraft/gridcraft run under DSH and are configured in Hermes: shared=false
+        // (only one observed harness parent) but two harness chips
+        let deck = mc_fixture_entry("deckcraft".clone())?
+        assert deck.pids == [1422u32] && !deck.shared && deck.status == "In use"
+        match mc_chip(deck.clone(), "hermes".clone()) { .Some(u) => assert u.source == "Config", .None => assert false }
+        match mc_chip(deck.clone(), "dsh".clone()) { .Some(u) => assert u.source == "Observed", .None => assert false }
+        let grid = mc_fixture_entry("gridcraft".clone())?
+        assert grid.pids == [1421u32] && !grid.shared && grid.status == "In use"
+
+        // launchd/app-managed
+        let bridge = mc_fixture_entry("bridge".clone())?
+        assert bridge.status == "App-managed/launchd" && bridge.rule == "mcp.app_managed"
+        assert bridge.owner == "launchd" && bridge.review == false && bridge.pids == [1137u32]
+        assert bridge.install_source == "project source"
+        match mc_chip(bridge.clone(), "launchd".clone()) {
+            .Some(u) => assert u.source == "Observed" && u.detail == "dev.dsh.bridge",
+            .None => assert false
+        }
+        let od = mc_fixture_entry("open-design".clone())?
+        assert od.status == "App-managed/launchd" && od.owner == "app-managed" && od.pids == [66813u32]
+        assert od.key == "open-design|/Applications/Open Design.app/Contents/MacOS/Open Design"
+        match mc_chip(od.clone(), "app-managed".clone()) {
+            .Some(u) => assert u.source == "Observed" && u.detail == "application.io.open-design.desktop.1.2",
+            .None => assert false
+        }
+
+        // orphan: running, no config, no launchd/app owner, no harness parent
+        let loop_e = mc_fixture_entry("loop".clone())?
+        assert loop_e.status == "Orphaned" && loop_e.rule == "mcp.orphaned" && loop_e.review
+        assert loop_e.pids == [9000u32] && loop_e.owner == "" && loop_e.used_by.len() == 0u64
+        assert loop_e.warning.contains("no harness parent")
+        // broken: config command path missing
+        let nr = mc_fixture_entry("node_repl".clone())?
+        assert nr.status == "Broken" && nr.rule == "mcp.broken" && nr.review && !nr.running
+        assert nr.warning.contains("config target missing")
+        assert nr.config_refs[0].target_missing
+        // disabled: config enabled=false, not running
+        let cu = mc_fixture_entry("computer-use".clone())?
+        assert cu.status == "Disabled" && cu.rule == "mcp.disabled" && cu.review
+        assert cu.config_refs[0].enabled == false
+        // remote idle: URL host only, never probed
+        let tf = mc_fixture_entry("tinyfish".clone())?
+        assert tf.status == "Remote idle" && tf.rule == "mcp.remote_idle" && !tf.review && !tf.running
+        assert tf.transport == "http" && tf.url == "agent.tinyfish.ai"
+        assert mc_has_note(tf.notes.clone(), "never probed")
+        // configured idle: enabled config, no process, not called unused
+        let rw = mc_fixture_entry("railway".clone())?
+        assert rw.status == "Configured idle" && rw.rule == "mcp.configured_idle" && !rw.review
+        assert rw.warning.contains("not unused")
+        assert mc_has_note(rw.notes.clone(), "not called unused")
+        assert mc_fixture_entry("wwjd".clone())?.status == "Configured idle"
+
+        // noise never matched: shell wrapper, curfew's own mcp verb, Opera
+        // WebMCP flags, crashpad annotation, unrelated mcp.log tail
+        for bad in ["bash".clone(), "curfew".clone(), "tail".clone(), "Opera-helper".clone(), "crashpad".clone(), "mcp".clone()] {
+            match mc_entry(doc.clone(), bad.clone()) {
+                .None => (),
+                .Some(_) => assert false
+            }
+        }
+        assert doc.servers.len() == 18u64
+    }
+}
+
+test "mcp config readers: Hermes 6 / Codex 3 / OpenCode 1 / Claude 0 / omp+ZCode none / DSH read-only" {
+    provide { std.sys.SystemFs } {
+        let cap = curfew.scan.collect_mcp_fixture("fixtures/mcp".clone())
+        assert mc_counts_config(cap.clone(), "hermes".clone()) == 6u64
+        assert mc_counts_config(cap.clone(), "codex".clone()) == 3u64
+        assert mc_counts_config(cap.clone(), "opencode".clone()) == 1u64
+        assert mc_counts_config(cap.clone(), "claude".clone()) == 0u64
+        assert mc_counts_config(cap.clone(), "omp".clone()) == 0u64
+        assert mc_counts_config(cap.clone(), "zcode".clone()) == 0u64
+        assert mc_counts_config(cap.clone(), "dsh".clone()) == 0u64
+        let doc = curfew.model.mcp_doc(cap.clone(), "all".clone())
+        let h_enabled = 0u64
+        for c in doc.config_entries.clone() { if c.harness == "hermes" && c.enabled { h_enabled += 1u64 } }
+        assert h_enabled == 6u64
+        let cu = 0u64
+        let tf = 0u64
+        let nr = 0u64
+        let rw = 0u64
+        for c in doc.config_entries.clone() {
+            if c.harness == "codex" && c.name == "computer-use" { cu += 1u64; assert !c.enabled && c.status == "Disabled" }
+            if c.harness == "codex" && c.name == "tinyfish" { tf += 1u64; assert c.transport == "http" && c.url == "agent.tinyfish.ai" }
+            if c.harness == "codex" && c.name == "node_repl" { nr += 1u64; assert c.target_missing && c.status == "Broken" }
+            if c.harness == "opencode" && c.name == "railway" { rw += 1u64; assert c.enabled && c.status == "Configured idle" && c.attribution == "configured" }
+            if c.harness == "hermes" && c.name == "pdfcraft" { assert c.attribution == "configured+observed" }
+        }
+        assert cu == 1u64 && tf == 1u64 && nr == 1u64 && rw == 1u64
+        assert mc_has_note(doc.notes.clone(), "config claude: 0 entry(ies)")
+        assert mc_has_note(doc.notes.clone(), "config dsh: read-only/manual")
+        assert mc_has_note(doc.notes.clone(), "config omp: no config file")
+        assert mc_has_note(doc.notes.clone(), "config zcode: no config file")
+    }
+}
+
+test "mcp readers parse strings: YAML flow/disabled/url/env, TOML nested env, JSON arrays/headers, malformed" {
+    provide { std.sys.SystemFs } {
+        let ex: Option<Vec<str>> = .Some(Vec.new<str>())
+        // YAML: flow args, disabled, url, env block skipped, comment stripped
+        let yaml = "mcp_servers:\n  alpha:\n    command: /bin/true\n    args: [mcp, --x, \"two words\"]\n    enabled: false # off\n  beta:\n    url: \"https://api.example.test/v1?token=FAKE\"\n    enabled: true\n  gamma:\n    command: node\n    args:\n      - /srv/gamma.mjs\n    env:\n      SECRET_KEY: FAKE-YAML-SECRET\n    enabled: true\n".clone()
+        let y = curfew.scan.parse_hermes_yaml(yaml.clone(), "hermes".clone(), "/tmp/y".clone(), ex.clone())
+        assert y.len() == 3u64
+        assert y[0].name == "alpha" && y[0].enabled == false && y[0].transport == "stdio"
+        assert y[0].args == ["mcp".clone(), "--x".clone(), "two words".clone()]
+        assert y[1].name == "beta" && y[1].transport == "http" && y[1].url_host == "api.example.test"
+        assert y[2].name == "gamma" && y[2].enabled && y[2].args == ["/srv/gamma.mjs".clone()]
+        assert !std.json.encode(y.clone()).contains("FAKE-YAML")
+
+        // TOML: nested .env table skipped, args array, multiline array, url host
+        let toml = "[mcp_servers.one]\ncommand = \"/usr/bin/one\"\nargs = [\"mcp\", \"--a\"]\nenabled = true\nenv_vars = [\"FAKE_ENV\"]\ntimeout = 5\n\n[mcp_servers.one.env]\nAPI_TOKEN = \"FAKE-TOML-SECRET\"\n\n[mcp_servers.two]\nurl = \"https://api.example.test:8443/mcp?key=FAKE\"\n\n[mcp_servers.three]\ncommand = \"node\"\nargs = [\n  \"-r\",\n  \"/srv/x.mjs\"\n]\nenabled = false\n".clone()
+        let t = curfew.scan.parse_codex_toml(toml.clone(), "codex".clone(), "/tmp/t".clone(), ex.clone())
+        assert t.len() == 3u64
+        assert t[0].name == "one" && t[0].command == "/usr/bin/one" && t[0].args == ["mcp".clone(), "--a".clone()] && t[0].enabled
+        assert t[1].name == "two" && t[1].transport == "http" && t[1].url_host == "api.example.test" && t[1].enabled
+        assert t[2].name == "three" && t[2].enabled == false && t[2].args.len() == 2u64
+        let tj = std.json.encode(t.clone())
+        assert !tj.contains("FAKE") && !tj.contains("env_vars")
+
+        // JSON (OpenCode `mcp`): command array, env skipped, url entry
+        let oc = "{\"mcp\":{\"local\":{\"type\":\"local\",\"command\":[\"tool\",\"mcp\",\"--x\"],\"enabled\":true,\"env\":{\"OPENCODE_API_KEY\":\"FAKE-OC\"}},\"remote\":{\"type\":\"remote\",\"url\":\"https://r.example.test/mcp?k=FAKE\",\"enabled\":false}}}".clone()
+        let o = curfew.scan.mcp_json_file(oc.clone(), "opencode".clone(), "/tmp/o".clone(), "mcp".clone(), ex.clone())
+        assert o.error == "" && o.entries.len() == 2u64
+        assert o.entries[0].name == "local" && o.entries[0].command == "tool" && o.entries[0].args == ["mcp".clone(), "--x".clone()]
+        assert o.entries[1].name == "remote" && o.entries[1].transport == "http" && o.entries[1].url_host == "r.example.test" && !o.entries[1].enabled
+        assert !std.json.encode(o.entries.clone()).contains("FAKE")
+        // JSON (Claude `mcpServers`): url + headers ignored; empty section valid
+        let cl = "{\"mcpServers\":{\"tiny\":{\"type\":\"http\",\"url\":\"https://t.example.test/p?token=FAKE\",\"headers\":{\"X-API-Key\":\"FAKE-HDR\"}}}}".clone()
+        let cj = curfew.scan.mcp_json_file(cl.clone(), "claude".clone(), "/tmp/c".clone(), "mcpServers".clone(), ex.clone())
+        assert cj.error == "" && cj.entries.len() == 1u64
+        assert cj.entries[0].name == "tiny" && cj.entries[0].url_host == "t.example.test"
+        assert !std.json.encode(cj.entries.clone()).contains("FAKE") && !std.json.encode(cj.entries.clone()).contains("X-API-Key")
+        let empty = curfew.scan.mcp_json_file("{\"mcpServers\":{}}".clone(), "claude".clone(), "/tmp/c".clone(), "mcpServers".clone(), ex.clone())
+        assert empty.error == "" && empty.entries.len() == 0u64
+        let noroot = curfew.scan.mcp_json_file("{\"other\":1}".clone(), "claude".clone(), "/tmp/c".clone(), "mcpServers".clone(), ex.clone())
+        assert noroot.error == "" && noroot.entries.len() == 0u64
+        // malformed JSON -> bounded error string, never the raw bytes
+        let bad = curfew.scan.mcp_json_file("{\"mcpServers\": {\"x\": \"FAKE-RAW".clone(), "claude".clone(), "/tmp/bad.json".clone(), "mcpServers".clone(), ex)
+        assert bad.error == "malformed" && bad.entries.len() == 0u64
+        assert !bad.error.contains("FAKE")
+    }
+}
+
+test "mcp redaction: url host only, secret args masked, headers/env never emitted" {
+    provide { std.sys.SystemFs } {
+        assert curfew.model.mcp_url_host("https://user:pass@API.Example.test:8443/v1/mcp?token=FAKE#frag") == "api.example.test"
+        assert curfew.model.mcp_url_host("http://[::1]:8080/x") == "[::1]"
+        assert curfew.model.mcp_url_host("https://agent.tinyfish.ai/v1/mcp?api_key=FAKE") == "agent.tinyfish.ai"
+        assert curfew.model.mcp_url_host("agent.tinyfish.ai") == "agent.tinyfish.ai"
+        assert curfew.model.mcp_redact_arg("API_KEY=FAKE-123".clone()) == "API_KEY=***"
+        assert curfew.model.mcp_redact_arg("Authorization: Bearer FAKE-TOKEN".clone()).contains("redacted")
+        assert curfew.model.mcp_redact_arg("https://mcp.cloudflare.com/mcp?token=FAKE".clone()) == "https://mcp.cloudflare.com"
+        assert curfew.model.mcp_redact_arg("--token".clone()).contains("redacted")
+        assert curfew.model.mcp_redact_arg("/Users/owner/Documents".clone()) == "/Users/owner/Documents"
+
+        let doc = mc_fixture_doc()
+        let got = std.json.encode(doc.clone())
+        assert !got.contains("FAKE") && !got.contains("Bearer")
+        // every URL field is a bare host (no scheme/path/query)
+        for e in doc.servers.clone() {
+            assert !e.url.contains("://") && !e.url.contains("/") && !e.url.contains("?")
+        }
+        for c in doc.config_entries.clone() {
+            assert !c.url.contains("://") && !c.url.contains("/") && !c.url.contains("?")
+        }
+    }
+}
+
+test "mcp canonical grouping: same name+command groups, same name/different command stays separate" {
+    provide { std.sys.SystemFs } {
+        let procs = Vec.new<curfew.model.McpProcFact>()
+        procs.push(mc_proc(10u32, "shared".clone(), "/opt/shared-cli".clone(), "dsh".clone(), "".clone(), "".clone()))
+        procs.push(mc_proc(11u32, "shared".clone(), "/opt/shared-cli".clone(), "hermes".clone(), "".clone(), "".clone()))
+        procs.push(mc_proc(12u32, "shared".clone(), "/opt/other-cli".clone(), "dsh".clone(), "".clone(), "".clone()))
+        let configs = Vec.new<curfew.model.McpConfigFact>()
+        configs.push(mc_cfg("hermes".clone(), "shared".clone(), "stdio".clone(), "/opt/shared-cli".clone(), "".clone(), true))
+        let cap = mc_cap_of(procs, configs)
+        let doc = curfew.model.mcp_doc(cap, "all".clone())
+        // 2 entries: same key groups the 2 pids + config; different command is separate
+        assert doc.count == 2u64
+        let same = 0u64
+        let other = 0u64
+        for e in doc.servers.clone() {
+            if e.key == "shared|/opt/shared-cli" {
+                same += 1u64
+                assert e.pids == [10u32, 11u32] && e.shared && e.status == "In use"
+                assert e.config_refs.len() == 1u64
+                for u in e.used_by.clone() {
+                    if u.harness == "hermes" { assert u.source == "Config+Observed" }
+                    if u.harness == "dsh" { assert u.source == "Observed" }
+                }
+            }
+            if e.key == "shared|/opt/other-cli" { other += 1u64; assert e.pids == [12u32] && !e.shared }
+        }
+        assert same == 1u64 && other == 1u64
+        // fixture: two open-design entries stay separate (different commands)
+        assert mc_fixture_entry("open-design".clone())?.key != mc_fixture_entry("open-design-daemon".clone())?.key
+    }
+}
+
+test "mcp attribution: config-only, observed-only, both; launchd/app chips; PID-reuse guard" {
+    provide { std.sys.SystemFs } {
+        let doc = mc_fixture_doc()
+        let rw = mc_fixture_entry("railway".clone())?
+        assert rw.used_by.len() == 1u64 && rw.used_by[0].harness == "opencode" && rw.used_by[0].source == "Config"
+        let sd = mc_fixture_entry("sdm1".clone())?
+        assert sd.used_by.len() == 1u64 && sd.used_by[0].harness == "dsh" && sd.used_by[0].source == "Observed"
+        let wc = mc_fixture_entry("wordcraft".clone())?
+        match mc_chip(wc.clone(), "hermes".clone()) { .Some(u) => assert u.source == "Config+Observed", .None => assert false }
+        match mc_chip(wc.clone(), "dsh".clone()) { .Some(u) => assert u.source == "Observed", .None => assert false }
+        // launchd / app-managed chips show the owner name and label
+        let br = mc_fixture_entry("bridge".clone())?
+        let od = mc_fixture_entry("open-design".clone())?
+        assert br.used_by[0].harness == "launchd"
+        assert od.used_by[0].harness == "app-managed"
+
+        // PID reuse guard: a "parent" that started AFTER the child is a recycled
+        // pid, not the real ancestor — the process stays Orphaned.
+        let now = 1797940800u64
+        let ps = "  500     1   501   1000 00:01:00   0:00.00 S   ??       0 /Applications/Hermes Agent.app/Contents/MacOS/hermes gateway\n  600   500   501   1000 09:00:00   0:00.00 S   ??       0 /opt/homebrew/bin/node /srv/loop-mcp.mjs\n".clone()
+        let inp = curfew.scan.McpInput {
+            home: "/Users/owner".clone(), uid: 501u32, captured_at: now, hostname: "curfew-fixture-mac".clone(),
+            ps_text: ps.clone(), launchctl_list: "".clone(),
+        }
+        let cap = curfew.scan.assemble_mcp(inp)
+        assert cap.procs.len() == 1u64
+        assert cap.procs[0].harness == ""  // recycled parent not followed
+        let d = curfew.model.mcp_doc(cap, "all".clone())
+        assert d.servers[0].status == "Orphaned"
+        // same ps with the real parent (started before the child) attributes Hermes
+        let ps2 = "  500     1   501   1000 09:30:00   0:00.00 S   ??       0 /Applications/Hermes Agent.app/Contents/MacOS/hermes gateway\n  600   500   501   1000 09:00:00   0:00.00 S   ??       0 /opt/homebrew/bin/node /srv/loop-mcp.mjs\n".clone()
+        let inp2 = curfew.scan.McpInput {
+            home: "/Users/owner".clone(), uid: 501u32, captured_at: now, hostname: "curfew-fixture-mac".clone(),
+            ps_text: ps2.clone(), launchctl_list: "".clone(),
+        }
+        let cap2 = curfew.scan.assemble_mcp(inp2)
+        assert cap2.procs[0].harness == "hermes"
+        let d2 = curfew.model.mcp_doc(cap2, "all".clone())
+        assert d2.servers[0].status == "In use" && d2.servers[0].used_by[0].harness == "hermes"
+    }
+}
+
+test "mcp status precedence: Broken > Orphaned > Disabled > Remote idle > App-managed/launchd > In use > Configured idle" {
+    provide { std.sys.SystemFs } {
+        // direct status function table
+        let s1 = curfew.model.mcp_status_of(true, true, true, true, false, false, false)
+        assert s1.status == "Broken" && s1.rule == "mcp.broken"
+        let s2 = curfew.model.mcp_status_of(false, true, false, false, false, false, false)
+        assert s2.status == "Orphaned" && s2.rule == "mcp.orphaned"
+        let s3 = curfew.model.mcp_status_of(false, false, true, false, false, false, false)
+        assert s3.status == "Disabled" && s3.rule == "mcp.disabled"
+        let s4 = curfew.model.mcp_status_of(false, false, true, true, true, false, false)
+        assert s4.status == "Remote idle" && s4.rule == "mcp.remote_idle"
+        let s5 = curfew.model.mcp_status_of(false, true, false, false, false, true, false)
+        assert s5.status == "App-managed/launchd" && s5.rule == "mcp.app_managed"
+        let s6 = curfew.model.mcp_status_of(false, true, true, true, false, false, true)
+        assert s6.status == "In use" && s6.rule == "mcp.in_use"
+        let s7 = curfew.model.mcp_status_of(false, false, true, true, false, false, false)
+        assert s7.status == "Configured idle" && s7.rule == "mcp.configured_idle"
+        // precedence edges: owned + harness config + running -> In use (not App-managed)
+        let s8 = curfew.model.mcp_status_of(false, true, true, true, false, true, false)
+        assert s8.status == "In use"
+        // broken beats disabled/remote/running
+        let s9 = curfew.model.mcp_status_of(true, false, true, false, true, false, false)
+        assert s9.status == "Broken"
+        // observed parent alone is In use, not Orphaned (Broken/Orphaned check order)
+        let s10 = curfew.model.mcp_status_of(false, true, false, false, false, false, true)
+        assert s10.status == "In use"
+        // idle remote with enabled config is Remote idle
+        let s11 = curfew.model.mcp_status_of(false, false, true, true, true, false, false)
+        assert s11.status == "Remote idle"
+
+        // capture-level: Broken (missing script target)
+        let cfgs = Vec.new<curfew.model.McpConfigFact>()
+        let mut_c = mc_cfg("hermes".clone(), "notes".clone(), "stdio".clone(), "node".clone(), "".clone(), true)
+        mut_c.script_target = "/missing/server.mjs".clone()
+        mut_c.script_exists = false
+        cfgs.push(mut_c.clone())
+        let st = mc_status_of_cap(mc_cap_of(Vec.new<curfew.model.McpProcFact>(), cfgs), "notes".clone())
+        assert st.0 == "Broken" && st.1 == "mcp.broken"
+
+        // capture-level: Broken (missing command) beats disabled
+        let cfgs2 = Vec.new<curfew.model.McpConfigFact>()
+        let mut_m = mc_cfg("codex".clone(), "gone".clone(), "stdio".clone(), "/missing/bin".clone(), "".clone(), false)
+        mut_m.command_checked = true
+        mut_m.command_exists = false
+        cfgs2.push(mut_m.clone())
+        let st2 = mc_status_of_cap(mc_cap_of(Vec.new<curfew.model.McpProcFact>(), cfgs2), "gone".clone())
+        assert st2.0 == "Broken"
+
+        // capture-level: launchd owned with no config -> App-managed; with config -> In use
+        let procs = Vec.new<curfew.model.McpProcFact>()
+        procs.push(mc_proc(70u32, "owned".clone(), "/opt/owned-cli".clone(), "".clone(), "launchd".clone(), "dev.test.owned".clone()))
+        let st3 = mc_status_of_cap(mc_cap_of(procs.clone(), Vec.new<curfew.model.McpConfigFact>()), "owned".clone())
+        assert st3.0 == "App-managed/launchd"
+        let cfgs3 = Vec.new<curfew.model.McpConfigFact>()
+        cfgs3.push(mc_cfg("hermes".clone(), "owned".clone(), "stdio".clone(), "/opt/owned-cli".clone(), "".clone(), true))
+        let st4 = mc_status_of_cap(mc_cap_of(procs, cfgs3), "owned".clone())
+        assert st4.0 == "In use"
+
+        // review/idle predicates
+        assert curfew.model.mcp_status_is_review("Broken".clone())
+        assert curfew.model.mcp_status_is_review("Orphaned".clone())
+        assert curfew.model.mcp_status_is_review("Disabled".clone())
+        assert !curfew.model.mcp_status_is_review("In use".clone())
+        assert !curfew.model.mcp_status_is_review("Configured idle".clone())
+        assert !curfew.model.mcp_status_is_review("Remote idle".clone())
+        assert !curfew.model.mcp_status_is_review("App-managed/launchd".clone())
+        assert curfew.model.mcp_status_is_idle("Configured idle".clone())
+        assert curfew.model.mcp_status_is_idle("Remote idle".clone())
+        assert !curfew.model.mcp_status_is_idle("In use".clone())
+        assert !curfew.model.mcp_status_is_idle("Disabled".clone())
+    }
+}
+
+test "mcp idle is not unused: review queue excludes idle; filters + exit matrix" {
+    provide { std.sys.SystemFs } {
+        let doc = mc_fixture_doc()
+        // review queue: Disabled + Orphaned + Broken only
+        assert doc.review.len() == 3u64
+        assert doc.review[0].name == "computer-use" && doc.review[0].status == "Disabled" && doc.review[0].rule == "mcp.disabled"
+        assert doc.review[1].name == "loop" && doc.review[1].status == "Orphaned" && doc.review[1].rule == "mcp.orphaned"
+        assert doc.review[2].name == "node_repl" && doc.review[2].status == "Broken" && doc.review[2].rule == "mcp.broken"
+        for r in doc.review.clone() { assert r.name != "railway" && r.name != "wwjd" && r.name != "tinyfish" }
+        // no fabricated "unused" verdict anywhere
+        for e in doc.servers.clone() {
+            assert e.status != "Unused" && e.status != "unused"
+        }
+        let got = std.json.encode(doc.clone())
+        assert !got.contains("\"Status\":\"Unused\"") && !got.contains("\"Verdict\":\"unused\"")
+
+        // filters (model level)
+        assert curfew.model.parse_mcp_filter("".clone()) == "all"
+        assert curfew.model.parse_mcp_filter("all".clone()) == "all"
+        assert curfew.model.parse_mcp_filter(" running ".clone()) == "running"
+        assert curfew.model.parse_mcp_filter("review".clone()) == "review"
+        assert curfew.model.parse_mcp_filter("idle".clone()) == "idle"
+        assert curfew.model.parse_mcp_filter("bogus".clone()) == ""
+        let cap = curfew.scan.collect_mcp_fixture("fixtures/mcp".clone())
+        let running = curfew.model.mcp_doc(cap.clone(), "running".clone())
+        assert running.count == 13u64 && running.counts.servers == 18u64 && running.counts.review == 3u64
+        for e in running.servers.clone() { assert e.running }
+        let review = curfew.model.mcp_doc(cap.clone(), "review".clone())
+        assert review.count == 3u64
+        for e in review.servers.clone() { assert e.review }
+        let idle = curfew.model.mcp_doc(cap.clone(), "idle".clone())
+        assert idle.count == 3u64
+        for e in idle.servers.clone() { assert !e.running && (e.status == "Configured idle" || e.status == "Remote idle") }
+        let names = Vec.new<str>()
+        for e in idle.servers.clone() { names.push(e.name.clone()) }
+        assert names.contains("railway".clone()) && names.contains("tinyfish".clone()) && names.contains("wwjd".clone())
+        // unknown filter matches nothing
+        let none = curfew.model.mcp_doc(cap.clone(), "bogus".clone())
+        assert none.count == 0u64
+
+        // exit codes: 1 review items, 2 no matches, 0 clean, 1 errors
+        assert curfew.model.mcp_exit_code(doc.clone()) == 1u8
+        assert curfew.model.mcp_exit_code(none) == 2u8
+        let clean_cap = mc_cap_of(Vec.new<curfew.model.McpProcFact>(), Vec.new<curfew.model.McpConfigFact>())
+        let empty = curfew.model.mcp_doc(clean_cap, "all".clone())
+        assert empty.count == 0u64 && curfew.model.mcp_exit_code(empty) == 2u8
+        let idle_cap = mc_cap_of(Vec.new<curfew.model.McpProcFact>(), {
+            let cs = Vec.new<curfew.model.McpConfigFact>()
+            cs.push(mc_cfg("hermes".clone(), "idle-one".clone(), "stdio".clone(), "/bin/true".clone(), "".clone(), true))
+            cs
+        })
+        let clean = curfew.model.mcp_doc(idle_cap.clone(), "all".clone())
+        assert clean.count == 1u64 && clean.counts.review == 0u64 && curfew.model.mcp_exit_code(clean) == 0u8
+        let err_cap = idle_cap.clone()
+        err_cap.errors.push("ps failed (1)".clone())
+        let err_doc = curfew.model.mcp_doc(err_cap, "all".clone())
+        assert err_doc.errors.len() == 1u64 && curfew.model.mcp_exit_code(err_doc) == 1u8
+    }
+}
+
+// ---- safety: no network/model, no config edit, no process stop, fixture read-only ----
+
+test "mcp safety: read-only sources, no network/model/process stop, fixture never touches host, --store writes nothing" {
+    provide { std.sys.SystemFs } {
+        let scan_src = std.sys.Fs.read_text("packages/curfew.scan/mcp.blood")?
+        let model_src = std.sys.Fs.read_text("packages/curfew.model/mcp.blood")?
+        let cli_src = std.sys.Fs.read_text("packages/curfew.cli/mcp.blood")?
+        // no config/process writes or signals in the collector/model
+        for src in [scan_src.clone(), model_src.clone()] {
+            assert !src.contains("write_atomic") && !src.contains("write_durable")
+            assert !src.contains("SIGTERM") && !src.contains("SIGKILL")
+            assert !src.contains("std.sys.kill") && !src.contains("Process.kill")
+            assert !src.contains("std.http") && !src.contains("http.get") && !src.contains("fetch(")
+            assert !src.contains("model.call") && !src.contains("llm")
+        }
+        // collector spawns only the bounded ps + launchctl list snapshot
+        assert scan_src.contains("/bin/ps") && scan_src.contains("/bin/launchctl")
+        assert scan_src.contains("run_tool_bounded")
+        assert !scan_src.contains("sfltool")
+        // N2 CLI renderer offers no action verbs
+        assert !cli_src.contains("uninstall") && !cli_src.contains("delete")
+        // fixture notes prove no subprocess/host facts
+        let cap = curfew.scan.collect_mcp_fixture("fixtures/mcp".clone())
+        assert mc_has_note(cap.notes.clone(), "no subprocesses, no host facts")
+        let doc = curfew.model.mcp_doc(cap, "all".clone())
+        assert doc.errors.len() == 0u64
+        // DSH marker file bytes are never read/echoed (fake secret stays absent)
+        assert !std.json.encode(doc).contains("FAKE-DSH-SECRET")
+    }
+}
+
+test "mcp live collector: read-only, --store writes nothing, bounded tools, no model/network" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("mcp-store")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = td.path()
+        let cap = curfew.scan.collect_mcp(store.clone())
+        let entries = std.sys.Fs.list(store.clone())?
+        assert entries.len() == 0u64
+        assert mc_has_note(cap.notes.clone(), "store override:")
+        assert mc_has_note(cap.notes.clone(), "writes no state")
+        assert mc_has_note(cap.notes.clone(), "every call bounded")
+        assert mc_has_note(cap.notes.clone(), "no network")
+        assert mc_has_note(cap.notes.clone(), "no model call")
+        assert mc_has_note(cap.notes.clone(), "configs parsed read-only")
+        let doc = curfew.model.mcp_doc(cap.clone(), "all".clone())
+        // no fake secrets, no shell/self false positives, every status is a known rule
+        local_assert_known_statuses(doc.clone())
+        let got = std.json.encode(doc.clone())
+        assert !got.contains("FAKE")
+        assert got.contains("\"Version\":\"2.0.0-mcp-n2\"")
+        // the live scan must never invent an "Unused" verdict
+        assert !got.contains("\"Status\":\"Unused\"")
+    }
+}
+
+fn local_assert_known_statuses(doc: curfew.model.McpDoc) {
+    let known = Vec.new<str>()
+    known.push("In use".clone()); known.push("Configured idle".clone()); known.push("Disabled".clone())
+    known.push("Orphaned".clone()); known.push("Broken".clone()); known.push("Remote idle".clone())
+    known.push("App-managed/launchd".clone())
+    for e in doc.servers.clone() {
+        assert known.contains(e.status.clone())
+        assert e.rule.starts_with("mcp.")
+        assert e.review == curfew.model.mcp_status_is_review(e.status.clone())
+        // rule id must agree with the status
+        if e.status == "In use" { assert e.rule == "mcp.in_use" }
+        if e.status == "Configured idle" { assert e.rule == "mcp.configured_idle" }
+        if e.status == "Disabled" { assert e.rule == "mcp.disabled" }
+        if e.status == "Orphaned" { assert e.rule == "mcp.orphaned" }
+        if e.status == "Broken" { assert e.rule == "mcp.broken" }
+        if e.status == "Remote idle" { assert e.rule == "mcp.remote_idle" }
+        if e.status == "App-managed/launchd" { assert e.rule == "mcp.app_managed" }
+    }
+}
