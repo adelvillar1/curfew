@@ -14,12 +14,12 @@ fn mem_state_color(p: Pal, state: str) -> ui.Color {
 
 fn mem_atlas_color(p: Pal, sg: curfew.memory.MemAtlasSeg) -> ui.Color {
     if sg.kind == "free" { return p.bg2 }
-    if sg.kind == "other" { return p.panel3 }
+    if sg.kind == "other" { return p.muted }
     if sg.slot == 0u64 { return p.rust }
     if sg.slot == 1u64 { return p.amber }
     if sg.slot == 2u64 { return p.accent }
     if sg.slot == 3u64 { return p.diagram }
-    p.slate
+    p.sage
 }
 
 fn mem_app_state_color(p: Pal, flags: Vec<str>) -> ui.Color {
@@ -165,25 +165,31 @@ pub fn view_memory(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wi
     v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
     mem_atlas(mut v, s, p, sk, doc.clone(), cw)
-    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
-    // Two columns: top apps table + selected-app inspector (stacked at 1024).
+    // Two columns: left = history state + top apps; right = selected-app inspector.
+    // At 1024 they stack (history, top apps, inspector), matching the mockup's
+    // narrow breakpoint. History sits in the shorter left column at 1280 so the
+    // page height stays close to the mockup and history is visible without scrolling.
     let iw = if wide { 340.0 } else { cw }
+    let lw = cw - 18.0 - 340.0
     if wide {
         v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
-            mem_apps_table(mut v, s, p, sk, doc.clone(), cw - 18.0 - 340.0)
+            v.col("leftcol", ui.Box { w: .Fixed(lw), h: .Hug, gap: 14.0 }) { mut v =>
+                mem_history_panel(mut v, p, sk, doc.clone(), lw)
+                mem_apps_table(mut v, s, p, sk, doc.clone(), lw)
+            }
             mem_inspector(mut v, s, p, sk, doc.clone(), iw)
         }
     } else {
         v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            mem_history_panel(mut v, p, sk, doc.clone(), cw)
             mem_apps_table(mut v, s, p, sk, doc.clone(), cw)
             mem_inspector(mut v, s, p, sk, doc.clone(), iw)
         }
     }
-    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
     mem_procs_table(mut v, s, p, sk, doc.clone(), cw, wide)
-    v.spacer("g5", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
-    mem_history_panel(mut v, p, sk, doc.clone(), cw)
 
     let note = mem_capture_note(doc.clone(), s.ctx.home.clone())
     if note.len() > 0u64 {
@@ -225,7 +231,7 @@ fn mem_atlas(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memor
                 let seg_st = v.style(ui.Style {
                     bg: .Some(mem_atlas_color(p, sg.clone())),
                     border_w: 1.0,
-                    border: .Some(p.line),
+                    border: .Some(if sg.kind == "free" { p.muted } else { p.line }),
                     radius: 3.0,
                 })
                 v.row("seg${i}", ui.Box { style: seg_st, w: .Fixed(mut_w), h: .Fixed(12.0), gap: 0.0 }) { mut v =>
@@ -265,7 +271,7 @@ fn mem_atlas(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memor
                         let sw = v.style(ui.Style {
                             bg: .Some(mem_atlas_color(p, sg.clone())),
                             border_w: if sg.kind == "free" { 1.0 } else { 0.0 },
-                            border: .Some(p.line),
+                            border: .Some(p.muted),
                             radius: 2.0,
                         })
                         v.rect("sw", ui.Box { style: sw, w: .Fixed(8.0), h: .Fixed(8.0) })
@@ -321,7 +327,8 @@ fn mem_apps_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.
                 v.text("b", "No process ran from an app bundle in this capture; standalone processes are listed below.", sk.small_muted)
             }
         }
-        for i in 0..n {
+        let shown_a = if n > 5u64 { 5u64 } else { n }
+        for i in 0..shown_a {
             let a = doc.apps[i].clone()
             let is_sel = i == sel
             let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
@@ -350,7 +357,13 @@ fn mem_apps_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.
             }
             hairline(mut v, "ahr_${i}", p)
         }
-        let shown_rss = curfew.memory.mem_view_apps_rss(doc.clone())
+        if n > shown_a {
+            v.col("amore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 4.0 } }) { mut v =>
+                v.text("m", "Showing the top ${shown_a} of ${n} apps by summed RSS · full list in `curfew memory --json`.", sk.tiny_muted)
+            }
+        }
+        let shown_rss = 0u64
+        for i in 0..shown_a { shown_rss += doc.apps[i].rss }
         let other = if doc.totals.rss > shown_rss { doc.totals.rss - shown_rss } else { 0u64 }
         let note = "App memory is the sum of every process under its bundle (helpers and plugins included). Other processes: ${fmt_bytes(other)}. Summed RSS counts shared pages per process — app totals are not physical memory."
         v.col("anote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
@@ -405,7 +418,7 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
             let largest = if a.largest_name.len() > 0u64 { "${a.largest_name} · ${fmt_bytes(a.largest_rss)}" } else { "—".clone() }
             kv_row(mut v, "k4", p, "Largest", largest, kv_c)
             kv_row(mut v, "k5", p, "Restart path", curfew.memory.mem_view_restart_path(a.restart_kind.clone(), a.restart_target.clone()), kv_c)
-            kv_row(mut v, "k6", p, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c)
+            kv_wrap(mut v, "k6", p, sk, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c, 3u64)
             v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let has_pid = a.largest_pid > 0u32 || a.pids.len() > 0u64
                 btn(mut v, "a_proc", p, "Inspect in Processes", false, has_pid, msg0(.MemAppInProcesses))
@@ -449,15 +462,15 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
     let _ = wide
     let pan = panel_st(mut v, p)
     let cols: [ui.GridTrack; 7] = [
-        ui.GridTrack.Fixed { pt: 46.0 }, ui.GridTrack.Fr { n: 1.4 }, ui.GridTrack.Fixed { pt: 96.0 },
+        ui.GridTrack.Fixed { pt: 46.0 }, ui.GridTrack.Fr { n: 1.4 }, ui.GridTrack.Fixed { pt: 112.0 },
         ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 50.0 }, ui.GridTrack.Fixed { pt: 126.0 },
-        ui.GridTrack.Fixed { pt: 126.0 },
+        ui.GridTrack.Fixed { pt: 148.0 },
     ]
     let n = doc.processes.len()
     let sel = selected_index(s.selected_mem_proc, n)
-    let proc_c = mem_chars(cw, 610.0)
-    let src_c = 16u64
-    let rp_c = 22u64
+    let proc_c = mem_chars(cw, 590.0)
+    let src_c = 19u64
+    let rp_c = 24u64
     let note_chars = mem_chars(cw, 40.0)
     v.col("mprocs", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
@@ -482,7 +495,8 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
                 v.text("t", "No process rows in this snapshot.", sk.body_bold)
             }
         }
-        for i in 0..n {
+        let shown_p = if n > 5u64 { 5u64 } else { n }
+        for i in 0..shown_p {
             let pr = doc.processes[i].clone()
             let is_sel = i == sel
             let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
@@ -511,6 +525,11 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
                 v.text("c6", ellip(curfew.memory.mem_view_restart_path(pr.restart_kind.clone(), pr.restart_target.clone()), rp_c), sk.mono_tiny)
             }
             hairline(mut v, "phr_${i}", p)
+        }
+        if n > shown_p {
+            v.col("pmore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 4.0 } }) { mut v =>
+                v.text("m", "Showing the top ${shown_p} of ${n} processes by RSS · full list in `curfew memory --json`.", sk.tiny_muted)
+            }
         }
         let note = "Processes that belong to an app share the app's restart path. The Restart path column is metadata only — this build has no restart button. Standalone processes show `none (inspect only)`. Summed RSS counts shared pages per process."
         v.col("pnote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
@@ -543,7 +562,7 @@ fn mem_history_panel(mut v: ui.View<Msg>, p: Pal, sk: Skins, doc: curfew.memory.
             }
             if h.note.len() > 0u64 {
                 let lines = wrap_lines(h.note.clone(), chars)
-                let capn = if lines.len() > 3u64 { 3u64 } else { lines.len() }
+                let capn = if lines.len() > 4u64 { 4u64 } else { lines.len() }
                 for j in 0..capn { v.text("n${j}", lines[j].clone(), sk.tiny_muted) }
                 if lines.len() > capn { v.text("n_more", "… +${numer(lines.len() - capn, "line")}", sk.tiny_muted) }
             }
