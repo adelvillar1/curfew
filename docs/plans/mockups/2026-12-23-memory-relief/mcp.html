@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curfew — MCP (mockup)</title>
+<link rel="stylesheet" href="../2026-12-22-curfew-rewrite/tokens.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.42;-webkit-font-smoothing:antialiased}
+body:before{content:"";position:fixed;inset:0;background:var(--glow);pointer-events:none}
+.app{position:relative;display:grid;grid-template-columns:214px minmax(0,1fr);min-height:100vh}
+.rail{border-right:1px solid var(--line-soft);background:var(--bg-2);display:flex;flex-direction:column;padding:16px 12px 14px;gap:12px}
+.brand{display:flex;gap:9px;align-items:center;padding:2px 4px 6px}
+.mark{width:23px;height:23px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+.mark:after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--accent-ink);opacity:.8}
+.brand h1{font-size:13px;letter-spacing:.09em;margin:0}.brand small{display:block;color:var(--muted);font-size:10px;letter-spacing:.04em;margin-top:2px}
+nav{display:flex;flex-direction:column;gap:1px;margin-top:2px}
+nav button{all:unset;display:flex;justify-content:space-between;align-items:center;padding:5px 9px;border-radius:7px;color:var(--muted);font-size:12px;cursor:pointer}
+nav button:hover{background:var(--panel)}nav button.on{background:var(--panel-2);color:var(--ink)}
+nav .cnt{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.rail .sp{flex:1}
+.witness{border:1px solid var(--line-soft);border-radius:9px;padding:9px 10px;background:var(--panel);font-size:10.5px;color:var(--muted)}
+.witness b{display:block;color:var(--ink-2);font-size:11px;margin-bottom:3px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);margin-right:5px}
+.machine{margin-top:8px;font-family:var(--mono);font-size:9.5px;color:var(--faint);line-height:1.5}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{display:flex;align-items:center;justify-content:space-between;padding:12px 26px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,var(--bg-2),var(--bg))}
+.crumb{font-size:11px;color:var(--muted)}.crumb b{color:var(--ink);font-weight:600}
+.tools{display:flex;gap:8px}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink-2);padding:6px 10px;border-radius:7px;font:inherit;font-size:11px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--accent)}.btn.danger{background:var(--amber);border-color:var(--amber);color:var(--accent-ink);font-weight:600}
+.content{padding:20px 26px 28px}
+.title-row{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-bottom:12px}
+h2{font-size:22px;letter-spacing:-.02em;margin:0 0 4px}
+.state{display:flex;align-items:center;gap:6px;color:var(--amber);font-weight:600;font-size:12.5px}
+.state .ic{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block}
+.lede{color:var(--muted);font-size:12px;margin:5px 0 0;max-width:840px}.lede b{color:var(--ink-2);font-weight:500}
+.stamp{font-family:var(--mono);font-size:10px;color:var(--faint);text-align:right;line-height:1.7;white-space:nowrap}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+.metric{border:1px solid var(--line-soft);background:var(--panel);border-radius:10px;padding:10px 13px;min-width:0}
+.metric .k{font-size:10.5px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}
+.metric .v{font-size:21px;font-family:var(--mono);letter-spacing:-.03em;margin:3px 0 1px;color:var(--ink)}
+.metric .s{font-size:10.5px;color:var(--muted)}.metric.hot{border-top:2px solid var(--amber)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:11px 0 12px}
+.fchip{padding:4px 9px;border-radius:999px;border:1px solid var(--line-soft);background:var(--panel);color:var(--muted);font-size:11px;cursor:pointer}
+.fchip.on{background:var(--selection);border-color:var(--accent);color:var(--ink)}
+.two{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(310px,1fr);gap:14px;align-items:start}
+.panel{border:1px solid var(--line-soft);background:var(--panel);border-radius:11px;min-width:0}
+.ph{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:11px 14px 9px}
+.ph h3{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin:0}.ph small{font-size:10px;color:var(--faint)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{font-size:9.8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);font-weight:500;text-align:left;padding:7px 8px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);background:var(--bg-2)}
+td{padding:6px 8px;border-bottom:1px solid var(--line-soft);vertical-align:middle;font-size:11.5px}
+tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{background:var(--panel-2)}tr.sel td{background:var(--selection)}
+.srv{display:flex;flex-direction:column;gap:1px;min-width:0}
+.srv b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:10.5px}
+.srv small{font-size:9.8px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{display:inline-block;padding:2px 6px;border-radius:999px;font-size:9.5px;font-weight:600;white-space:nowrap}
+.chip.amber{background:var(--amber-soft);color:var(--amber)}.chip.rust{background:var(--rust-soft);color:var(--rust)}
+.chip.sage{background:var(--sage-soft);color:var(--sage)}.chip.slate{background:var(--slate-soft);color:var(--slate)}
+.chip.accent{background:var(--selection);color:var(--accent)}
+.num{font-family:var(--mono);text-align:right;font-size:10.5px;color:var(--ink-2)}
+.hs{display:flex;flex-wrap:wrap;gap:3px}
+.inspector .body{padding:12px 14px 14px;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:10px}
+.head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.head h4{margin:0;font-size:15px;letter-spacing:-.01em;font-family:var(--mono)}
+.head small{display:block;font-size:10px;color:var(--muted);margin-top:3px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:11px}.kv dt{color:var(--faint)}.kv dd{margin:0;color:var(--ink-2);text-align:right;font-family:var(--mono);font-size:10.5px}
+.actions{display:flex;flex-wrap:wrap;gap:7px}
+.box{border:1px solid var(--line-soft);border-radius:8px;padding:9px 10px;background:var(--bg-2);font-size:11px;color:var(--ink-2);line-height:1.5}
+.box.warn{border-color:rgba(242,184,92,.35);background:var(--amber-soft);color:var(--amber)}
+.box b{color:var(--ink)}
+.subhead{display:flex;justify-content:space-between;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);margin-top:1px}
+.mini-note{font-size:10px;color:var(--muted);padding:8px 11px;border-top:1px solid var(--line-soft);background:var(--bg-2);border-radius:0 0 10px 10px}
+.footer-note{margin-top:12px;display:flex;justify-content:space-between;gap:14px;color:var(--muted);font-size:10px;line-height:1.6}
+.overlay{position:fixed;inset:0;background:rgba(4,7,12,.68);display:none;align-items:center;justify-content:center;z-index:30;padding:24px}
+.overlay.on{display:flex}
+.modal{width:min(560px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+.mh{padding:16px 18px 10px;display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.mh h3{margin:0;font-size:16px}.mh small{display:block;color:var(--muted);font-family:var(--mono);font-size:10px;margin-top:3px}
+.mb{padding:0 18px 14px;display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--muted)}
+.mb .box{padding:9px 10px;font-size:11px}
+.mf{padding:11px 18px;border-top:1px solid var(--line-soft);background:var(--bg-2);display:flex;justify-content:flex-end;gap:8px}
+.x{all:unset;color:var(--faint);cursor:pointer;font-size:18px;line-height:1}
+@media(max-width:1120px){.two{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><div class="mark"></div><div><h1>CURFEW</h1><small>residue watch</small></div></div>
+    <nav>
+      <button><span>Overview</span><span class="cnt">1,452</span></button>
+      <button><span>Processes</span><span class="cnt">806</span></button>
+      <button><span>Memory</span><span class="cnt">55% free</span></button>
+      <button><span>Ports</span><span class="cnt">37</span></button>
+      <button><span>Disk</span><span class="cnt">108.7 GB</span></button>
+      <button><span>Sessions</span><span class="cnt">4 trees</span></button>
+      <button><span>Startup</span><span class="cnt">60</span></button>
+      <button class="on"><span>MCP</span><span class="cnt">15</span></button>
+      <button><span>Apps</span><span class="cnt">108</span></button>
+      <button><span>Sweep</span><span class="cnt"></span></button>
+    </nav>
+    <div class="sp"></div>
+    <div class="witness"><b><span class="dot"></span>Witness armed · 14 samples</b>Memory history · last 1m ago<br>MCP actions journaled</div>
+    <div class="machine">curfew-fixture-mac<br>macOS 27.2.1 · 16 GB<br>Last scan 12:53 · 9.2 s</div>
+  </aside>
+  <div class="main">
+    <div class="top"><div class="crumb">Curfew / <b>MCP</b></div><div class="tools"><button class="btn" id="theme">◐ Paper</button><button class="btn">⌘K Jump to…</button><button class="btn">Rescan</button></div></div>
+    <div class="content">
+      <div class="title-row">
+        <div>
+          <h2>MCP</h2>
+          <div class="state"><span class="ic"></span>15 MCP servers running — 2 unused / review candidates</div>
+          <p class="lede">Model Context Protocol servers are stdio children of a harness or app-managed daemons. <b>DSH runs 10, Hermes runs 3, 2 are app/launchd-managed.</b> Codex and OpenCode have entries configured but idle. Uninstalling removes the config entry and stops the server; project source is never deleted.</p>
+        </div>
+        <div class="stamp">sampled 12:53:08<br>ps ancestry + config readers<br>7 harnesses scanned</div>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="k">Running servers</div><div class="v">15</div><div class="s">156 MB summed RSS · 2 launchd/app</div></div>
+        <div class="metric"><div class="k">Harnesses</div><div class="v">4</div><div class="s">DSH 10 · Hermes 3 · Codex/OpenCode idle</div></div>
+        <div class="metric hot"><div class="k">Review</div><div class="v">2</div><div class="s">1 disabled · 1 configured, never started</div></div>
+        <div class="metric"><div class="k">Config entries</div><div class="v">13</div><div class="s">Hermes 6 · Codex 3 · OpenCode 1 · DSH 3+</div></div>
+      </div>
+      <div class="chips">
+        <button class="fchip on">All · 26</button><button class="fchip">Running · 15</button><button class="fchip">In use · 12</button><button class="fchip">Review · 2</button><button class="fchip">Configured idle · 9</button><button class="fchip">Disabled · 1</button>
+      </div>
+      <div class="two">
+        <div class="panel">
+          <div class="ph"><h3>MCP servers</h3><small>processes matched by config commands + ancestry · harnesses from config + observed parent</small></div>
+          <table>
+            <colgroup><col style="width:29%"><col style="width:16%"><col style="width:19%"><col style="width:17%"><col style="width:19%"></colgroup>
+            <thead><tr><th>Server / command</th><th>Running</th><th>Used by</th><th>Config</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr class="sel" data-sel="pdfcraft">
+                <td><div class="srv"><b>pdfcraft</b><small>pdfcraft-cli mcp · 0.22.0</small></div></td>
+                <td class="num">2 pids · 7 MB</td>
+                <td><div class="hs"><span class="chip accent">Hermes</span><span class="chip accent">DSH</span></div></td>
+                <td>Hermes + DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr data-sel="wordcraft">
+                <td><div class="srv"><b>wordcraft</b><small>wordcraft-cli mcp · 0.18.1</small></div></td>
+                <td class="num">2 pids · 8 MB</td>
+                <td><div class="hs"><span class="chip accent">Hermes</span><span class="chip accent">DSH</span></div></td>
+                <td>Hermes + DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr data-sel="sys1">
+                <td><div class="srv"><b>sys1</b><small>fleet/services/sys1 · mcp_server.py</small></div></td>
+                <td class="num">2 pids · 8 MB</td>
+                <td><div class="hs"><span class="chip accent">Hermes</span><span class="chip accent">DSH</span></div></td>
+                <td>Hermes + DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>gridcraft</b><small>gridcraft-cli mcp · 0.19.1</small></div></td>
+                <td class="num">1 pid · 4 MB</td>
+                <td><div class="hs"><span class="chip accent">DSH</span></div></td>
+                <td>DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>deckcraft</b><small>deckcraft-cli mcp · 0.18.1</small></div></td>
+                <td class="num">1 pid · 4 MB</td>
+                <td><div class="hs"><span class="chip accent">DSH</span></div></td>
+                <td>DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>fleet sdm1 / sem1 / gen1 / blend1</b><small>4 × mcp_server.py · 4 MB each</small></div></td>
+                <td class="num">4 pids · 15 MB</td>
+                <td><div class="hs"><span class="chip accent">DSH</span></div></td>
+                <td>DSH</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>Open Design MCP</b><small>daemon-cli.mjs mcp · app-managed</small></div></td>
+                <td class="num">1 pid · 74 MB</td>
+                <td><div class="hs"><span class="chip accent">DSH</span><span class="chip slate">Open Design</span></div></td>
+                <td>app-managed</td><td><span class="chip sage">In use</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>bridge-mcp</b><small>dsh-salvage/bridge · launchd</small></div></td>
+                <td class="num">1 pid · 6 MB</td>
+                <td><div class="hs"><span class="chip accent">DSH</span><span class="chip slate">launchd</span></div></td>
+                <td>service</td><td><span class="chip sage">App-managed</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>wwjd</b><small>node dsh-salvage/plugins/.../server.mjs</small></div></td>
+                <td class="num">—</td>
+                <td><div class="hs"><span class="chip slate">Hermes (config)</span></div></td>
+                <td>Hermes</td><td><span class="chip amber">Configured · idle</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>railway</b><small>railway mcp</small></div></td>
+                <td class="num">—</td>
+                <td><div class="hs"><span class="chip slate">OpenCode (config)</span></div></td>
+                <td>OpenCode</td><td><span class="chip amber">Configured · idle</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>computer-use</b><small>SkyComputerUseClient mcp</small></div></td>
+                <td class="num">—</td>
+                <td><div class="hs"><span class="chip slate">Codex (disabled)</span></div></td>
+                <td>Codex</td><td><span class="chip rust">Disabled · review</span></td>
+              </tr>
+              <tr>
+                <td><div class="srv"><b>tinyfish</b><small>https://agent.tinyfish.ai/mcp</small></div></td>
+                <td class="num">—</td>
+                <td><div class="hs"><span class="chip slate">Codex (remote)</span></div></td>
+                <td>Codex</td><td><span class="chip amber">Remote · idle</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mini-note">Configured · idle is <b>not</b> called unused: stdio servers start on demand. <b>Review</b> means disabled, orphaned, or pointing at a missing path. Claude has no MCP entries; omp/ZCode none found.</div>
+        </div>
+        <div class="panel inspector">
+          <div class="ph"><h3>Selected server · pdfcraft</h3><small>2 harnesses · 2 pids · 7 MB</small></div>
+          <div class="body">
+            <div class="head"><div><h4>pdfcraft</h4><small>~/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli mcp --compact</small></div><span class="chip sage">In use</span></div>
+            <div class="box"><b>Used by Hermes and DSH.</b> One stdio child per harness: pid 87750 under Hermes gateway (87724), pid 1423 under DSH web (1316). Both started at harness boot and stay on demand.</div>
+            <dl class="kv">
+              <dt>Config sources</dt><dd>~/.hermes/config.yaml · DSH config</dd>
+              <dt>Running pids</dt><dd>87750 · 1423</dd>
+              <dt>Memory</dt><dd>7 MB summed RSS</dd>
+              <dt>Install source</dt><dd>user-local · ~/.local/share/pdfcraft-cli</dd>
+              <dt>Transport</dt><dd>stdio · 0 ports</dd>
+            </dl>
+            <div class="actions"><button class="btn danger" id="openUninstall">Uninstall MCP…</button><button class="btn">Reveal configs</button><button class="btn">Open in Processes</button></div>
+            <div class="subhead"><span>Which harness uses it</span><span>2 of 7</span></div>
+            <div class="box"><b>Hermes</b> — enabled · command matches config · pid 87750 (parent 87724)<br><b>DSH</b> — enabled · pid 1423 (parent 1316)<br><span style="color:var(--muted)">Codex, Claude, OpenCode, omp, ZCode: no reference. Observed parent + config match is shown; shared servers list every harness.</span></div>
+            <div class="subhead"><span>Unused / review</span><span>2</span></div>
+            <div class="box"><b>computer-use</b> — disabled in Codex config, not running. <b>wwjd</b> — enabled in Hermes, never started since boot (on-demand stdio; not proven unused). Removing an entry is reversible; no package is deleted without a second confirmation.</div>
+          </div>
+        </div>
+      </div>
+      <div class="footer-note"><span>Uninstall removes the entry from the selected harness config (backed up + restorable), stops running MCP pids, and optionally quarantines a user-local install dir. Project source and shared system deps are never deleted.</span><span>No harness restart is automatic; the modal says which harness needs a reload.</span></div>
+    </div>
+  </div>
+</div>
+<div class="overlay" id="uninstallModal">
+  <div class="modal">
+    <div class="mh"><div><h3>Uninstall pdfcraft from Hermes + DSH?</h3><small>2 config entries · 2 running pids · 7 MB · ~/.local/share/pdfcraft-cli/0.22.0</small></div><button class="x">×</button></div>
+    <div class="mb">
+      <div class="box">1. Back up and quarantine the <b>pdfcraft</b> entry in <span style="font-family:var(--mono)">~/.hermes/config.yaml</span> and the DSH config. 2. Stop pid 87750 (Hermes child) and pid 1423 (DSH child). 3. Optionally quarantine the user-local install dir <span style="font-family:var(--mono)">~/.local/share/pdfcraft-cli/0.22.0</span>.</div>
+      <div class="box warn">Hermes and DSH keep their MCP server list in memory until the harness reloads; new sessions pick up the change. Project source and system packages are never touched. Reversible from the journal.</div>
+      <div class="box" style="font-family:var(--mono);font-size:10px">plan: uninstall_mcp · quarantine entries → SIGTERM pids → verify gone → optional quarantine dir<br>guard: user config only · not Hermes runtime · project paths never deleted → journal intent → outcome</div>
+    </div>
+    <div class="mf"><button class="btn">Cancel</button><button class="btn danger">Uninstall MCP</button></div>
+  </div>
+</div>
+<script>
+const root=document.documentElement;
+document.getElementById('theme').onclick=()=>{const d=root.dataset.theme==='dark';root.dataset.theme=d?'light':'dark';document.getElementById('theme').textContent=d?'◑ Night':'◐ Paper';};
+const m=document.getElementById('uninstallModal');document.getElementById('openUninstall').onclick=()=>m.classList.add('on');
+m.querySelector('.x').onclick=()=>m.classList.remove('on');m.onclick=e=>{if(e.target===m)m.classList.remove('on')};
+document.querySelectorAll('tbody tr[data-sel]').forEach(tr=>tr.onclick=()=>{document.querySelectorAll('tbody tr').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel')});
+</script>
+</body>
+</html>
