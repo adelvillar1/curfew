@@ -1,0 +1,51 @@
+/// Read-only views over the exec store for the app: quarantine entries (readable
+/// from manifests) so the UI can list and restore what a sweep moved. No mutation
+/// here; restore goes through `restore_by_id`.
+namespace curfew.exec
+
+@derive(Eq, std.Json)
+pub struct QEntry {
+    id: str = ""
+    created: u64 = 0
+    reason: str = ""
+    restored: bool = false
+    bytes: u64 = 0
+    paths: Vec<str> = []
+    dir: str = ""
+}
+
+/// Every quarantine entry in the store, newest first. Unreadable manifests are
+/// skipped (never invented). `restored` is read from the restored marker.
+pub fn list_quarantine(store: Store) -> Vec<QEntry> needs { std.sys.Fs } {
+    let out = Vec.new<QEntry>()
+    let root = quarantine_root(store.clone())
+    let dates = try { std.sys.Fs.list(root.clone())? } catch { std.sys.IoError { .. } => return out }
+    for d in dates {
+        let dpath = "${root}/${d.name}"
+        let qids = try { std.sys.Fs.list(dpath.clone())? } catch { std.sys.IoError { .. } => continue }
+        for q in qids {
+            let dir = "${dpath}/${q.name}"
+            let man = read_manifest(dir.clone())
+            if man is .None { continue }
+            let m = man.unwrap_or(Manifest {})
+            let e = QEntry {
+                id: if m.id.len() > 0u64 { m.id.clone() } else { q.name.clone() },
+                created: m.created,
+                reason: m.reason.clone(),
+                restored: lexists(restored_marker(dir.clone())),
+                bytes: 0u64,
+                paths: Vec.new<str>(),
+                dir: dir.clone(),
+            }
+            for me in m.entries {
+                e.bytes = e.bytes + me.bytes
+                e.paths.push(me.orig.clone())
+            }
+            out.push(e)
+        }
+    }
+    out.sort_by(|a: QEntry, b: QEntry| -> std.Ordering {
+        b.created.cmp(a.created).then(std.text.cmp(a.id.clone(), b.id.clone()))
+    })
+    out
+}

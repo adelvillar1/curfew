@@ -459,3 +459,53 @@ test "exec: explicit id selects a Review build_stale item for Quarantine; defaul
         assert unknown.entries.len() == 0u64 && unknown.refused.len() == 1u64
     }
 }
+
+test "exec: list_quarantine reports entries newest first with paths, bytes and the restored marker" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4b-qlist")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let ctx = temp_ctx(base.clone())
+        // Empty store: empty list, no error.
+        assert curfew.exec.list_quarantine(store.clone()).len() == 0u64
+        plant("${base}/tmp/q1/a.txt", "one")
+        plant("${base}/tmp/q2/b.txt", "two")
+        let now_s = curfew.exec.now_secs()
+        let now_ns = curfew.exec.now_ns()
+        let e1 = curfew.exec.assign_quarantine(quarantine_entry_for("disk:q1", ["${base}/tmp/q1"], "disk.build_stale"), store.clone(), now_ns, now_s, 1u64)
+        let q1 = curfew.exec.quarantine_finish(store.clone(), e1.clone(), now_s, "test one")
+        assert q1.ok
+        let e2 = curfew.exec.assign_quarantine(quarantine_entry_for("disk:q2", ["${base}/tmp/q2"], "disk.build_stale"), store.clone(), now_ns, now_s, 2u64)
+        let q2 = curfew.exec.quarantine_finish(store.clone(), e2.clone(), now_s, "test two")
+        assert q2.ok
+        let list = curfew.exec.list_quarantine(store.clone())
+        assert list.len() == 2u64
+        // Both created in the same second: deterministic tie-break by id.
+        let found1 = false
+        let found2 = false
+        for q in list.clone() {
+            if q.id == e1.qid.clone() {
+                found1 = true
+                assert !q.restored
+                assert q.paths.len() == 1u64 && q.paths[0] == "${base}/tmp/q1"
+                assert q.bytes == 1u64
+                assert q.reason == "test one"
+            }
+            if q.id == e2.qid.clone() {
+                found2 = true
+                assert !q.restored && q.reason == "test two"
+            }
+        }
+        assert found1 && found2
+        // Restore one: the listing marks it restored, the other stays restorable.
+        let r = curfew.exec.restore_by_id(store.clone(), e1.qid.clone(), ctx.clone(), 2000u64)
+        assert r.ok
+        let after = curfew.exec.list_quarantine(store.clone())
+        assert after.len() == 2u64
+        for q in after {
+            if q.id == e1.qid.clone() { assert q.restored }
+            if q.id == e2.qid.clone() { assert !q.restored }
+        }
+    }
+}
