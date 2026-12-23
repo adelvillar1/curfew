@@ -603,3 +603,75 @@ Headless UI tests were not added (`tests/` count stays 41) — see KI-18.
 - **KI-17 (Medium):** first loaded-view capture overwritten; loaded-view defects recorded from the vision read only (fixes listed above).
 - **KI-18 (Low):** no nav/topbar icons; palette has no text filter; byte-budget truncation; Disk inspector lacks a "held open by" holder line; times are UTC; no headless UI tests; no `.app` packaging (M5); 1024×768 capture missing.
 - No mutations/sweep/reap/uninstall execution; no M4/M5; no Jev/network; no root; no secrets; no contract/mockup/rule edits. Files: `packages/curfew.app/{package.blood,tokens.blood,prep.blood,widgets.blood,state.blood,draw.blood,views.blood,views2.blood,main.blood}`, `workspace.blood`, `package.lock`, screenshots under `~/.hermes/profiles/builder/cache/scratch/m3/`.
+
+### M3b (2026-12-22, later) — host wedge unblocked (KI-14), cwd rule fixed (KI-15), full capture set
+
+**Commits:** `a4084dd` → M3b commit (see `git log`; parent `a4084dd`). Plan stays `status: active`.
+
+#### 1. KI-14 unblock — skip the hung Apple media caches, name them, never open them
+
+Diagnosis reconfirmed before the change: `ls ~/Library/Caches/com.apple.Music` and `ls ~/Library/Caches/com.apple.TV` do not return (background `ls` still alive after 2 s; foreground `ls` timed out at 20 s); every other listing works. The walker blocks in kernel `open(2)` on those two directories.
+
+- `packages/curfew.scan/disk.blood` — `pub fn is_hung_cache(path) -> bool` (the two dirs and anything under them; near-misses like `com.apple.TVPlus`, `com.apple.MusicAssets`, `Mozilla.sccache`, `~/.cache/uv` stay false). `measure_roots` guards the Dir branch: a hung-cache root is never walked; it emits `unreadable path: <p> (hung on open; skipped — totals lower bound)` and a 0-byte `ok: false` measurement.
+- `packages/curfew.scan/collect.blood` — `disk_roots` unlabeled-`~/Library/Caches` loop skips a hung child before `add_root`, pushes the same error and a note (`hung media cache skipped (never opened): <path>`).
+- Real scan after the change: `time ./build/curfew scan --fresh` → `scan complete: 1347 items, 107 apps (10102 ms)`; `clear_now=123154432 regenerable=56424022016 review=27751673856 keep=40965279744`; `processes=701 ports=37 errors=73 notes=12`; real `10.194s` wall. JSON names both in `Errors` (`unreadable path: …/com.apple.Music (hung on open; skipped — totals lower bound)`, same for TV) and in `Notes` (`hung media cache skipped (never opened): …`). Errors 71 → 73 (the two named skips).
+- Host-side the wedge is unchanged (`ls` still hangs) — the collector no longer opens them; the skip is recorded as errors/notes, totals stay a named lower bound; no silent drop.
+- Tests (`blood test`, 43 picked / 43 passed): new `curfew.tests.KI-14: hung Apple media cache dirs are detected and skipped with an error, never opened` — `is_hung_cache` true/false matrix plus `disk_roots` on a `/tmp` home fixture: `com.apple.Other` kept as a root, Music/TV absent from roots, both errors named, note present.
+
+#### 2. KI-15 fixed in `curfew.model`
+
+- `packages/curfew.model/disk.blood` — new `protects_cwd(cwd, home)`: a protected cwd must be a real directory under `$HOME`; `/`, `/Users` (home's parent) and `$HOME` itself return false. `disk_protected_reason` uses it for the `current-session-cwd` branch (`normalize_path` first). Real project cwds still protect their subtree.
+- End-to-end: `cd / && build/curfew scan` → `scan complete: 1347 items, 107 apps (722 ms)` / `clear_now=123154432 regenerable=73097048064 review=27751673856 keep=24405024768` — Clear now and Regenerable are no longer zeroed (the earlier `/` cwd scan gave `clear_now=0 regenerable=0 … keep=116005134336`, 603 `disk.protected:current-session-cwd`). From the project dir regenerable is 56.4 GB (the project subtree is protected as the session cwd, as intended).
+- Tests: new `curfew.tests.KI-15: cwd /, /Users and $HOME do not protect the disk; a real project cwd does` — asserts `disk_protected_reason` is empty for cwd `/`, `/Users`, `/Users/owner`; still `current-session-cwd` for `/Users/owner/Projects/curfew/build/out`; and model end-to-end (`build_report` with cwd `/` keeps a `~/.cache/uv` fact `Regenerable` / `disk.regenerable`).
+- App-side `chdir($HOME)` in `curfew.app/main.blood` kept (harmless now; belt-and-braces so the app never scans with cwd `/`).
+
+#### 3. Final verification at the M3b commit (real output)
+
+```text
+$ ~/.blood/bin/blood check         → ok: check
+$ ~/.blood/bin/blood test          → ok listed=0 picked=43 executed=15 passed=43 failed=0 skipped=0 refused=0 cached=28
+$ ~/.blood/bin/blood build curfew.main -o build/curfew       → ok: built curfew.main -> build/curfew
+$ ~/.blood/bin/blood build curfew.app.main -o build/curfew-ui → ok: built curfew.app.main -> build/curfew-ui
+```
+
+#### 4. Loaded captures (real, distinct files under `~/.hermes/profiles/builder/cache/scratch/m3/`)
+
+Launch: `build/curfew-ui` from the repo under Hermes TMPDIR (night theme default, `CURFEW_THEME`/`CURFEW_VIEW`/`CURFEW_DRILL`/`CURFEW_SIZE` overrides); window found by CGWindowList (`winall`), captured with `/usr/sbin/screencapture -x -o -l <wid>` (2560×1760 Retina at 1280×880; 2048×1536 at 1024×768). Each was downscaled to `-s.png` (1500 px) for vision. Cold scan in-app: 9.6–10.1 s; warm relaunch: 0.72–1.08 s.
+
+| file | state | what vision read / what changed |
+| --- | --- | --- |
+| `m3b-night-overview.png` | night Overview, 1280×880, loaded | Real data (rail 700/37/108.7 GB/4 trees/107; hero 4 trees · 6 helpers · 117.4 MB clear · 68.1 GB regenerable · 25.8 GB review; 4 tiles). Found: tile verdicts labelled whole mixed buckets (all four as worst-case dominated; stats/tile totals didn't reconcile), session columns ellipsised at 4 trees, atlas/session notes clipped mid-sentence, rail machine line truncated, start-here fine. |
+| `m3b-night-overview2.png` | after fixes (mixture+dominance, trees 3 cols wrap, notes wrap, rail host only) | 4 tiles read `~/.cache 41.2 GB / ~/Library/Caches 21.3 GB / Package caches 13.4 GB` + `Project & worktrees 18 GB Needs review`; sessions 3 columns with full wrapped lines; selected detail 2 lines; rail host readable. |
+| `m3b-night-overview3.png` | final (adds mixed-share heading, split helpers/RSS lines, `All →`) | Selected detail heading reads `~/.cache · 25.7 GB · Regenerable · 5.2 GB needs review` (fresh rescan data); bucket detail is honest about its minority share; sessions `Hermes / OpenCode / omp` with `All →`; vision: no clipped/overlapping text (minor wrap nits only: "orphans" wrap, "root 13885" wrap). |
+| `m3b-paper-overview.png` | Paper theme, 1280×880 | Vision: coherent light theme (off-white canvas, dark text, green/amber/rose still visible); no clipped/overlapping text, no token defect. |
+| `m3b-night-1024.png` | 1024×768 minimum (2048×1536 PNG) | Fits horizontally: rail, topbar, hero, 4 stats, atlas stacked over session trees; content area scrolls vertically (start-here table and footer below the fold; `v.scroll` in `draw.blood`). Not a clipping defect — the window has a scroll view; Closed state at 1024×768 is scrolled. |
+| `m3b-night-processes.png` | Processes (night) | Filters `All · 701 / Session-owned · 1 / Launchd · 177 / Apps · 67 / Orphans · 0`; grouped table `PID / process · RSS · Age · Port · Verdict`; inspector: `Selected process`, `Why it exists`, `Source`, `Logs`, `Warnings · 1`, `File holders`, `Why no action`. Paths/group labels ellipsise at column width. |
+| `m3b-night-ports.png` | Ports (night) | Table + owner chain/inspector (not separately vision-read; captured). |
+| `m3b-night-sessions.png` | Sessions, before text fixes | Rows Hermes/Codex/Claude/OpenCode/ZCode/omp/DSH with state/root/helpers/RSS/verdict + `Inspect tree`; witness ledger `witness not started · pre-M5`; found `1 helpers` and clipped ledger header. |
+| `m3b-night-sessions2.png` | Sessions after fixes | `1 helper`, ledger header `last 24 h · witness off`; vision: no remaining clipped text (ledger rows scroll below fold). |
+| `m3b-night-apps.png` | Apps (night) | Columns App/Last used/Never/Bundle/Residue/Total/State; selected `AnkerWork` residue breakdown; `Uninstall…` rows + preview-only; running `Firefox` shows `Quit first`. Found: selected app shows blank bundle id/version; minor wrap (`Protected` chip), bottom row below fold (scroll). |
+| `m3b-night-disk.png` | Disk root list | captured (not separately vision-read). |
+| `m3b-night-disk-drill.png` | Disk drilled into `~/.cache`, before fix | Breadcrumb `Disk / ~/.cache` + `← All residue`; `32 children · 41.2 GB`; treemap + 8 rows with checkboxes/verdict/rule; inspector `Rule disk.regenerable`, Rebuild, Protected set. Found: action bar said `317 selected` while no visible row was ticked (the 317 were temp clear-now ids). |
+| `m3b-night-disk-drill2.png` | after fix | Action bar: `0 listed row(s) selected (+ 317 temp clear-now items, aggregated above) · only clear-now items are preselected`, matching the empty ticks; vision: no contradiction; remaining narrow-tile/list ellipsis (`herm…`, `c…`, `disk.unlabeled_…`, rebuild text `… …`). |
+| `m3b-night-sweep.png` | Sweep (night) | Hero `117.4 MB`; buttons `Available in M4` (disabled); groups `Reclaim · delete / Quarantine · move / Reap · signal`; journal `No sweeps yet in this install.`; path rows ellipsised with `… and 309 more`; no enabled mutation action. |
+
+(These names are in `~/.hermes/profiles/builder/cache/scratch/m3/`; `night-overview.png` from the earlier M3 attempt is the scanning-state capture and was left untouched.)
+
+#### 5. UI fixes behind the captures (M3b)
+
+- `prep.blood` — replaced `worst_verdict` with `bucket_verdict(clear, regen, review)` (dominant by bytes); `Bucket` carries `clr_bytes/reg_bytes/rev_bytes`; `bucket_summary(b)` ("Regenerable · 5.2 GB needs review": dominant + largest minority) and `bucket_mix(b)` (full split). The atlas detail heading uses `bucket_summary`; Disk bucket inspector adds `Verdict (largest share)` + `By verdict` row.
+- `views.blood` — session trees capped to 3 columns (mockup) with wrapped (non-ellipsised) lines, helpers count and RSS on separate lines, `showing 3 ·` meta plus `All →` (→ Sessions) when more than 3 trees exist; atlas detail body wraps to 2 lines instead of clipping; tree detail note wraps to 2 lines.
+- `draw.blood` — rail machine line is the hostname only (no truncated `· uptime` tail).
+- `views2.blood` — Disk action bar counts listed checked rows and names the aggregated temp selection separately; Sessions helper count pluralized; ledger header shortened to `last 24 h · witness off`.
+
+#### 6. KIs updated / added
+
+- KI-14 → mitigated in M3b (skip + named errors/notes; host wedge remains; not a code deadlock).
+- KI-15 → fixed in M3b (model `protects_cwd`; `/` scan totals restored; tests).
+- KI-16 → still true that `Runner.next` blocks between turns; all M3b launches scanned reliably because window-open turns returned (cold 9.6–10.1 s, warm 0.7 s) and `wake_now` repaints; click-driven Rescan / 3 s-tick auto-refresh remain unverified (no synthetic input permission in this environment).
+- KI-17 → resolved (loaded captures exist; appended).
+- KI-18 → trimmed (remaining: mockup SVG icons, palette text filter, width-measured truncation, Disk "held open by" line, UTC times, no headless UI tests).
+- KI-19 (new, Low) — narrow-tile/list ellipsis in Disk drill & Processes (expected column truncation; noted).
+- KI-20 (new, Low) — Apps selected row shows blank bundle id/version for AnkerWork; `Protected` chip wraps; unverified whether metadata is absent in the model or just not shown.
+
+No mutations/sweep/reap/uninstall execution; no M4/M5; no Jev/network; no root; no secrets; no mockup/contract edits; model rule change limited to the briefed KI-15 fix.

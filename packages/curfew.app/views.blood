@@ -225,9 +225,11 @@ fn atlas_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, til
         hairline(mut v, "ahr", p)
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 8.0, right: 12.0, bottom: 9.0 } }) { mut v =>
             v.col("ft", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                v.text("fl", "${b.name} · ${fmt_bytes(b.bytes)} · ${verdict_word(b.verdict)}", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                v.text("fl", "${b.name} · ${fmt_bytes(b.bytes)} · ${bucket_summary(b.clone())}", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
                 let line = "${b.why} ${bucket_note(b.clone())}"
-                v.text("fb", ellip(line, ((lw - 130.0) / 6.0).to_u64()), sk.tiny_muted)
+                let wl = wrap_lines(line, if ((lw - 130.0) / 6.0).to_u64() < 30u64 { 30u64 } else { ((lw - 130.0) / 6.0).to_u64() })
+                let nl = if wl.len() > 2u64 { 2u64 } else { wl.len() }
+                for j in 0..nl { v.text("fb${j}", wl[j].clone(), sk.tiny_muted) }
             }
             btn(mut v, "open_disk", p, "Open in Disk →", false, true, msg(.OpenTileInDisk, sel_tile))
         }
@@ -237,7 +239,7 @@ fn atlas_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, til
 fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts: Vec<u64>, rw: f32, orphans: u64) {
     let _ = dg
     let pan = panel_st(mut v, p)
-    let n = if ts.len() > 4u64 { 4u64 } else { ts.len() }
+    let n = if ts.len() > 3u64 { 3u64 } else { ts.len() }
     let sel = selected_index(s.selected_tree, n)
     v.col("trees", ui.Box { style: pan, w: .Fixed(rw), h: .Hug, gap: 0.0 }) { mut v =>
         v.row("th", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 8.0 } }) { mut v =>
@@ -245,6 +247,7 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
             v.space()
             let shown_note = if ts.len() > n { "showing ${n} · " } else { "".clone() }
             v.text("m", "${ts.len()} sessions · ${shown_note}${orphans} orphans", sk.mono_muted)
+            if ts.len() > n { btn(mut v, "allsess", p, "All →", false, true, msg(.Go, 4u64)) }
         }
         if n == 0u64 {
             v.col("tempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
@@ -252,7 +255,6 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
             }
         } else {
                     let tw = (rw - 24.0 - 12.0 * (n.to_f32() - 1.0)) / n.to_f32()
-                    let tchars = if (tw / 6.2).to_u64() < 10u64 { 10u64 } else { (tw / 6.2).to_u64() }
                     v.row("trow", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
                 for i in 0..n {
                     let it = s.report.items[ts[i]]
@@ -265,9 +267,10 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
                     let rss = session_rss(s.report, ts[i])
                     let root_pid = match it.evidence.pid { .Some(v) => v, .None => 0u32 }
                     let broken = it.evidence.parent_exited
-                    let l1 = ellip(harness_name(it.origin.clone()), tchars)
-                    let l2 = ellip("${session_state(it)} · root ${root_pid}", tchars)
-                    let l3 = ellip("${hps.len()} ${plural(hps.len(), "helper")} · ${fmt_bytes(rss)}", tchars)
+                    let l1 = harness_name(it.origin.clone())
+                    let l2 = "${session_state(it)} · root ${root_pid}"
+                    let l3 = "${hps.len()} ${plural(hps.len(), "helper")}"
+                    let l4 = fmt_bytes(rss)
                     v.col("tr${i}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
                         v.on_click(msg(.PickTree, i))
                         v.canvas("tree", ui.Size { w: tw, h: 92.0 }) { mut c, _ =>
@@ -276,6 +279,7 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
                         v.text("nm", l1, sk.body_bold)
                         v.text("sb", l2, sk.tiny_muted)
                         v.text("ct", l3, sk.mono_tiny)
+                        v.text("cb", l4, sk.mono_tiny)
                     }
                 }
             }
@@ -289,7 +293,10 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
             v.col("tf", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 if n > 0u64 {
                     v.text("fl", "${harness_name(it_sel.origin.clone())} session · ${session_state(it_sel)} · rule ${it_sel.rule}", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
-                    v.text("fb", ellip(if it_sel.evidence.note.len() > 0u64 { it_sel.evidence.note.clone() } else { "Live session; helpers are recorded from the process table.".clone() }, ((rw - 150.0) / 6.0).to_u64()), sk.tiny_muted)
+                    let note = if it_sel.evidence.note.len() > 0u64 { it_sel.evidence.note.clone() } else { "Live session; helpers are recorded from the process table.".clone() }
+                    let nwl = wrap_lines(note, if ((rw - 150.0) / 6.0).to_u64() < 30u64 { 30u64 } else { ((rw - 150.0) / 6.0).to_u64() })
+                    let nn = if nwl.len() > 2u64 { 2u64 } else { nwl.len() }
+                    for j in 0..nn { v.text("fb${j}", nwl[j].clone(), sk.tiny_muted) }
                 } else {
                     v.text("fl", "Nothing live to inspect", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
                     v.text("fb", "Open Processes for the full table.", sk.tiny_muted)

@@ -237,3 +237,47 @@ test "rescan cache: ScanCache round-trips through JSON with errors and dup count
     assert back.entries[0].dup_bytes == 8192u64
     assert curfew.scan.cache_path("/Users/owner".clone()) == "/Users/owner/Library/Application Support/Curfew/scan-cache.json"
 }
+
+/// KI-14: the two hung Apple media cache dirs are named as unreadable and never opened.
+test "KI-14: hung Apple media cache dirs are detected and skipped with an error, never opened" {
+    assert curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.Music".clone())
+    assert curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.TV".clone())
+    assert curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.Music/sub".clone())
+    assert curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.TV/sub/deep".clone())
+    assert !curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.TVPlus".clone())
+    assert !curfew.scan.is_hung_cache("/Users/owner/Library/Caches/com.apple.MusicAssets".clone())
+    assert !curfew.scan.is_hung_cache("/Users/owner/Library/Caches/Mozilla.sccache".clone())
+    assert !curfew.scan.is_hung_cache("/Users/owner/.cache/uv".clone())
+
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let base = "/tmp/curfew-ki14-probe".clone()
+        let _ = try { std.sys.Fs.create_dir(base.clone())? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.create_dir("${base}/Library".clone())? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.create_dir("${base}/Library/Caches".clone())? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.create_dir("${base}/Library/Caches/com.apple.Music".clone())? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.create_dir("${base}/Library/Caches/com.apple.TV".clone())? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.create_dir("${base}/Library/Caches/com.apple.Other".clone())? } catch { std.sys.IoError { .. } => () }
+        let errors = Vec.new<str>()
+        let notes = Vec.new<str>()
+        let roots = curfew.scan.disk_roots(base.clone(), "${base}/missing-tmp".clone(), 1797940800u64, mut errors, mut notes)
+        let mut_has_other = false
+        let mut_has_hung = false
+        for r in roots {
+            if r.path.ends_with("/Library/Caches/com.apple.Other") { mut_has_other = true }
+            if r.path.ends_with("/Library/Caches/com.apple.Music") || r.path.ends_with("/Library/Caches/com.apple.TV") { mut_has_hung = true }
+        }
+        assert mut_has_other
+        assert !mut_has_hung
+        let mut_named_music = false
+        let mut_named_tv = false
+        for e in errors {
+            if e.contains("com.apple.Music (hung on open") { mut_named_music = true }
+            if e.contains("com.apple.TV (hung on open") { mut_named_tv = true }
+        }
+        assert mut_named_music
+        assert mut_named_tv
+        let mut_note = false
+        for n in notes { if n.contains("hung media cache skipped") { mut_note = true } }
+        assert mut_note
+    }
+}

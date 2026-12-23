@@ -236,3 +236,42 @@ test "totals reconcile exactly with the items (C3)" {
         assert hermes_sess.bytes == 0u64
     }
 }
+
+/// KI-15: a cwd of `/`, `/Users` (home's parent) or `$HOME` itself must not protect the
+/// whole disk. Only a real project/session cwd protects the paths under it.
+test "KI-15: cwd /, /Users and $HOME do not protect the disk; a real project cwd does" {
+    provide { std.sys.SystemFs } {
+        let c0 = base_ctx()
+        c0.current_cwd = "/".clone()
+        assert curfew.model.disk_protected_reason("/Users/owner/.cache/uv".clone(), c0.clone(), false, []) == ""
+        assert curfew.model.disk_protected_reason("/Users/owner/Library/Caches/Foo".clone(), c0.clone(), false, []) == ""
+        assert curfew.model.path_is_safe("/Users/owner/.cache/disabled-format".clone(), c0)
+
+        let c1 = base_ctx()
+        c1.current_cwd = "/Users".clone()
+        assert curfew.model.disk_protected_reason("/Users/owner/.cache/uv".clone(), c1.clone(), false, []) == ""
+
+        let c2 = base_ctx()
+        c2.current_cwd = "/Users/owner".clone()
+        assert curfew.model.disk_protected_reason("/Users/owner/.cache/uv".clone(), c2.clone(), false, []) == ""
+        assert curfew.model.disk_protected_reason("/Users/owner/Library/pnpm".clone(), c2, false, []) == ""
+
+        // a real project cwd still protects its own subtree (and only that)
+        let c3 = base_ctx()
+        assert c3.current_cwd == "/Users/owner/Projects/curfew"
+        assert curfew.model.disk_protected_reason("/Users/owner/Projects/curfew/build/out".clone(), c3.clone(), false, []) == "current-session-cwd"
+        assert curfew.model.disk_protected_reason("/Users/owner/.cache/uv".clone(), c3, false, []) == ""
+
+        // model end-to-end: with cwd `/` a regenerable cache stays Regenerable, not Keep
+        let corpus = curfew.model.Corpus {}
+        corpus.meta = curfew.model.ScanMeta {
+            captured_at: 1797940800u64,
+            current_cwd: "/".clone(),
+        }
+        corpus.disk.push(disk_fact("d-cwd-slash", "/Users/owner/.cache/uv", 5000000u64, 100000u64, "uv-cache"))
+        let r = curfew.model.build_report(corpus)
+        let it = need_item(r, "d-cwd-slash")?
+        assert it.verdict is .Regenerable
+        assert it.rule == "disk.regenerable"
+    }
+}

@@ -223,8 +223,11 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
             }
         }
         // action bar
+        let mut_sel_n = 0u64
+        for r in dg.disk_rows.clone() { if str_in(s.checked.clone(), r.key.clone()) { mut_sel_n = mut_sel_n + 1u64 } }
+        let temp_note = if dg.temp_count > 0u64 { " (+ ${dg.temp_count} temp clear-now items, aggregated above)" } else { "".clone() }
         v.row("abar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 9.0, right: 15.0, bottom: 10.0 } }) { mut v =>
-            v.text("s", "${s.checked.len()} selected · only clear-now items are preselected", sk.small_muted)
+            v.text("s", "${mut_sel_n} listed row(s) selected${temp_note} · only clear-now items are preselected", sk.small_muted)
             v.space()
             btn(mut v, "prev2", p, "Preview sweep", true, true, msg(.Go, 6u64))
         }
@@ -266,7 +269,8 @@ fn disk_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, 
             v.col("di2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 14.0 } }) { mut v =>
                 v.text("t", b.name.clone(), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
                 kv_row(mut v, "k1", p, "Size", fmt_bytes(b.bytes), chars)
-                kv_row(mut v, "k2", p, "Verdict", verdict_word(b.verdict), chars)
+                kv_row(mut v, "k2", p, "Verdict", "${verdict_word(b.verdict)} (largest share)", chars)
+                kv_row(mut v, "k2b", p, "By verdict", bucket_mix(b.clone()), chars)
                 kv_row(mut v, "k3", p, "Rule", "bucket of ${b.children.len()} measured items", chars)
                 sec_label(mut v, sk, p, "Why")
                 let wl = wrap_lines(b.why.clone(), chars)
@@ -379,7 +383,7 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
                     v.text("sb", ellip(store.clone(), if cw_chars < 16u64 { 16u64 } else { cw_chars }), sk.mono_tiny)
                 }
                 v.text("c1", "${session_state(it)} · ${root_s}", sk.small_muted)
-                v.text_box("c2", "${hps.len()} helpers", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c2", "${hps.len()} ${plural(hps.len(), "helper")}", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.text_box("c3", fmt_bytes(rss), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                 v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, it.verdict) }
                 v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .End }) { mut v =>
@@ -430,7 +434,7 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
     let pan3 = panel_st(mut v, p)
     v.col("witness", ui.Box { style: pan3, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-        detail_head(mut v, p, sk, "Ancestry ledger", "last 24 h · witness not started")
+        detail_head(mut v, p, sk, "Ancestry ledger", "last 24 h · witness off")
         let rows = Vec.new<str>()
         let caps = Vec.new<str>()
         rows.push("witness not started · attribution is inferred/unknown until M5".clone())

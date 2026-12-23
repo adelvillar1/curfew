@@ -24,6 +24,9 @@ pub struct Bucket {
     short: str = ""
     bytes: u64 = 0
     verdict: curfew.model.Verdict = .Keep
+    clr_bytes: u64 = 0
+    reg_bytes: u64 = 0
+    rev_bytes: u64 = 0
     why: str = ""
     children: Vec<Child> = []
 }
@@ -53,11 +56,46 @@ pub fn bucket_key(path: str, cat: curfew.model.Category) -> str {
     "artifacts"
 }
 
-fn worst_verdict(a: curfew.model.Verdict, b: curfew.model.Verdict) -> curfew.model.Verdict {
-    if a is .Review || b is .Review { return .Review }
-    if a is .Regenerable || b is .Regenerable { return .Regenerable }
-    if a is .ClearNow || b is .ClearNow { return .ClearNow }
-    .Keep
+pub fn bucket_verdict(clear: u64, regen: u64, review: u64) -> curfew.model.Verdict {
+    if clear + regen + review == 0u64 { return .Keep }
+    if review >= regen && review >= clear { return .Review }
+    if regen >= clear { return .Regenerable }
+    .ClearNow
+}
+
+/// Full per-verdict breakdown of a mixed bucket: "36.0 GB regenerable · 5.2 GB needs review".
+pub fn bucket_mix(b: Bucket) -> str {
+    let out = ""
+    if b.clr_bytes > 0u64 { out = "${out}${fmt_bytes(b.clr_bytes)} clear now" }
+    if b.reg_bytes > 0u64 {
+        if out.len() > 0u64 { out = "${out} · " }
+        out = "${out}${fmt_bytes(b.reg_bytes)} regenerable"
+    }
+    if b.rev_bytes > 0u64 {
+        if out.len() > 0u64 { out = "${out} · " }
+        out = "${out}${fmt_bytes(b.rev_bytes)} needs review"
+    }
+    if out.len() == 0u64 { return "No residue items in this bucket.".clone() }
+    out
+}
+
+/// One-line verdict for a bucket heading: dominant verdict plus the largest minority share
+/// when the bucket is mixed, so the tile label never implies the whole bucket shares it.
+pub fn bucket_summary(b: Bucket) -> str {
+    let minor_n: u64 = 0u64
+    let minor_w = ""
+    if b.verdict is .Review {
+        if b.reg_bytes > minor_n { minor_n = b.reg_bytes; minor_w = "regenerable".clone() }
+        if b.clr_bytes > minor_n { minor_n = b.clr_bytes; minor_w = "clear now".clone() }
+    } else if b.verdict is .Regenerable {
+        if b.rev_bytes > minor_n { minor_n = b.rev_bytes; minor_w = "needs review".clone() }
+        if b.clr_bytes > minor_n { minor_n = b.clr_bytes; minor_w = "clear now".clone() }
+    } else {
+        if b.reg_bytes > minor_n { minor_n = b.reg_bytes; minor_w = "regenerable".clone() }
+        if b.rev_bytes > minor_n { minor_n = b.rev_bytes; minor_w = "needs review".clone() }
+    }
+    if minor_n > 0u64 { return "${verdict_word(b.verdict)} · ${fmt_bytes(minor_n)} ${minor_w}" }
+    verdict_word(b.verdict)
 }
 
 fn bucket_new(key: str, name: str, short: str, why: str) -> Bucket {
@@ -129,13 +167,23 @@ pub fn digest(report: curfew.model.ScanReport) -> Digest {
     for bi in 0..dg.buckets.len() {
         dg.buckets[bi].children.sort_by { a, b => b.bytes.cmp(a.bytes) }
         let mut_bytes: u64 = 0u64
-        let mut_verdict = curfew.model.Verdict.Keep
+        let mut_clear: u64 = 0u64
+        let mut_regen: u64 = 0u64
+        let mut_review: u64 = 0u64
         for c in dg.buckets[bi].children {
             mut_bytes = mut_bytes + c.bytes
-            mut_verdict = worst_verdict(mut_verdict, c.verdict)
+            if c.verdict is .ClearNow { mut_clear = mut_clear + c.bytes }
+            else if c.verdict is .Regenerable { mut_regen = mut_regen + c.bytes }
+            else if c.verdict is .Review { mut_review = mut_review + c.bytes }
         }
         dg.buckets[bi].bytes = mut_bytes
-        dg.buckets[bi].verdict = mut_verdict
+        // Dominant verdict by bytes, so tile totals reconcile with the stats strip
+        // (a single Review item must not relabel a mostly-regenerable bucket). Buckets are
+        // mixed; the minority share is carried explicitly so the UI can name it.
+        dg.buckets[bi].verdict = bucket_verdict(mut_clear, mut_regen, mut_review)
+        dg.buckets[bi].clr_bytes = mut_clear
+        dg.buckets[bi].reg_bytes = mut_regen
+        dg.buckets[bi].rev_bytes = mut_review
     }
     dg.disk_rows.sort_by { a, b => b.bytes.cmp(a.bytes) }
     dg

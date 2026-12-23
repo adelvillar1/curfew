@@ -152,7 +152,7 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
                 v.text("wt", "Witness not started", sk.small_ink2)
             }
             v.text("wl", "attribution is inferred/unknown until M5", sk.tiny_muted)
-            v.text("machine", ellip("${s.report.hostname} · ${fmt_age(if s.now > s.report.booted_at { s.now - s.report.booted_at } else { 0u64 })} uptime", 34u64), sk.tiny_muted)
+            v.text("machine", ellip("${s.report.hostname}", 30u64), sk.tiny_muted)
             v.text("last", "Last scan ${fmt_hm(s.report.captured_at)} · ${s.last_scan_ms} ms", sk.tiny_muted)
         }
     }

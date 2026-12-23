@@ -156,6 +156,11 @@ fn disk_roots(home: str, tmp: str, now: u64, mut errors: Vec<str>, mut notes: Ve
             if !(e.kind is std.sys.FileKind.Dir) { continue }
             let full = "${dir}/${e.name}"
             if listed(out, full.clone()) { continue }
+            if curfew.scan.is_hung_cache(full.clone()) {
+                errors.push("unreadable path: ${full} (hung on open; skipped — totals lower bound)".clone())
+                if notes.len() < 40u64 { notes.push("hung media cache skipped (never opened): ${full}".clone()) }
+                continue
+            }
             add_root(mut out, "disk-cache-${e.name}".clone(), full.clone(), "")
         }
     }

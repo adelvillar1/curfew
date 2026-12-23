@@ -44,6 +44,20 @@ fn is_app_bundle_path(p: str) -> bool {
     !tail.contains("/")
 }
 
+/// A protected-set cwd must be a real project/session directory. `/`, `/Users` (the
+/// parent of home) and `$HOME` itself are not: treating them as the session cwd would
+/// protect every residue path on the machine (KI-15).
+fn protects_cwd(cwd: str, home: str) -> bool {
+    if cwd == "" || cwd == "/" { return false }
+    if home.len() > 0u64 {
+        if cwd == home { return false }
+        if home.starts_with("${cwd}/") { return false }
+        let with_slash = "${home}/"
+        if !cwd.starts_with(with_slash.clone()) && cwd != home { return false }
+    }
+    true
+}
+
 /// Protected set is code, not config (spec §5.5): ~/.hermes/**, Curfew store,
 /// /System, /usr, app bundles, .git, current session cwd, remote access, live-held.
 pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_holders: [u32]) -> str {
@@ -63,7 +77,10 @@ pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_
     for s in segs {
         if s == ".git" { return "git" }
     }
-    if ctx.current_cwd != "" && path_under(p, ctx.current_cwd) { return "current-session-cwd" }
+    if ctx.current_cwd != "" && protects_cwd(normalize_path(ctx.current_cwd.clone()), home.clone())
+        && path_under(p, ctx.current_cwd) {
+        return "current-session-cwd"
+    }
     if live_held || file_holders.len() > 0 { return "live-held" }
     ""
 }

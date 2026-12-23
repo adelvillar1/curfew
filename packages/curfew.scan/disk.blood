@@ -232,6 +232,20 @@ fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs {
     walk_root(t.path.clone(), t.shallow)
 }
 
+/// Directories on this Mac that wedge in `open(2)` / directory listing (Apple media
+/// caches backed by an unresponsive provider, 2026-12-22). Opening them blocks the walker
+/// forever, so the collector names them and never opens them (KI-14).
+pub fn is_hung_cache(path: str) -> bool {
+    let plen = path.len()
+    let music = "/Library/Caches/com.apple.Music"
+    if plen >= music.len() && path[plen - music.len()..plen] == music { return true }
+    if std.text.find_sub_in(path, 0u64, plen, "/Library/Caches/com.apple.Music/") is .Some(_) { return true }
+    let tv = "/Library/Caches/com.apple.TV"
+    if plen >= tv.len() && path[plen - tv.len()..plen] == tv { return true }
+    if std.text.find_sub_in(path, 0u64, plen, "/Library/Caches/com.apple.TV/") is .Some(_) { return true }
+    false
+}
+
 /// Combine two measurements (the facts-root walk and the app/session/worktree
 /// walk): every list is concatenated, every counter summed. Keys are disjoint by
 /// construction; an extra root whose path the first walk already measured is
@@ -283,6 +297,10 @@ pub fn measure_roots(roots: Vec<DiskRoot>, cached: Vec<CacheEntry>) -> DiskMeasu
                     }
                     small.push(Measured { key: r.key.clone(), path: r.path.clone(), kb: s.len / 1024u64, ok: true })
                 } else if s.kind is std.sys.FileKind.Dir {
+                    if is_hung_cache(r.path.clone()) {
+                        out.errors.push("unreadable path: ${r.path} (hung on open; skipped — totals lower bound)".clone())
+                        small.push(Measured { key: r.key.clone(), path: r.path.clone(), kb: 0u64, ok: false })
+                    } else {
                     // A path already queued (e.g. an app residue dir that is also a cache
                     // root, or a session store listed twice) is walked once and aliased.
                     match seen_path.lookup(r.path.clone()) {
@@ -295,6 +313,7 @@ pub fn measure_roots(roots: Vec<DiskRoot>, cached: Vec<CacheEntry>) -> DiskMeasu
                             walk_keys.push(r.key.clone())
                             walk_paths.push(r.path.clone())
                         }
+                    }
                     }
                 } else {
                     // a single file root (temp entries): lstat length in KiB
