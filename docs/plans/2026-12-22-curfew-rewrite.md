@@ -675,3 +675,116 @@ Launch: `build/curfew-ui` from the repo under Hermes TMPDIR (night theme default
 - KI-20 (new, Low) — Apps selected row shows blank bundle id/version for AnkerWork; `Protected` chip wraps; unverified whether metadata is absent in the model or just not shown.
 
 No mutations/sweep/reap/uninstall execution; no M4/M5; no Jev/network; no root; no secrets; no mockup/contract edits; model rule change limited to the briefed KI-15 fix.
+
+**M4a execution core (`curfew.exec`) + CLI — 2026-12-22 — base commit `16ff312`; commits `9886c80` (core+CLI+tests WIP), `86ce5d5` (test fixes), `e6a48a0` (canonical ctx), `8a6ca40` (property tests), `4d8c324` (pkg/verify model + lock); plus Evidence/KI commit. Plan stays `status: active` (M4b UI wiring / M5 pending).**
+
+### 1. What shipped
+
+New package `packages/curfew.exec` (dep: `curfew.model` only; no UI/network/root):
+- `plan.blood` (pure) — `PlanEntry` (id, action `Reap|Quarantine|Reclaim|Uninstall`, exact pid/path target, command, bytes, reversible, rule, evidence, reap identity `start_raw`/`cmd_hash`/`uid`, `qid`, move paths), `Plan`, `Selection { ids, apps }`. Default plan = orphan `Reap` candidates (`reap_guard`) + selectable `ClearNow`/`Regenerable` `Reclaim` disk items (`is_selectable`, rules `disk.temp_precedence`/`disk.disposable`/`disk.regenerable`). Explicit `--id` adds Review `Quarantine` items (`disk.build_stale`, session history) after `path_is_safe`; explicit `--app` plans `Uninstall` from the app model's eligibility/residue facts (Normal only; bundle in `/Applications` or `~/Applications`; certain residue moved, name-only residue noted only; refuses running/system/package-manager/Hermes/Curfew/unsafe residue). Deterministic order (action rank, then id).
+- `journal.blood` — `~/Library/Application Support/Curfew/v2/journal.jsonl`, append-only JSONL with `seq, ts, kind ("intent"|"outcome"), entry_id, action, plan, result, verified`; `load_journal` (missing = empty; read/malformed/unknown-kind = unreadable → mutation stops), `append_record`, `unresolved` (count-matched intents without outcome), `journal_balanced`.
+- `fsops.blood` — live symlink resolver (`read_link` walk, 16-hop cap), `safe_target` + pure `resolved_refusal` (relative, `..`, protected set via `disk_protected_reason`, `allowed_root`), `canonical_ctx` (resolve home/temp_root/cwd, KI-21), `tree_bytes`/`tree_nodes`, `copy_tree` (recreates links, never follows), `remove_tree_no_follow` (unlinks links, `remove_tree` only on empty dirs), `move_path` (refuse existing dest; same-volume `rename`, else copy + verify bytes/nodes + remove).
+- `reap.blood` — `ident_of` (`/bin/ps -p PID -o lstart=,stat=,uid=,command=`), `enrich_reap` (refuses pid 1, self, ancestors, gone/zombie, non-caller uid), `terminate`: identity re-check (lstart + FNV-1a command hash + uid) → SIGTERM → wait up to 2 s → verify gone → only then SIGKILL → verify; `already-gone` idempotent; mismatch = refusal, never signalled.
+- `quarantine.blood` — `quarantine/<date>/<qid>/payload/<idx>_<basename>` + `manifest.json` (`id, created, reason, entries[{orig, stored, bytes, kind}]`); `quarantine_finish` resumable/idempotent (moves each orig; conflict on both-exist with different bytes; verifies all stored exist and origs gone); `restore_manifest` pre-flight (reserved origins refused, occupied destination = conflict, missing payload = failed) then moves back + `restored` marker.
+- `apply.blood` — `apply_plan`: load journal (unreadable stops everything), recover unresolved intents in reverse order, then per entry append intent → act → verify → append outcome; refusals close with `verified=false`; hard failures leave the intent open; `restore_by_id` (recovery first, not-found, already-restored no-op, conflict/refused exit path, failed leaves intent open); `uninstall_refusal` re-checks bundle rules and live running process at apply time.
+- `driver.blood` — `enrich_plan`, `summarize`, human `describe_plan`/`describe_apply`.
+`packages/curfew.cli/main.blood` — `curfew scan` unchanged + `curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]` and `curfew restore <id> [--json] [--store DIR]`; exit codes 0 ok, 1 warnings/incomplete or sweep failure, 2 not found, 4 invalid/refusal (incl. `--dry-run --yes`, unknown id/app, missing args), 5 unreadable fixture/journal. `package.lock` now locks `verify` for tests.
+Tests: `tests/exec_tests.blood` (8 tests), `tests/exec_property_tests.blood` (3 property tests), `tests/lifecycle_tests.blood` (`pkg/verify` model).
+
+### 2. Verification commands (real output)
+
+```text
+$ ~/.blood/bin/blood check
+ok: check
+
+$ ~/.blood/bin/blood test
+ok listed=0 picked=55 executed=24 passed=55 failed=0 skipped=0 refused=0 cached=31
+
+$ ~/.blood/bin/blood test -k property --seeds 0:64
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+# each property: pass cases=64 (7 properties: 4 existing + exec path safety, plan determinism, journal replay idempotency)
+
+$ ~/.blood/bin/blood test -k lifecycle
+curfew.tests.exec lifecycle model: pkg/verify explores Idle->Planned->Applying->Applied/Partial->Restored and Proved (depth 0, Direct) native
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0          # Proof.Proved, 95 states
+
+$ ~/.blood/bin/blood build curfew.main -o build/curfew
+ok: built curfew.main -> build/curfew
+```
+
+Full scaled run — `~/.hermes/profiles/builder/cache/scratch/m4a/verification.txt` and CLI e2e `e2e.py`/`e2e-output.txt` (python script builds a TempDir under `/var/folders`, plants `tmp/scratch`, `Library/Caches/uv`, `Applications/Calc.app`, `Library/Caches/com.example.calc`, `Library/Caches/Calc` and a corpus JSON with `home=<TempDir>/home`, runs the built binary; test data never leaves TempDir).
+
+```text
+$ python3 ~/.hermes/profiles/builder/cache/scratch/m4a/e2e.py
+$ curfew sweep --dry-run --fixtures <corpus> --store <tmp>/store
+sweep plan: 2 action(s): reap 0, reclaim 2, quarantine 0, uninstall 0; 9 B
+  Reclaim  d-temp  <tmp>/home/tmp/scratch  4 B  irreversible  rule=disk.temp_precedence
+  Reclaim  d-uv  <tmp>/home/Library/Caches/uv  5 B  irreversible  rule=disk.regenerable
+dry-run: no journal written (<tmp>/store/journal.jsonl)
+exit=0   # journal file absent; both files still present
+
+$ curfew sweep --dry-run --fixtures <corpus> --store <tmp>/store --id nope
+  refused: unknown id: nope
+exit=4
+
+$ curfew sweep --yes --fixtures <corpus> --store <tmp>/store
+sweep applied: 2 ok, 0 failed, 0 refused, 0 recovered
+  Reclaim  d-temp  deleted  verified=true
+  Reclaim  d-uv  deleted  verified=true
+exit=0
+journal lines:
+  {"seq": 1, "kind": "intent",  "entry_id": "d-temp", "action": "Reclaim", "result": "",        "verified": false}
+  {"seq": 2, "kind": "outcome", "entry_id": "d-temp", "action": "Reclaim", "result": "deleted", "verified": true}
+  {"seq": 3, "kind": "intent",  "entry_id": "d-uv",   "action": "Reclaim", "result": "",        "verified": false}
+  {"seq": 4, "kind": "outcome", "entry_id": "d-uv",   "action": "Reclaim", "result": "deleted", "verified": true}
+
+$ curfew sweep --yes --fixtures <corpus> --store <tmp>/store --app Calc
+sweep applied: 3 ok, 0 failed, 0 refused, 0 recovered   # d-temp/d-uv already-gone, app:Calc quarantined
+  Uninstall  app:Calc  quarantined  verified=true
+quarantine qid: 18f3cb2d37e98ea0-0000000000000009
+# bundle + bundle-id residue gone; name-only residue still present
+
+$ curfew restore <qid> --store <tmp>/store
+restore <qid>: restored
+  restored: <tmp>/home/Applications/Calc.app   (resolved /private/var/...)
+  restored: <tmp>/home/Library/Caches/com.example.calc/cache.bin
+exit=0
+$ curfew restore <qid> --store <tmp>/store
+restore <qid>: already-restored           exit=0    # journal lines stable at 12 (no new records)
+$ curfew restore <qid> --store <tmp>/store --json
+{"Id":"<qid>","Result":"already-restored","AlreadyRestored":true,"Paths":[],"Errors":[],"Notes":[]}
+
+# conflict: quarantine again, occupy the original bundle path -> exit 4, file not overwritten
+restore <qid2>: conflict:destination exists: <tmp>/home/Applications/Calc.app   exit=4
+$ curfew restore no-such-id --store <tmp>/store      -> exit=2 (no such quarantine id)
+$ curfew sweep --yes --fixtures <corpus2> --store <store2 with garbage journal.jsonl>
+  error: journal unreadable: malformed line (<store2>/journal.jsonl)   exit=5; planted file untouched
+$ curfew sweep --dry-run --yes --fixtures <corpus>   -> usage, exit=4
+$ curfew bogus                                       -> usage, exit=4
+journal leaked no file contents (grep of plistdata/cache123/nameonly/aaaa/bbbbb over journal.jsonl: none)
+E2E OK
+```
+
+Real-machine store untouched: `ls "$HOME/Library/Application Support/Curfew/v2"` → `No such file or directory` (no journal/quarantine created outside TempDir).
+
+### 3. Test map (55 tests total; 12 new: 8 exec + 3 property + 1 lifecycle)
+
+- `tests/exec_tests.blood`: dry-run plan writes no journal + apply journal intent-before-outcome (seq 1..4, verified, no file contents) + second apply idempotent (`already-gone`); unreadable journal stops mutation; kill-mid-run (2 intents written, no outcomes) replayed in reverse order (`disk:q2` outcome before `disk:q1`), manifests written, second run recovers 0; restore returns every path / second restore no-op with stable journal / occupied destination conflict / unknown id not-found; reap identity (wrong lstart refused, wrong command hash refused, uncaptured identity refused, pid 1/self/ancestor refused) then SIGTERM terminates planted `/bin/sleep` and second terminate = `already-gone`; protected set refusals (`~/.hermes`, Curfew store, `.git`, current cwd, `.ssh`, outside roots, `/System`, `..`), default plan excludes protected facts, symlink escape refused, symlink inside a deleted tree unlinked without following; uninstall eligibility refusals (running, Hermes protected, system, Homebrew, unsafe residue, unknown) + quarantine/restore of bundle + certain residue with name-only residue untouched, forced protected/system bundle refusal; explicit Review `build_stale` id quarantined while default excludes it, unknown id refused.
+- `tests/exec_property_tests.blood` (seeded `std.Tape`, 8 seeds default / 64 verified): path safety never admits dotdot/protected/outside; plan determinism (byte-identical plan, canonical action-rank/id order, default only Reclaim with allowed rules); journal replay idempotency (unresolved count = intents − outcomes, closing all leaves none open and balanced).
+- `tests/lifecycle_tests.blood`: `verify.Model` over `Idle→Planned→Applying→Applied/Partial→Restored`; invariants no outcome without intent, no delete without intent, no double apply, restore loses nothing, restored == quarantined, recovery-before-restore; `try_explore` → `Proved` (95 states). Two model findings fixed in the model: restore requires open == 0 (mirrors `restore_by_id` recovery-first, KI-24) and failure counter bounded at 2 to keep the space finite.
+
+### 4. Gaps and KIs (all recorded in `docs/known-issues.md`)
+
+- KI-21 (Medium, fixed): live resolved paths (`/private/var/...`) vs unresolved ctx roots (`/var/...`) made every fixture apply refuse `outside allowed roots`; `canonical_ctx` fixes `safe_target`/bundle/restore checks. No in-repo test under a symlinked temp root (e2e script covers it).
+- KI-22 (Low): fixture plans skip live reap identity capture (preview only); reap identity proven with a real spawned child in unit tests.
+- KI-23 (Low): `Fs.remove_tree` only used on empty dirs; own no-follow delete/copy tested.
+- KI-24 (Low): restore conflict/refusal closes its intent with verified=false; hard failure leaves it open; recovery-before-restore.
+- KI-25 (Low): real-scan `sweep` (even dry-run) runs the scanner and writes the rescan cache (pre-existing KI-13); dry-run real-Mac run not performed (evidence is fixtures + TempDir e2e).
+- KI-26 (Low): default selection excludes Review/Quarantine and apps; certain-only residue; no select-all/review flag in M4a.
+- KI-27 (Low): `--store DIR` test/QA override outside spec CLI; `restore` does not scan, minimal ctx from `$HOME`.
+- KI-28 (Low): pkg/verify model is an abstract lifecycle (95 states), not a filesystem/journal model; filesystem semantics covered by tests.
+- KI-29 (Low): `blood lint` advice only on `curfew.exec` (needless_clone/PlanSummary Copy), no errors.
+- KI-30 (Low): exit code 1 (incomplete scan / failed sweep action) and a failing apply that leaves its intent open are not exercised end-to-end; recovery is tested via pre-written unresolved intents. Exit codes e2e-exercised: 0, 2, 4, 5.
+- No UI/M4b/M5 edits, no witness, no real-machine mutation, no root/network/Jev, no contract/mockup changes, no secrets.
+- Deviation to report: added `--store DIR` flag and `restore` does not scan; fixture plans skip identity enrichment; `curfew sweep --yes --fixtures` on a Reap entry would refuse at apply (no live pid).
+- Files: new `packages/curfew.exec/{package,util,plan,journal,fsops,reap,quarantine,apply,driver}.blood`; changed `workspace.blood`, `packages/curfew.cli/{package,main}.blood`, `tests/{package,helpers,exec_tests,exec_property_tests,lifecycle_tests}.blood`, `package.lock`, `docs/known-issues.md` (KI-21..29); probe/e2e scripts under `~/.hermes/profiles/builder/cache/scratch/m4a/`.
