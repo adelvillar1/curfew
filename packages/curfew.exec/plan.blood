@@ -57,7 +57,7 @@ pub fn action_name(a: curfew.model.Action) -> str {
     }
 }
 
-fn action_rank(a: curfew.model.Action) -> u64 {
+pub fn action_rank(a: curfew.model.Action) -> u64 {
     match a {
         .Reap => 0u64,
         .Reclaim => 1u64,

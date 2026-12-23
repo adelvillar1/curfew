@@ -1,0 +1,122 @@
+/// Seeded property tests (std.Tape) for curfew.exec: path safety, plan
+/// determinism, and journal replay idempotency. Pure (no filesystem I/O).
+namespace curfew.tests
+
+test "property: exec path safety never admits a dotdot, protected or outside-root target" (seed: u64, mut random: std.Tape) {
+    let ctx = base_ctx()
+    let roots = [
+        "/tmp", "/var/tmp", "/Users/owner/.cache", "/Users/owner/Library/Caches",
+        "/Users/owner/Projects", "/Users/owner/.hermes", "/Users/owner/Library/Application Support/Curfew",
+        "/System", "/usr", "/Users/owner/.ssh", "/Users/owner/Projects/curfew/.git", "/opt/other",
+    ]
+    let pool = ["a", "b", "..", ".", "", "sub", "x", ".git", ".hermes"]
+    let ri: u64 = random.pick(12)
+    let root = roots[ri]
+    let segs = Vec.new<str>()
+    let n: u64 = random.pick(4)
+    for _i in 0..n {
+        let k: u64 = random.pick(9)
+        segs.push(pool[k].clone())
+    }
+    let rel = std.text.join(segs, "/")
+    let path = if rel == "" { root.clone() } else { "${root}/${rel}" }
+    let why = curfew.exec.resolved_refusal(path.clone(), ctx.clone())
+    if why == "" {
+        assert !curfew.model.has_dotdot(path.clone())
+        assert path.starts_with("/")
+        assert curfew.model.allowed_root(path.clone(), ctx.clone())
+        assert curfew.model.disk_protected_reason(path.clone(), ctx.clone(), false, []).len() == 0u64
+        assert curfew.model.path_is_safe(path.clone(), ctx.clone())
+    }
+    // Explicit protected/outside targets are always refused.
+    let bad = [
+        "/Users/owner/.hermes/cache/x", "/Users/owner/Library/Application Support/Curfew/v2/journal.jsonl",
+        "/System/Library/x", "/usr/bin/x", "/Users/owner/.ssh/id_rsa", "/Users/owner/Projects/curfew/src/a",
+        "/Users/owner/Projects/curfew/.git/config", "/opt/other/file", "/etc/passwd",
+    ]
+    let bi: u64 = random.pick(9)
+    assert curfew.exec.resolved_refusal(bad[bi].clone(), ctx.clone()).len() > 0u64
+    assert curfew.exec.resolved_refusal("/relative/path".clone(), ctx.clone()).len() > 0u64
+}
+
+test "property: exec plan determinism (same report gives byte-identical plan in canonical order)" (seed: u64, mut random: std.Tape) {
+    let ctx = base_ctx()
+    let labels = ["", "uv-cache", "pnpm", "node-compile-cache", "build-output", "worktree", "browser-cache"]
+    let dirs = [
+        "/Users/owner/Library/Caches/uv", "/Users/owner/.cache/uv", "/Users/owner/.npm",
+        "/Users/owner/Library/pnpm", "/tmp/scratch", "/Users/owner/Projects/other/out",
+        "/Users/owner/.cache/other", "/Users/owner/Library/Caches/com.x.mystery",
+    ]
+    let disk = Vec.new<curfew.model.DiskFact>()
+    let n: u64 = random.pick(10)
+    for i in 0..n {
+        let di: u64 = random.pick(8)
+        let li: u64 = random.pick(7)
+        let bytes: u64 = random.pick(1000000)
+        disk.push(curfew.model.DiskFact {
+            id: "d${i}".clone(), path: dirs[di].clone(), bytes, age_secs: 300000u64, label: labels[li].clone(),
+        })
+    }
+    let report = curfew.model.build_report(curfew.model.Corpus { meta: corpus_meta("/Users/owner".clone()), disk: disk.clone() })
+    let p1 = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection {})
+    let p2 = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection {})
+    assert std.json.encode(p1.clone()) == std.json.encode(p2.clone())
+    // canonical order: action rank then id, ids unique
+    let prev_rank = 0u64
+    let prev_id = "".clone()
+    for e in p1.entries {
+        let r = curfew.exec.action_rank(e.action)
+        assert r >= prev_rank
+        if r == prev_rank && prev_id != "" {
+            let c = std.text.cmp(prev_id.clone(), e.id.clone())
+            assert !(c is .Greater)
+            assert prev_id != e.id
+        }
+        prev_rank = r
+        prev_id = e.id.clone()
+    }
+    // Default plan only ever offers Reclaim (Clear now/Regenerable) entries.
+    for e in p1.entries {
+        assert e.action is .Reclaim
+        assert curfew.exec.reclaim_allowed(e.rule.clone())
+        assert !curfew.model.has_dotdot(e.target.clone())
+    }
+}
+
+test "property: exec journal replay is idempotent (closing unresolved intents leaves nothing open)" (seed: u64, mut random: std.Tape) {
+    let nint: u64 = 1u64 + random.pick(6)
+    let k: u64 = random.pick(nint + 1u64)
+    let records = Vec.new<curfew.exec.JournalRecord>()
+    let seq = 1u64
+    for i in 0..nint {
+        records.push(curfew.exec.JournalRecord {
+            seq, ts: 1000u64 + seq, kind: "intent".clone(), entry_id: "e${i}".clone(),
+            action: "Reclaim".clone(), plan: "{}".clone(), result: "".clone(), verified: false,
+        })
+        seq = seq + 1u64
+    }
+    for i in 0..k {
+        records.push(curfew.exec.JournalRecord {
+            seq, ts: 1000u64 + seq, kind: "outcome".clone(), entry_id: "e${i}".clone(),
+            action: "Reclaim".clone(), plan: "{}".clone(), result: "deleted".clone(), verified: true,
+        })
+        seq = seq + 1u64
+    }
+    assert curfew.exec.journal_balanced(records.clone())
+    let open = curfew.exec.unresolved(records.clone())
+    assert open.len() == nint - k
+    // Replaying each unresolved intent (appending an outcome) closes everything.
+    let closed = records.clone()
+    let s2 = seq
+    for r in open {
+        closed.push(curfew.exec.JournalRecord {
+            seq: s2, ts: 2000u64 + s2, kind: "outcome".clone(), entry_id: r.entry_id.clone(),
+            action: "Reclaim".clone(), plan: "{}".clone(), result: "recovered".clone(), verified: true,
+        })
+        s2 = s2 + 1u64
+    }
+    assert curfew.exec.unresolved(closed.clone()).len() == 0u64
+    assert curfew.exec.journal_balanced(closed.clone())
+    // A second replay on the closed journal appends nothing and stays closed.
+    assert curfew.exec.unresolved(closed.clone()).len() == 0u64
+}
