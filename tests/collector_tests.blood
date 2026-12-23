@@ -462,3 +462,86 @@ test "KI-9: read-only holder stays Regenerable/selectable; write holder carves h
         assert gone_item.verdict is .Keep && gone_item.rule == "disk.protected:live-held"
     }
 }
+
+test "KI-66: >16 write-held paths group into parent-subtree Keep rows; >16 distinct groups still fall back whole-root" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ki66-group")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let root = "${base}/.cache/firefox"
+        let roots = Vec.new<curfew.scan.FactRoot>()
+        roots.push(curfew.scan.FactRoot { id: "disk-ff".clone(), path: root.clone(), label: "browser-cache".clone() })
+        let m = curfew.scan.DiskMeasure {}
+        m.measured.push(curfew.scan.Measured { key: "disk-ff".clone(), path: root.clone(), kb: 100u64, ok: true })
+        let owners = Map.new<str, str>()
+
+        // 20 held files in 2 parent dirs (profile-a, profile-b): groups must fit <=16.
+        let lf_text = "p900\ncFirefox\n"
+        let n = 0u64
+        for i in 0..10u64 {
+            let a = "${root}/profile-a/entry${i}.lock"
+            let b = "${root}/profile-b/entry${i}.lock"
+            plant(a.clone(), "x")
+            plant(b.clone(), "y")
+            lf_text = "${lf_text}f${n}\naw\nn${a}\n"
+            n += 1u64
+            lf_text = "${lf_text}f${n}\naw\nn${b}\n"
+            n += 1u64
+        }
+        let lf = curfew.scan.parse_lsof_files(lf_text.clone())
+        assert lf.names.len() == 20u64 && lf.owners.len() == 20u64
+        let held_roots = curfew.scan.held_measure_roots(roots.clone(), lf.clone())
+        assert held_roots.len() == 2u64
+        assert held_roots[0].path == "${root}/profile-a"
+        assert held_roots[1].path == "${root}/profile-b"
+        let held_kb = Map.new<str, u64>()
+        held_kb.insert("${root}/profile-a".clone(), 4u64)
+        held_kb.insert("${root}/profile-b".clone(), 6u64)
+        let facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, lf.clone(), owners.clone(), held_kb)
+        assert facts.len() == 3u64
+        assert facts[0].id == "disk-ff" && !facts[0].live_held
+        assert facts[0].bytes == 90u64 * 1024u64
+        assert facts[0].held_paths.len() == 2u64
+        assert facts[0].held_paths.contains("${root}/profile-a".clone())
+        assert facts[0].held_paths.contains("${root}/profile-b".clone())
+        assert facts[1].id == "disk-ff:held:0" && facts[1].path == "${root}/profile-a"
+        assert facts[1].live_held && facts[1].bytes == 4u64 * 1024u64
+        assert facts[1].write_holders.len() == 1u64 && facts[1].write_holders[0] == 900u32
+        assert facts[2].id == "disk-ff:held:1" && facts[2].path == "${root}/profile-b"
+        assert facts[2].live_held && facts[2].bytes == 6u64 * 1024u64
+        let rep = curfew.model.build_report(curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: facts })
+        let root_item = need_item(rep.clone(), "disk-ff")?
+        assert root_item.verdict is .Regenerable && root_item.rule == "disk.regenerable"
+        assert root_item.evidence.held_paths.len() == 2u64
+        let g0 = need_item(rep.clone(), "disk-ff:held:0")?
+        assert g0.verdict is .Keep && g0.rule == "disk.protected:live-held"
+        assert g0.evidence.note.contains("held open write by pid 900")
+        assert g0.evidence.note.contains("${root}/profile-a")
+        let g1 = need_item(rep, "disk-ff:held:1")?
+        assert g1.verdict is .Keep && g1.rule == "disk.protected:live-held"
+        assert g1.evidence.note.contains("${root}/profile-b")
+
+        // 17 distinct parent groups cannot coalesce under the root -> whole-root fallback.
+        let root2 = "${base}/.cache/many"
+        let roots2 = Vec.new<curfew.scan.FactRoot>()
+        roots2.push(curfew.scan.FactRoot { id: "disk-many".clone(), path: root2.clone(), label: "many".clone() })
+        let m2 = curfew.scan.DiskMeasure {}
+        m2.measured.push(curfew.scan.Measured { key: "disk-many".clone(), path: root2.clone(), kb: 50u64, ok: true })
+        let lf2_text = "p901\ncMany\n"
+        for i in 0..17u64 {
+            let p = "${root2}/g${i}/held.lock"
+            plant(p.clone(), "x")
+            lf2_text = "${lf2_text}f${i}\naw\nn${p}\n"
+        }
+        let lf2 = curfew.scan.parse_lsof_files(lf2_text.clone())
+        assert lf2.names.len() == 17u64
+        assert curfew.scan.held_measure_roots(roots2.clone(), lf2.clone()).len() == 0u64
+        let facts2 = curfew.scan.disk_facts(roots2.clone(), m2.clone(), 1000000u64, lf2, Map.new<str, str>(), Map.new<str, u64>())
+        assert facts2.len() == 1u64
+        assert facts2[0].live_held && facts2[0].bytes == 50u64 * 1024u64
+        assert facts2[0].held_paths.len() == 16u64
+        let rep2 = curfew.model.build_report(curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: facts2 })
+        let many_item = need_item(rep2, "disk-many")?
+        assert many_item.verdict is .Keep && many_item.rule == "disk.protected:live-held"
+    }
+}

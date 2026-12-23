@@ -678,3 +678,35 @@ test "exec: read-only target dir hard failure leaves the intent open; recovery c
         assert jl2.records[1].result == "recovered:deleted" && jl2.records[1].verified
     }
 }
+
+test "KI-66: safe-delete with grouped held_paths preserves all held files in the group subtrees" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ki66-groupsdel")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        let root = "${base}/tmp/firefox-cache"
+        let ga = "${root}/profile-a"
+        let gb = "${root}/profile-b"
+        plant("${ga}/entry0.lock".clone(), "a0")
+        plant("${ga}/entry1.lock".clone(), "a1")
+        plant("${gb}/entry0.lock".clone(), "b0")
+        plant("${gb}/entry1.lock".clone(), "b1")
+        plant("${root}/junk.txt".clone(), "junk")
+        let helds = Vec.new<str>()
+        helds.push(ga.clone())
+        helds.push(gb.clone())
+        let entry = curfew.exec.PlanEntry {
+            id: "disk:ff".clone(), action: .Reclaim, target: root.clone(), bytes: 5u64,
+            reversible: false, rule: "disk.regenerable".clone(), held_paths: helds,
+        }
+        let o = curfew.exec.do_reclaim(entry, ctx.clone())
+        assert o.ok && o.verified
+        assert o.result == "deleted-siblings-kept-held"
+        assert curfew.exec.lexists("${ga}/entry0.lock".clone())
+        assert curfew.exec.lexists("${ga}/entry1.lock".clone())
+        assert curfew.exec.lexists("${gb}/entry0.lock".clone())
+        assert curfew.exec.lexists("${gb}/entry1.lock".clone())
+        assert !curfew.exec.lexists("${root}/junk.txt".clone())
+    }
+}

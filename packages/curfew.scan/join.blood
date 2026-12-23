@@ -90,12 +90,14 @@ pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles,
         let owner = match session_owner.lookup(r.id.clone()) { .Some(v) => v.clone(), .None => r.owner.clone() }
         let root_bytes = kb * 1024u64
         let scoped = scoped_held_paths(r.path.clone(), hs.write_paths.clone())
+        let carve = carve_paths(r.path.clone(), scoped.clone())
         let whole = hs.write_pids.len() > 0u64
-            && (scoped.len() == 0u64 || scoped.len() > 16u64 || scoped.contains(r.path.clone()))
+            && (scoped.len() == 0u64 || carve.len() == 0u64 || carve.len() > 16u64 || carve.contains(r.path.clone()))
         if hs.write_pids.len() == 0u64 || whole {
             // No write intent: normal root, read holders advisory. Whole-root fallback
-            // (write intent with no scoped existing path, path == root, or >16 subtrees):
-            // keep the root Keep rather than delete an unscoped held subtree.
+            // (write intent with no scoped existing path, path == root, or held paths
+            // that still cannot fit 16 subtree groups under the root): keep the root
+            // Keep rather than delete an unscoped held subtree.
             out.push(curfew.model.DiskFact {
                 id: r.id.clone(),
                 path: r.path.clone(),
@@ -116,20 +118,29 @@ pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles,
             })
             continue
         }
-        // Carve the write-held paths out as Keep rows; the rest of the root stays
-        // reclaimable and the root item carries held_paths so safe-delete preserves them.
+        // Carve the write-held paths (or their parent-subtree groups when >16 paths)
+        // out as Keep rows; the rest of the root stays reclaimable and the root item
+        // carries those paths as held_paths so safe-delete preserves them.
         let carved_rows = Vec.new<curfew.model.DiskFact>()
         let carved_bytes = 0u64
         let i = 0u64
-        for p in scoped {
+        for p in carve {
             let pkb = held_kb.lookup(p.clone()) ?? 0u64
             let (pmtime, plen) = lstat_secs(p.clone())
             let pbytes = pkb * 1024u64
             if pbytes == 0u64 && plen > 0u64 { pbytes = plen }
-            let pholders = match hs.write_path_pids.lookup(p.clone()) {
-                .Some(v) => v.clone(),
-                .None => hs.write_pids.clone(),
+            let pholders = Vec.new<u32>()
+            for op in scoped.clone() {
+                if curfew.model.path_under(op.clone(), p.clone()) {
+                    match hs.write_path_pids.lookup(op.clone()) {
+                        .Some(v) => {
+                            for pid in v { if pid > 0u32 && !pholders.contains(pid) { pholders.push(pid) } }
+                        }
+                        .None => ()
+                    }
+                }
             }
+            if pholders.len() == 0u64 { pholders = hs.write_pids.clone() }
             carved_bytes += pbytes
             carved_rows.push(curfew.model.DiskFact {
                 id: "${r.id}:held:${i}",
@@ -166,7 +177,7 @@ pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles,
             file_holders: holders,
             write_holders: hs.write_pids.clone(),
             read_holders: hs.read_pids.clone(),
-            held_paths: scoped.clone(),
+            held_paths: carve.clone(),
             is_symlink: false,
             symlink_target: "".clone(),
         })
@@ -186,6 +197,85 @@ fn capped_paths(paths: Vec<str>, max: u64) -> Vec<str> {
 
 fn path_exists_scan(path: str) -> bool needs { std.sys.Fs } {
     try { let _ = std.sys.Fs.lstat(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Parent directory of an absolute path (`/a/b` -> `/a`; `/a` -> `/`).
+fn parent_dir(path: str) -> str {
+    let n = path.len()
+    loop (k: u64 = n) {
+        if k == 0u64 { break path.clone() }
+        if path.byte(k - 1u64) == 47u8 {
+            if k <= 1u64 { break "/".clone() }
+            break path[0u64..k - 1u64].clone()
+        }
+        continue(k - 1u64)
+    }
+}
+
+/// Deduplicate path groups, keeping the shallowest breadth (an ancestor covers
+/// its descendants).
+fn coalesce_paths(paths: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in paths {
+        if out.contains(p.clone()) { continue }
+        let kept = Vec.new<str>()
+        for q in out {
+            if !curfew.model.path_under(q.clone(), p.clone()) { kept.push(q.clone()) }
+        }
+        out = kept
+        out.push(p.clone())
+    }
+    out
+}
+
+/// Paths to carve for a root's write-held subtrees (KI-9). Up to 16 scoped paths
+/// are carved as-is; more than 16 are grouped by their nearest existing parent
+/// directory under the root (climbing until the groups fit 16 rows) so one root
+/// with many held files stays subtree-scoped instead of falling back whole-root
+/// (KI-66). Returns `[root]` when no grouping strictly under the root fits.
+fn carve_paths(root: str, scoped: Vec<str>) -> Vec<str> {
+    if scoped.len() <= 16u64 { return scoped.clone() }
+    let cur = Vec.new<str>()
+    for p in scoped.clone() {
+        if p == root {
+            let one = Vec.new<str>()
+            one.push(root.clone())
+            return one
+        }
+        let d = parent_dir(p.clone())
+        if d == root || !curfew.model.path_under(d.clone(), root.clone()) {
+            cur.push(p.clone())
+        } else {
+            cur.push(d.clone())
+        }
+    }
+    let groups = coalesce_paths(cur)
+    loop (i: u64 = 0u64) {
+        if groups.len() <= 16u64 { break groups }
+        if i >= 64u64 {
+            let one = Vec.new<str>()
+            one.push(root.clone())
+            break one
+        }
+        let next = Vec.new<str>()
+        let changed = false
+        for g in groups {
+            let pd = parent_dir(g.clone())
+            if pd != g && pd != root && curfew.model.path_under(pd.clone(), root.clone()) {
+                next.push(pd.clone())
+                changed = true
+            } else {
+                next.push(g.clone())
+            }
+        }
+        if !changed {
+            let one = Vec.new<str>()
+            one.push(root.clone())
+            break one
+        }
+        groups = coalesce_paths(next)
+        continue(i + 1u64)
+    }
 }
 
 /// Existing write-held paths under a root, coalesced to the smallest subtrees
@@ -230,9 +320,11 @@ pub fn held_measure_roots(roots: Vec<FactRoot>, lf: LsofFiles) -> Vec<DiskRoot> 
         }
         if paths.len() == 0u64 { continue }
         let scoped = scoped_held_paths(r.path.clone(), paths)
-        if scoped.len() == 0u64 || scoped.len() > 16u64 || scoped.contains(r.path.clone()) { continue }
+        if scoped.len() == 0u64 { continue }
+        let carve = carve_paths(r.path.clone(), scoped)
+        if carve.len() == 0u64 || carve.len() > 16u64 || carve.contains(r.path.clone()) { continue }
         let i = 0u64
-        for p in scoped {
+        for p in carve {
             out.push(DiskRoot { key: "held:${r.id}:${i}", path: p.clone(), label: "" })
             i += 1u64
         }
