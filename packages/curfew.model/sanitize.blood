@@ -1,0 +1,109 @@
+/// Shared output sanitizer (spec §5.11, C11, KI-39).
+/// Escapes C0/C1/DEL and hidden Unicode (zero-width, bidi controls, line and
+/// paragraph separators) and caps absurd lengths. Clean text passes through
+/// unchanged, so every JSON golden stays byte-identical. Output is safe for a
+/// terminal (no escape sequences) and for JSON (the escape text is plain ASCII).
+namespace curfew.model
+
+/// Cap for one command/path field. PIDs are never part of this text.
+pub const SANITIZE_MAX_TEXT: u64 = 512
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+fn hex_digit(v: u8) -> str {
+    HEX[(v & 15u8).to_u64()].clone()
+}
+
+/// `\xNN` for a raw byte (C0, DEL, invalid UTF-8 byte).
+fn esc_byte(b: u8) -> str {
+    "\\x${hex_digit(b >> 4u8)}${hex_digit(b)}"
+}
+
+/// `\uXXXX` for a code point (C1, zero-width, bidi, separators).
+fn esc_cp(cp: u32) -> str {
+    "\\u${hex_digit((cp >> 12u32).to_u8())}${hex_digit((cp >> 8u32).to_u8())}${hex_digit((cp >> 4u32).to_u8())}${hex_digit(cp.to_u8())}"
+}
+
+fn is_cont(b: u8) -> bool {
+    b >= 0x80u8 && b <= 0xBFu8
+}
+
+/// Decode one UTF-8 code point at byte `i`: (code point, byte width).
+/// An invalid byte returns (0x110000, 1) so the caller escapes it as `\xNN`.
+fn decode_at(s: str, i: u64) -> (u32, u64) {
+    let n = s.len()
+    let b0 = s.byte(i)
+    if b0 < 0x80u8 { return (b0.to_u32(), 1u64) }
+    if b0 >= 0xC2u8 && b0 <= 0xDFu8 && i + 1u64 < n && is_cont(s.byte(i + 1u64)) {
+        let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | ((s.byte(i + 1u64) & 0x3Fu8).to_u32())
+        return (cp, 2u64)
+    }
+    if b0 >= 0xE0u8 && b0 <= 0xEFu8 && i + 2u64 < n && is_cont(s.byte(i + 1u64)) && is_cont(s.byte(i + 2u64)) {
+        let cp = ((b0 & 0x0Fu8).to_u32() << 12u32)
+            | ((s.byte(i + 1u64) & 0x3Fu8).to_u32() << 6u32)
+            | ((s.byte(i + 2u64) & 0x3Fu8).to_u32())
+        return (cp, 3u64)
+    }
+    if b0 >= 0xF0u8 && b0 <= 0xF4u8 && i + 3u64 < n && is_cont(s.byte(i + 1u64)) && is_cont(s.byte(i + 2u64)) && is_cont(s.byte(i + 3u64)) {
+        let cp = ((b0 & 0x07u8).to_u32() << 18u32)
+            | ((s.byte(i + 1u64) & 0x3Fu8).to_u32() << 12u32)
+            | ((s.byte(i + 2u64) & 0x3Fu8).to_u32() << 6u32)
+            | ((s.byte(i + 3u64) & 0x3Fu8).to_u32())
+        return (cp, 4u64)
+    }
+    (0x110000u32, 1u64)
+}
+
+/// C1 controls, DEL-adjacent C0 handled by the byte branch; hidden Unicode:
+/// zero-width, bidi controls/isolates, line/paragraph separators, BOM, soft
+/// hyphen (invisible), Mongolian vowel separator, interlinear annotations.
+fn hidden_cp(cp: u32) -> bool {
+    if cp >= 0x80u32 && cp <= 0x9Fu32 { return true }
+    if cp == 0xADu32 || cp == 0x61Cu32 || cp == 0x180Eu32 || cp == 0xFEFFu32 { return true }
+    if cp >= 0x200Bu32 && cp <= 0x200Fu32 { return true }
+    if cp >= 0x202Au32 && cp <= 0x202Eu32 { return true }
+    if cp == 0x2028u32 || cp == 0x2029u32 { return true }
+    if cp >= 0x2060u32 && cp <= 0x2064u32 { return true }
+    if cp >= 0x2066u32 && cp <= 0x2069u32 { return true }
+    cp >= 0xFFF9u32 && cp <= 0xFFFBu32
+}
+
+/// Escape then cap. Idempotent: the escaped text contains no control or hidden
+/// character and is at most `max` bytes, so a second pass returns it unchanged.
+pub fn sanitize_max(s: str, max: u64) -> str {
+    let out = ""
+    let seg = 0u64
+    let n = s.len()
+    let at = 0u64
+    while at < n && out.len() < max {
+        let (cp, w) = decode_at(s, at)
+        if cp <= 0x1Fu32 || cp == 0x7Fu32 {
+            if at > seg { out = "${out}${s[seg..at]}" }
+            out = "${out}${esc_byte(cp.to_u8())}"
+            at += 1u64
+            seg = at
+        } else if cp == 0x110000u32 {
+            if at > seg { out = "${out}${s[seg..at]}" }
+            out = "${out}${esc_byte(s.byte(at))}"
+            at += 1u64
+            seg = at
+        } else if hidden_cp(cp) {
+            if at > seg { out = "${out}${s[seg..at]}" }
+            out = "${out}${esc_cp(cp)}"
+            at += w
+            seg = at
+        } else {
+            at += w
+        }
+    }
+    if at >= n && seg < n { out = "${out}${s[seg..n]}" }
+    if out.len() <= max { return out.clone() }
+    if max < 4u64 { return out[0u64..max].clone() }
+    let cut = std.text.floor_char_boundary(out.clone(), max - 3u64)
+    "${out[0u64..cut]}..."
+}
+
+/// Terminal- and JSON-safe text with the default cap.
+pub fn sanitize_text(s: str) -> str {
+    sanitize_max(s.clone(), SANITIZE_MAX_TEXT)
+}

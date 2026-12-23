@@ -2,9 +2,10 @@
 /// records only — no disk walk, no worktree or session facts, no mutation.
 namespace curfew.scan
 
-/// Light corpus for `why`: one ps snapshot, one lsof pass, launchd list/print,
-/// port facts and app records. The disk walk that `scan` does is skipped.
-pub fn collect_why() -> curfew.model.Corpus needs {
+/// Light corpus for `why` and `all`: one ps snapshot, one lsof pass, launchd
+/// list/print, port facts and app records. The disk walk that `scan` does is
+/// skipped. `version` labels the collector generation in the report.
+pub fn collect_light(version: str) -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
 } {
     let now = now_secs()
@@ -25,7 +26,7 @@ pub fn collect_why() -> curfew.model.Corpus needs {
         meta: curfew.model.ScanMeta {
             captured_at: now,
             hostname: host,
-            version: "2.0.0-m5a1".clone(),
+            version: version.clone(),
             booted_at: c.booted,
             home: home.clone(),
             caller_uid: uid,
@@ -49,6 +50,21 @@ pub fn collect_why() -> curfew.model.Corpus needs {
         apps: apps,
         symlinks: Vec.new<curfew.model.SymlinkFact>(),
     }
+}
+
+/// `curfew why` corpus (M5a1 generation label).
+pub fn collect_why() -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
+} {
+    collect_light("2.0.0-m5a1".clone())
+}
+
+/// `curfew all` corpus: the same light collector, labelled with the `all`
+/// generation. No disk walk, no mutations.
+pub fn collect_all() -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
+} {
+    collect_light("2.0.0-m5a2".clone())
 }
 
 /// Live file-holder query for `curfew why --file <path>`: `lsof -nP -F pcn --

@@ -1,0 +1,147 @@
+/// Human rendering for `curfew all` (grouped list, --short, --tree, --summary,
+/// --summary --tree). Rows come sanitized from curfew.model (`all_rows_safe`),
+/// so every string here is already terminal-safe; rendering repeats the
+/// sanitizer at its own interpolation points.
+namespace curfew.cli
+
+fn warn_flag(r: curfew.model.AllProcessRow) -> str {
+    if r.warnings.len() == 0u64 { return "".clone() }
+    "  warnings: ${std.text.join(r.warnings.clone(), ",")}".clone()
+}
+
+fn join_sources(xs: Vec<str>) -> str {
+    std.text.join(xs, ",")
+}
+
+fn join_pids(xs: Vec<u32>) -> str {
+    let s = ""
+    for p in xs {
+        if s == "" { s = "${p}" } else { s = "${s},${p}" }
+    }
+    s
+}
+
+/// One-line description of the filters that produced the list.
+pub fn filters_note(f: curfew.model.AllFilters) -> str {
+    let parts = Vec.new<str>()
+    if f.sources.len() > 0u64 { parts.push("source=${join_sources(f.sources.clone())}".clone()) }
+    if f.listening { parts.push("listening".clone()) }
+    if f.warnings_only { parts.push("warnings".clone()) }
+    if f.since_raw != "" { parts.push("since=${f.since_raw}".clone()) }
+    if f.parents.len() > 0u64 { parts.push("parent=${join_pids(f.parents.clone())}".clone()) }
+    if parts.len() == 0u64 { return "none".clone() }
+    std.text.join(parts, " ")
+}
+
+fn header_line(rows: u64, roster: u64, f: curfew.model.AllFilters, mode: str) -> str {
+    "all${mode}: ${rows} process(es) matched of ${roster} — filters: ${filters_note(f.clone())}".clone()
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width { return s.clone() }
+    let pad = std.text.repeat(" ", width - s.len())
+    "${s}${pad}"
+}
+
+fn warning_rows(rows: Vec<curfew.model.AllProcessRow>) -> u64 {
+    let n = 0u64
+    for r in rows { if r.warnings.len() > 0u64 { n += 1u64 } }
+    n
+}
+
+fn footer(rows: Vec<curfew.model.AllProcessRow>, roster: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("Processes   : ${rows.len()} matched of ${roster}".clone())
+    out.push("Warnings    : ${warning_rows(rows.clone())} process(es) with warnings (curfew all --warnings)".clone())
+    out
+}
+
+fn forest_lines(mut out: Vec<str>, nodes: Vec<curfew.model.AllNode>, rows: Vec<curfew.model.AllProcessRow>, indent: str) {
+    for n in nodes {
+        let broke = false
+        for r in rows.clone() {
+            if r.pid == n.pid && r.parent_exited { broke = true }
+        }
+        if broke { out.push("${indent}? (original parent exited)".clone()) }
+        let warn_text = if n.warnings.len() == 0u64 {
+            "".clone()
+        } else {
+            "  warnings: ${std.text.join(n.warnings.clone(), ",")}".clone()
+        }
+        out.push("${indent}  ${n.pid}  ${n.command}  [${n.source}]${warn_text}".clone())
+        forest_lines(mut out, n.children.clone(), rows.clone(), "${indent}  ".clone())
+    }
+}
+
+/// Default mode: the matched processes grouped by source kind, one row each.
+pub fn render_list(rows: Vec<curfew.model.AllProcessRow>, roster: u64, f: curfew.model.AllFilters) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(header_line(rows.len(), roster, f, "".clone()))
+    if rows.len() == 0u64 {
+        out.push("no process matches these filters".clone())
+        out.push("".clone())
+    }
+    for kind in curfew.model.ALL_SOURCE_KINDS {
+        let n = 0u64
+        for r in rows.clone() { if r.source == kind { n += 1u64 } }
+        if n == 0u64 { continue }
+        out.push("${kind} · ${n} process(es)".clone())
+        for r in rows.clone() {
+            if r.source == kind {
+                out.push("  ${r.pid}  ${r.command}  [${r.verdict} ${r.rule}]${warn_flag(r.clone())}".clone())
+            }
+        }
+    }
+    for l in footer(rows, roster) { out.push(l.clone()) }
+    out
+}
+
+/// `--short`: one line per matched process (`PID  PPID  COMMAND`).
+pub fn render_short(rows: Vec<curfew.model.AllProcessRow>, roster: u64, f: curfew.model.AllFilters) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(header_line(rows.len(), roster, f, " --short".clone()))
+    for l in render_short_rows(curfew.model.all_short_rows(rows.clone())) { out.push(l.clone()) }
+    for l in footer(rows, roster) { out.push(l.clone()) }
+    out
+}
+
+/// `--tree`: the forest of matched processes, labelled with each source.
+pub fn render_tree(rows: Vec<curfew.model.AllProcessRow>, roster: u64, f: curfew.model.AllFilters) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(header_line(rows.len(), roster, f, " --tree".clone()))
+    forest_lines(mut out, curfew.model.all_forest(rows.clone()), rows.clone(), "".clone())
+    for l in footer(rows, roster) { out.push(l.clone()) }
+    out
+}
+
+/// `--summary`: one block per source kind, one line per source (`Type` +
+/// `Name`) with count, commands and warning count. `--summary --tree` appends
+/// the same forest under the summary.
+pub fn render_summary(rows: Vec<curfew.model.AllProcessRow>, roster: u64, f: curfew.model.AllFilters, with_tree: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    let mode = if with_tree { " --summary --tree".clone() } else { " --summary".clone() }
+    out.push(header_line(rows.len(), roster, f, mode))
+    if rows.len() == 0u64 {
+        out.push("no process matches these filters".clone())
+        out.push("".clone())
+    }
+    let groups = curfew.model.all_summary(rows.clone())
+    for kind in curfew.model.ALL_SOURCE_KINDS {
+        let n = 0u64
+        for g in groups.clone() { if g.kind == kind { n += g.count } }
+        if n == 0u64 { continue }
+        out.push("${kind} · ${n} process(es)".clone())
+        for g in groups.clone() {
+            if g.kind == kind {
+                let w = if g.warning_pids.len() == 0u64 { "".clone() } else { "  warnings: ${g.warning_pids.len()}".clone() }
+                out.push("  ${pad_right(g.name.clone(), 30u64)}  ${g.count}  ${join_sources(g.commands.clone())}${w}".clone())
+            }
+        }
+    }
+    if with_tree {
+        out.push("Tree:".clone())
+        forest_lines(mut out, curfew.model.all_forest(rows.clone()), rows.clone(), "".clone())
+    }
+    for l in footer(rows, roster) { out.push(l.clone()) }
+    out
+}

@@ -1,0 +1,21 @@
+/// Shared sanitizer (spec §5.11, C11, KI-39): C0/C1/DEL, zero-width, bidi and
+/// length caps, applied to `why` and `all` terminal and JSON output.
+namespace curfew.tests
+
+fn esc() -> str { std.text.from_scalar(27u32) }
+fn c1_csi() -> str { std.text.from_scalar(0x9Bu32) }
+fn zwsp() -> str { std.text.from_scalar(0x200Bu32) }
+fn rlo() -> str { std.text.from_scalar(0x202Eu32) }
+fn bom() -> str { std.text.from_scalar(0xFEFFu32) }
+
+test "sanitize: C0, DEL and C1 controls are escaped, never passed through" {
+    let red = "${esc()}[31mred"
+    let out = curfew.model.sanitize_text(red)
+    assert out == "\\x1b[31mred"
+    assert out.byte(0u64) == 92u8 && out.byte(1u64) == 120u8
+    assert curfew.model.sanitize_text("${c1_csi()}31m") == "\\u009b31m"
+    assert curfew.model.sanitize_text("a\u{7f}b") == "a\\x7fb"
+    assert curfew.model.sanitize_text("line1\nline2") == "line1\\x0aline2"
+    assert curfew.model.sanitize_text("tab\there") == "tab\\x09here"
+    assert curfew.model.sanitize_text("nul\u{0}byte") == "nul\\x00byte"
+}

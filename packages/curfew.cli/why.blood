@@ -1,4 +1,5 @@
-/// Text rendering for `curfew why` (human report, --tree, --short, --warnings).
+/// Text rendering for `curfew why` (human report, --tree, --short, --warnings)
+/// and the output-boundary sanitizer shared by `why` terminal and JSON output.
 /// Pure string assembly: every fact comes from curfew.model; nothing is invented.
 namespace curfew.cli
 
@@ -6,6 +7,106 @@ const DETAIL_KEYS: [str; 15] = [
     "label", "domain", "keep_alive", "trigger", "program", "socket", "manager", "pid",
     "remote_ip", "tty", "shell", "session", "schedule", "logs", "why",
 ]
+
+/// Sanitize one output string (idempotent; clean text is unchanged).
+fn safe(s: str) -> str {
+    curfew.model.sanitize_text(s.clone())
+}
+
+fn safe_opt(o: Option<str>) -> Option<str> {
+    match o {
+        .Some(v) => .Some(safe(v)),
+        .None => .None,
+    }
+}
+
+fn safe_warnings(xs: Vec<curfew.model.Warning>) -> Vec<curfew.model.Warning> {
+    let out = Vec.new<curfew.model.Warning>()
+    for w in xs { out.push(curfew.model.Warning { code: safe(w.code), text: safe(w.text) }) }
+    out
+}
+
+/// Sanitized copy of a report: every text field goes through the shared
+/// sanitizer (C0/C1/DEL, zero-width, bidi, length cap). Used before JSON encode
+/// and before the human renderer. Binary `ProcessRef` keys stay as they are.
+pub fn sanitize_why_report(r: curfew.model.WhyReport) -> curfew.model.WhyReport {
+    let proc: Option<curfew.model.WhyProcess> = match r.process.clone() {
+        .Some(p) => .Some(curfew.model.WhyProcess {
+            pid: p.pid, ppid: p.ppid, uid: p.uid, command: safe(p.command.clone()), exe: safe(p.exe.clone()),
+            cwd: safe(p.cwd.clone()), start_time: p.start_time, age_secs: p.age_secs, rss_bytes: p.rss_bytes,
+            session_id: safe(p.session_id.clone()), ports: p.ports.clone(), launchd_label: safe_opt(p.launchd_label.clone()),
+        }),
+        .None => .None,
+    }
+    let anc = Vec.new<curfew.model.ProcessRef>()
+    for a in r.ancestry.clone() {
+        anc.push(curfew.model.ProcessRef {
+            pid: a.pid, ppid: a.ppid, command: safe(a.command.clone()), start_time: a.start_time,
+            parent_exited: a.parent_exited, unreadable: a.unreadable,
+        })
+    }
+    let details = Map.new<str, str>()
+    for k in std.Map.keys_view(r.source.details.clone()) {
+        match r.source.details.lookup(k.clone()) {
+            .Some(v) => details.insert(k.clone(), safe(v.clone())),
+            .None => ()
+        }
+    }
+    let src = curfew.model.Source {
+        kind: r.source.kind, name: safe(r.source.name.clone()), description: safe(r.source.description.clone()),
+        unit_file: safe_opt(r.source.unit_file.clone()), logs: safe_opt(r.source.logs.clone()), details: details,
+    }
+    let holders = Vec.new<curfew.model.WhyHolder>()
+    for h in r.context.file_holders.clone() {
+        holders.push(curfew.model.WhyHolder { pid: h.pid, command: safe(h.command.clone()) })
+    }
+    let notes = Vec.new<str>()
+    for n in r.context.notes.clone() { notes.push(safe(n.clone())) }
+    curfew.model.WhyReport {
+        target: safe(r.target.clone()),
+        process: proc,
+        ancestry: anc,
+        source: src,
+        warnings: safe_warnings(r.warnings.clone()),
+        context: curfew.model.WhyContext {
+            cwd: safe(r.context.cwd.clone()), ports: r.context.ports.clone(), verdict: r.context.verdict.clone(),
+            rule: r.context.rule.clone(), note: safe(r.context.note.clone()), file_holders: holders,
+            ambiguous: r.context.ambiguous.clone(), notes: notes,
+        },
+    }
+}
+
+pub fn sanitize_why_tree(t: curfew.model.WhyTree) -> curfew.model.WhyTree {
+    let nodes = Vec.new<curfew.model.WhyNode>()
+    for n in t.children.clone() { nodes.push(sanitize_node(n)) }
+    curfew.model.WhyTree { target: safe(t.target.clone()), ancestry: t.ancestry.clone(), children: nodes }
+}
+
+fn sanitize_node(n: curfew.model.WhyNode) -> curfew.model.WhyNode {
+    let kids = Vec.new<curfew.model.WhyNode>()
+    for c in n.children.clone() { kids.push(sanitize_node(c)) }
+    curfew.model.WhyNode {
+        pid: n.pid, command: safe(n.command.clone()), source: safe(n.source.clone()),
+        warnings: n.warnings.clone(), children: kids,
+    }
+}
+
+pub fn sanitize_short_rows(rows: Vec<curfew.model.WhyShortRow>) -> Vec<curfew.model.WhyShortRow> {
+    let out = Vec.new<curfew.model.WhyShortRow>()
+    for r in rows {
+        out.push(curfew.model.WhyShortRow {
+            pid: r.pid, command: safe(r.command.clone()), ppid: r.ppid.clone(), parent_exited: r.parent_exited,
+        })
+    }
+    out
+}
+
+pub fn sanitize_warnings_row(w: curfew.model.WhyWarningRow) -> curfew.model.WhyWarningRow {
+    curfew.model.WhyWarningRow {
+        target: safe(w.target.clone()), pid: w.pid, process: safe(w.process.clone()),
+        command: safe(w.command.clone()), warnings: safe_warnings(w.warnings.clone()),
+    }
+}
 
 fn ports_text(ports: [u16]) -> str {
     if ports.len() == 0u64 { return "none".clone() }
@@ -33,6 +134,7 @@ fn push_chain(mut out: Vec<str>, refs: Vec<curfew.model.ProcessRef>, adopted: bo
 /// The default human report: chain root -> target, source (+plist/KeepAlive/Logs),
 /// warnings (review reasons), context.
 pub fn render_why_report(r: curfew.model.WhyReport) -> Vec<str> {
+    let r = sanitize_why_report(r.clone())
     let out = Vec.new<str>()
     let cmd = match r.process.clone() {
         .Some(p) => p.command.clone(),
@@ -94,6 +196,7 @@ fn push_nodes(mut out: Vec<str>, nodes: Vec<curfew.model.WhyNode>, indent: str) 
 
 /// `--tree`: chain root -> target plus the target's descendant processes.
 pub fn render_why_tree(t: curfew.model.WhyTree, warnings: Vec<curfew.model.Warning>, source_kind: str) -> Vec<str> {
+    let t = sanitize_why_tree(t.clone())
     let out = Vec.new<str>()
     out.push("why ${t.target} (tree)".clone())
     out.push("Why it exists (root -> target):".clone())
@@ -114,7 +217,7 @@ pub fn render_why_tree(t: curfew.model.WhyTree, warnings: Vec<curfew.model.Warni
 /// `--short`: one line per matched process.
 pub fn render_short_rows(rows: Vec<curfew.model.WhyShortRow>) -> Vec<str> {
     let out = Vec.new<str>()
-    for r in rows {
+    for r in sanitize_short_rows(rows) {
         let ppid = match r.ppid {
             .Some(p) => "${p}".clone(),
             .None => "?".clone(),
@@ -127,6 +230,7 @@ pub fn render_short_rows(rows: Vec<curfew.model.WhyShortRow>) -> Vec<str> {
 
 /// `--warnings`: the review reasons for one process, codes first.
 pub fn render_warnings_row(w: curfew.model.WhyWarningRow) -> Vec<str> {
+    let w = sanitize_warnings_row(w.clone())
     let out = Vec.new<str>()
     out.push("${w.target}  pid ${w.pid}  ${w.process}".clone())
     if w.warnings.len() == 0u64 {
@@ -140,7 +244,7 @@ pub fn render_warnings_row(w: curfew.model.WhyWarningRow) -> Vec<str> {
 /// Multiple matches: the candidate list and the fix (`--pid`), never a guess.
 pub fn render_candidates(target: str, rows: Vec<curfew.model.WhyShortRow>) -> Vec<str> {
     let out = Vec.new<str>()
-    out.push("ambiguous: ${rows.len()} matches for ${target}; use --pid <pid> (one target per call)".clone())
+    out.push("ambiguous: ${rows.len()} matches for ${safe(target)}; use --pid <pid> (one target per call)".clone())
     for line in render_short_rows(rows.clone()) { out.push("  ${line}".clone()) }
     out
 }

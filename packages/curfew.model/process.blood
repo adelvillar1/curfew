@@ -58,7 +58,7 @@ pub fn is_daemon_helper(command: str) -> bool {
     command.contains("__omp_worker_daemon")
 }
 
-fn has_listening_port(p: ProcFact, ports: [PortFact]) -> bool {
+pub fn has_listening_port(p: ProcFact, ports: [PortFact]) -> bool {
     if p.ports.len() > 0 { return true }
     for pf in ports {
         match pf.pid {

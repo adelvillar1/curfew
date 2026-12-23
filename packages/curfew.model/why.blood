@@ -369,7 +369,7 @@ pub fn why_app_match(corpus: Corpus, name: str) -> WhyMatch {
 
 // ---------------------------------------------------------------- report
 
-fn verdict_name(v: Verdict) -> str {
+pub fn verdict_name(v: Verdict) -> str {
     match v {
         .ClearNow => "ClearNow".clone(),
         .Regenerable => "Regenerable".clone(),

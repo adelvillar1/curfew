@@ -1,0 +1,666 @@
+/// `curfew all`: every process explained at one moment (spec §7.2, §7.2.1).
+/// Pure rules over the same `why` rules (`walk_chain`, `resolve_source`,
+/// `warnings_for`, `decide_process`): no I/O, no guesses, no mutations.
+/// Filters: same filter OR, different filters AND; an invalid/empty value is
+/// refused by the caller (exit 4), never treated as match-all.
+namespace curfew.model
+
+pub const ALL_SOURCE_KINDS: [str; 7] = ["launchd", "shell", "ssh", "cron", "supervisor", "init", "unknown"]
+
+/// `--since` parse: a duration (`30s`, `5m`, `1h`, `2d`, `1w`) or an epoch
+/// timestamp in seconds. Empty, zero, unknown units and overflow are invalid.
+pub struct SinceParse {
+    ok: bool = false
+    epoch: bool = false
+    value: u64 = 0
+    note: str = ""
+}
+
+fn all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+pub fn parse_u64_digits(s: str) -> u64 {
+    let n = 0u64
+    for i in 0..s.len() {
+        n = n * 10u64 + (s.byte(i) - 48u8).to_u64()
+    }
+    n
+}
+
+pub fn parse_since(raw: str) -> SinceParse {
+    let t = raw.trim()
+    if t.len() == 0u64 {
+        return SinceParse { ok: false, epoch: false, value: 0u64, note: "empty --since value (never match-all)".clone() }
+    }
+    if all_digits(t.clone()) {
+        let n = parse_u64_digits(t.clone())
+        if n == 0u64 {
+            return SinceParse { ok: false, epoch: false, value: 0u64, note: "--since epoch 0 is not a time".clone() }
+        }
+        if n > 100000000000u64 {
+            return SinceParse { ok: false, epoch: false, value: 0u64, note: "--since epoch is out of range".clone() }
+        }
+        return SinceParse { ok: true, epoch: true, value: n, note: "".clone() }
+    }
+    let unit = t.byte(t.len() - 1u64)
+    let prefix = t[0u64..t.len() - 1u64].clone()
+    if !all_digits(prefix.clone()) {
+        return SinceParse { ok: false, epoch: false, value: 0u64, note: "invalid --since value: ${raw} (use 30s, 5m, 1h, 2d or an epoch)".clone() }
+    }
+    let n = parse_u64_digits(prefix.clone())
+    if n == 0u64 {
+        return SinceParse { ok: false, epoch: false, value: 0u64, note: "--since duration must be greater than zero".clone() }
+    }
+    let mult = if unit == 115u8 {
+        1u64
+    } else if unit == 109u8 {
+        60u64
+    } else if unit == 104u8 {
+        3600u64
+    } else if unit == 100u8 {
+        86400u64
+    } else if unit == 119u8 {
+        604800u64
+    } else {
+        0u64
+    }
+    if mult == 0u64 {
+        return SinceParse { ok: false, epoch: false, value: 0u64, note: "invalid --since unit: ${raw} (use s, m, h, d or w)".clone() }
+    }
+    if n > 1000000000u64 {
+        return SinceParse { ok: false, epoch: false, value: 0u64, note: "--since duration is out of range".clone() }
+    }
+    SinceParse { ok: true, epoch: false, value: n * mult, note: "".clone() }
+}
+
+/// `--source` value: one of the seven taxonomy kinds, else "" (invalid).
+pub fn parse_source_kind(raw: str) -> str {
+    let t = raw.trim()
+    for k in ALL_SOURCE_KINDS {
+        if t == k { return k.clone() }
+    }
+    "".clone()
+}
+
+/// Effective filters (what the run was asked for). `since_raw` is the value as
+/// given (already validated); `sources` and `parents` are the repeatable sets.
+pub struct AllFilters {
+    listening: bool = false
+    sources: Vec<str> = []
+    since_raw: str = ""
+    since_secs: u64 = 0
+    since_epoch: u64 = 0
+    parents: Vec<u32> = []
+    warnings_only: bool = false
+}
+
+// ---------------------------------------------------------------- JSON shapes
+
+@derive(Eq, std.Json)
+pub struct AllFiltersDoc {
+    @std.Json(rename: "Listening")
+    listening: bool = false
+    @std.Json(rename: "Source")
+    source: Vec<str> = []
+    @std.Json(rename: "Since")
+    since: str = ""
+    @std.Json(rename: "Parent")
+    parent: Vec<u32> = []
+    @std.Json(rename: "Warnings")
+    warnings: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct AllProcessRow {
+    @std.Json(rename: "PID")
+    pid: u32 = 0
+    @std.Json(rename: "PPID")
+    ppid: u32 = 0
+    @std.Json(rename: "UID")
+    uid: u32 = 0
+    @std.Json(rename: "Command")
+    command: str = ""
+    @std.Json(rename: "Exe")
+    exe: str = ""
+    @std.Json(rename: "CWD")
+    cwd: str = ""
+    @std.Json(rename: "Source")
+    source: str = ""
+    @std.Json(rename: "SourceName")
+    source_name: str = ""
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str> = []
+    @std.Json(rename: "Ports")
+    ports: Vec<u16> = []
+    @std.Json(rename: "AgeSecs")
+    age_secs: u64 = 0
+    @std.Json(rename: "StartTime")
+    start_time: u64 = 0
+    @std.Json(rename: "Verdict")
+    verdict: str = ""
+    @std.Json(rename: "Rule")
+    rule: str = ""
+    @std.Json(rename: "ParentExited")
+    parent_exited: bool = false
+    @std.Json(rename: "ParentUnreadable")
+    parent_unreadable: bool = false
+}
+
+/// One per source (`Type` + `Name`): what keeps these processes running.
+@derive(Eq, std.Json)
+pub struct AllSourceGroup {
+    @std.Json(rename: "Type")
+    kind: str = ""
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "Count")
+    count: u64 = 0
+    @std.Json(rename: "PIDs")
+    pids: Vec<u32> = []
+    @std.Json(rename: "WarningPIDs")
+    warning_pids: Vec<u32> = []
+    @std.Json(rename: "Commands")
+    commands: Vec<str> = []
+}
+
+/// Tree node (`--tree`, `--summary --tree`): PID, command, source kind, warning
+/// codes and the matched children.
+@derive(Eq, std.Json)
+pub struct AllNode {
+    @std.Json(rename: "PID")
+    pid: u32 = 0
+    @std.Json(rename: "Command")
+    command: str = ""
+    @std.Json(rename: "Source")
+    source: str = ""
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str> = []
+    @std.Json(rename: "Children")
+    children: Vec<AllNode> = []
+}
+
+// Top-level documents: the mode replaces the payload field (`Processes`,
+// `Sources` or `Tree`) and keeps the rest identical (spec §7.2.1).
+@derive(std.Json)
+pub struct AllDocProcesses {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BootedAt")
+    booted_at: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Filters")
+    filters: AllFiltersDoc = AllFiltersDoc {}
+    @std.Json(rename: "Processes")
+    processes: Vec<AllProcessRow> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AllDocShort {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BootedAt")
+    booted_at: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Filters")
+    filters: AllFiltersDoc = AllFiltersDoc {}
+    @std.Json(rename: "Processes")
+    processes: Vec<WhyShortRow> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AllDocSummary {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BootedAt")
+    booted_at: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Filters")
+    filters: AllFiltersDoc = AllFiltersDoc {}
+    @std.Json(rename: "Sources")
+    sources: Vec<AllSourceGroup> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AllDocTree {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BootedAt")
+    booted_at: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Filters")
+    filters: AllFiltersDoc = AllFiltersDoc {}
+    @std.Json(rename: "Tree")
+    tree: Vec<AllNode> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+pub fn all_filters_doc(f: AllFilters) -> AllFiltersDoc {
+    let src = Vec.new<str>()
+    for s in f.sources { src.push(s.clone()) }
+    let par = Vec.new<u32>()
+    for p in f.parents { par.push(p) }
+    AllFiltersDoc {
+        listening: f.listening, source: src, since: f.since_raw.clone(), parent: par, warnings: f.warnings_only,
+    }
+}
+
+// ---------------------------------------------------------------- filters
+
+fn pid_in(xs: [u32], x: u32) -> bool {
+    for y in xs {
+        if y == x { return true }
+    }
+    false
+}
+
+/// True when `p` was started by one of `roots`, directly or through others
+/// (witr `--parent`). Loop-protected; a recycled parent breaks the walk.
+pub fn descends_from(procs: [ProcFact], p: ProcFact, roots: [u32]) -> bool {
+    let cur = p.ppid
+    let depth = 0u64
+    while depth < 64u64 {
+        if cur == 0u32 || cur == p.pid { break }
+        if pid_in(roots, cur) { return true }
+        match find_proc(procs, cur) {
+            .Some(parent) => {
+                if parent.start_time > p.start_time { break }
+                cur = parent.ppid
+            }
+            .None => break
+        }
+        depth += 1u64
+    }
+    false
+}
+
+fn proc_matches(p: ProcFact, chain: Chain, src: Source, ws: Vec<Warning>, ports: [PortFact], f: AllFilters, procs: [ProcFact]) -> bool {
+    if f.listening && !has_listening_port(p.clone(), ports) { return false }
+    if f.sources.len() > 0u64 {
+        if !f.sources.contains(why_source_kind_name(src.kind)) { return false }
+    }
+    if f.warnings_only && ws.len() == 0u64 { return false }
+    if f.since_secs > 0u64 && p.age_secs > f.since_secs { return false }
+    if f.since_epoch > 0u64 && p.start_time < f.since_epoch { return false }
+    if f.parents.len() > 0u64 && !descends_from(procs, p.clone(), f.parents) { return false }
+    let _ = chain
+    true
+}
+
+/// All matching processes in PID order (the rows carry source, warnings,
+/// verdict and rule from the same rules the scan and `why` use).
+pub fn all_rows(corpus: Corpus, filters: AllFilters) -> Vec<AllProcessRow> {
+    let ctx = context_of(corpus.meta.clone())
+    let procs = sorted_by_pid(corpus.processes.clone())
+    let out = Vec.new<AllProcessRow>()
+    for p in procs {
+        let chain = walk_chain(corpus.processes, p.clone(), ctx.clone())
+        let src = resolve_source(p.clone(), chain.refs.clone(), corpus.processes, chain.clone())
+        let ws = warnings_for(p.clone(), corpus.ports, chain.clone(), src.clone(), ctx.clone())
+        if !proc_matches(p.clone(), chain.clone(), src.clone(), ws.clone(), corpus.ports, filters.clone(), corpus.processes) { continue }
+        let d = decide_process(p.clone(), corpus.processes, corpus.ports, ctx.clone())
+        let codes = Vec.new<str>()
+        for w in ws { codes.push(w.code.clone()) }
+        out.push(AllProcessRow {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            command: p.command.clone(),
+            exe: p.exe.clone(),
+            cwd: p.cwd.clone(),
+            source: why_source_kind_name(src.kind),
+            source_name: src.name.clone(),
+            warnings: codes,
+            ports: p.ports.clone(),
+            age_secs: p.age_secs,
+            start_time: p.start_time,
+            verdict: verdict_name(d.verdict),
+            rule: d.rule.clone(),
+            parent_exited: chain.parent_exited,
+            parent_unreadable: chain.unreadable,
+        })
+    }
+    out
+}
+
+/// Selection order by PID (stable, no in-place element writes).
+fn sorted_by_pid(procs: [ProcFact]) -> Vec<ProcFact> {
+    let out = Vec.new<ProcFact>()
+    let prev = 0u64
+    let have = false
+    let step = 0u64
+    while step < procs.len() {
+        let bi = 0u64
+        let bp = 0u32
+        let found = false
+        for i in 0..procs.len() {
+            let pid = procs[i].pid
+            let after = if have { pid.to_u64() > prev } else { true }
+            if after && (!found || pid < bp) {
+                bi = i
+                bp = pid
+                found = true
+            }
+        }
+        if !found { break }
+        let chosen = procs[bi].clone()
+        out.push(chosen.clone())
+        prev = chosen.pid.to_u64()
+        have = true
+        step += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- summary
+
+fn row_name(r: AllProcessRow) -> str {
+    let base = basename(first_token(r.command.clone()))
+    if base != "" { return base }
+    basename(r.exe.clone())
+}
+
+fn group_for(rows: [AllProcessRow], kind: str, name: str) -> AllSourceGroup {
+    let count = 0u64
+    let pids = Vec.new<u32>()
+    let wpids = Vec.new<u32>()
+    let names = Vec.new<str>()
+    for r in rows {
+        if r.source == kind && r.source_name == name {
+            count += 1u64
+            pids.push(r.pid)
+            if r.warnings.len() > 0u64 { wpids.push(r.pid) }
+            let nm = row_name(r.clone())
+            if nm != "" && !names.contains(nm) { names.push(nm) }
+        }
+    }
+    // command names sorted by selection (deterministic across runs)
+    let sorted = Vec.new<str>()
+    let taken = Vec.new<str>()
+    let step = 0u64
+    while step < names.len() {
+        let best = ""
+        let found = false
+        for i in 0..names.len() {
+            if taken.contains(names[i].clone()) { continue }
+            if !found || std.text.cmp(names[i].clone(), best.clone()) is .Less {
+                best = names[i].clone()
+                found = true
+            }
+        }
+        if !found { break }
+        taken.push(best.clone())
+        sorted.push(best.clone())
+        step += 1u64
+    }
+    AllSourceGroup { kind: kind.clone(), name: name.clone(), count, pids, warning_pids: wpids, commands: sorted }
+}
+
+/// One group per source (`Type` + `Name`), largest first, then by type/name.
+pub fn all_summary(rows: Vec<AllProcessRow>) -> Vec<AllSourceGroup> {
+    let kinds = Vec.new<str>()
+    let names = Vec.new<str>()
+    let keys = Vec.new<str>()
+    for r in rows.clone() {
+        let key = "${r.source}|${r.source_name}"
+        if !keys.contains(key) {
+            keys.push(key)
+            kinds.push(r.source.clone())
+            names.push(r.source_name.clone())
+        }
+    }
+    let out = Vec.new<AllSourceGroup>()
+    let taken = Vec.new<str>()
+    let step = 0u64
+    while step < keys.len() {
+        let bi = 0u64
+        let bkey = 0u64
+        let found = false
+        for i in 0..keys.len() {
+            if taken.contains(keys[i].clone()) { continue }
+            let g = group_for(rows.clone(), kinds[i].clone(), names[i].clone())
+            let ok = if !found {
+                true
+            } else if g.count > bkey {
+                true
+            } else if g.count == bkey {
+                std.text.cmp(keys[i].clone(), keys[bi].clone()) is .Less
+            } else {
+                false
+            }
+            if ok {
+                bi = i
+                bkey = g.count
+                found = true
+            }
+        }
+        if !found { break }
+        taken.push(keys[bi].clone())
+        out.push(group_for(rows.clone(), kinds[bi].clone(), names[bi].clone()))
+        step += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- tree
+
+fn node_of(rows: [AllProcessRow], row: AllProcessRow, depth: u64) -> AllNode {
+    let kids = Vec.new<AllNode>()
+    if depth < 32u64 {
+        for c in rows {
+            if c.pid != row.pid && c.ppid == row.pid {
+                kids.push(node_of(rows, c.clone(), depth + 1u64))
+            }
+        }
+    }
+    AllNode { pid: row.pid, command: row.command.clone(), source: row.source.clone(), warnings: row.warnings.clone(), children: kids }
+}
+
+/// Forest of the matched processes: a root is a matched process whose parent is
+/// not in the matched set (or has exited / was recycled).
+pub fn all_forest(rows: Vec<AllProcessRow>) -> Vec<AllNode> {
+    let out = Vec.new<AllNode>()
+    for r in rows.clone() {
+        let has_parent = false
+        for q in rows.clone() {
+            if q.pid == r.ppid && q.pid != r.pid { has_parent = true }
+        }
+        if !has_parent { out.push(node_of(rows.clone(), r.clone(), 0u64)) }
+    }
+    out
+}
+
+pub fn all_short_rows(rows: Vec<AllProcessRow>) -> Vec<WhyShortRow> {
+    let out = Vec.new<WhyShortRow>()
+    for r in rows {
+        out.push(WhyShortRow {
+            pid: r.pid, command: r.command.clone(), ppid: .Some(r.ppid), parent_exited: r.parent_exited,
+        })
+    }
+    out
+}
+
+// ---------------------------------------------------------------- exit codes
+
+/// 0 clean (matched, no warnings, explained) · 1 warnings present or partial
+/// collector run · 2 no process matches the filters · 3 permission (a matched
+/// chain has an unreadable parent) · 6 cause unknown (every matched process has
+/// an `unknown` source and no warnings). 4 (invalid input) and 5 (internal:
+/// corpus load) are decided by the caller before rows exist.
+/// Precedence: 5 > 4 > 2 > 3 > 1 > 6 > 0.
+pub fn all_exit_code(rows: Vec<AllProcessRow>, incomplete: bool) -> u8 {
+    if incomplete { return 1u8 }
+    if rows.len() == 0u64 { return 2u8 }
+    for r in rows.clone() {
+        if r.parent_unreadable { return 3u8 }
+    }
+    for r in rows.clone() {
+        if r.warnings.len() > 0u64 { return 1u8 }
+    }
+    let all_unknown = true
+    for r in rows {
+        if r.source != "unknown" { return 0u8 }
+    }
+    if all_unknown { return 6u8 }
+    0u8
+}
+
+// ---------------------------------------------------------------- sanitized rows + documents
+
+/// Escape control/hidden characters and cap lengths (terminal AND JSON output).
+pub fn sanitize_row(r: AllProcessRow) -> AllProcessRow {
+    let ws = Vec.new<str>()
+    for w in r.warnings { ws.push(sanitize_text(w.clone())) }
+    AllProcessRow {
+        pid: r.pid, ppid: r.ppid, uid: r.uid,
+        command: sanitize_text(r.command.clone()),
+        exe: sanitize_text(r.exe.clone()),
+        cwd: sanitize_text(r.cwd.clone()),
+        source: r.source.clone(),
+        source_name: sanitize_text(r.source_name.clone()),
+        warnings: ws,
+        ports: r.ports.clone(),
+        age_secs: r.age_secs, start_time: r.start_time,
+        verdict: r.verdict.clone(), rule: r.rule.clone(),
+        parent_exited: r.parent_exited, parent_unreadable: r.parent_unreadable,
+    }
+}
+
+pub fn all_rows_safe(corpus: Corpus, filters: AllFilters) -> Vec<AllProcessRow> {
+    let out = Vec.new<AllProcessRow>()
+    for r in all_rows(corpus, filters) { out.push(sanitize_row(r)) }
+    out
+}
+
+fn sanitize_node(n: AllNode) -> AllNode {
+    let kids = Vec.new<AllNode>()
+    for c in n.children { kids.push(sanitize_node(c)) }
+    AllNode { pid: n.pid, command: sanitize_text(n.command.clone()), source: n.source.clone(), warnings: n.warnings.clone(), children: kids }
+}
+
+fn sanitize_list(xs: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for x in xs { out.push(sanitize_text(x.clone())) }
+    out
+}
+
+fn sanitize_group(g: AllSourceGroup) -> AllSourceGroup {
+    let cmds = Vec.new<str>()
+    for c in g.commands { cmds.push(sanitize_text(c.clone())) }
+    AllSourceGroup { kind: g.kind.clone(), name: sanitize_text(g.name.clone()), count: g.count, pids: g.pids.clone(), warning_pids: g.warning_pids.clone(), commands: cmds }
+}
+
+fn all_notes(corpus: Corpus, matched: u64) -> Vec<str> {
+    let out = sanitize_list(corpus.meta.notes.clone())
+    out.push("total: ${matched} matched of ${corpus.processes.len()} process(es) scanned".clone())
+    out
+}
+
+fn all_errors(corpus: Corpus) -> Vec<str> {
+    sanitize_list(corpus.meta.errors.clone())
+}
+
+pub fn all_doc_processes(corpus: Corpus, filters: AllFilters) -> AllDocProcesses {
+    let rows = all_rows_safe(corpus.clone(), filters.clone())
+    AllDocProcesses {
+        captured_at: corpus.meta.captured_at,
+        hostname: sanitize_text(corpus.meta.hostname.clone()),
+        version: sanitize_text(corpus.meta.version.clone()),
+        booted_at: corpus.meta.booted_at,
+        total: rows.len(),
+        filters: all_filters_doc(filters),
+        processes: rows.clone(),
+        errors: all_errors(corpus.clone()),
+        notes: all_notes(corpus, rows.len()),
+    }
+}
+
+pub fn all_doc_short(corpus: Corpus, filters: AllFilters) -> AllDocShort {
+    let rows = all_rows_safe(corpus.clone(), filters.clone())
+    let short = all_short_rows(rows.clone())
+    AllDocShort {
+        captured_at: corpus.meta.captured_at,
+        hostname: sanitize_text(corpus.meta.hostname.clone()),
+        version: sanitize_text(corpus.meta.version.clone()),
+        booted_at: corpus.meta.booted_at,
+        total: short.len(),
+        filters: all_filters_doc(filters),
+        processes: short,
+        errors: all_errors(corpus.clone()),
+        notes: all_notes(corpus, rows.len()),
+    }
+}
+
+pub fn all_doc_summary(corpus: Corpus, filters: AllFilters) -> AllDocSummary {
+    let rows = all_rows_safe(corpus.clone(), filters.clone())
+    let groups = Vec.new<AllSourceGroup>()
+    for g in all_summary(rows.clone()) { groups.push(sanitize_group(g)) }
+    AllDocSummary {
+        captured_at: corpus.meta.captured_at,
+        hostname: sanitize_text(corpus.meta.hostname.clone()),
+        version: sanitize_text(corpus.meta.version.clone()),
+        booted_at: corpus.meta.booted_at,
+        total: rows.len(),
+        filters: all_filters_doc(filters),
+        sources: groups,
+        errors: all_errors(corpus.clone()),
+        notes: all_notes(corpus, rows.len()),
+    }
+}
+
+pub fn all_doc_tree(corpus: Corpus, filters: AllFilters) -> AllDocTree {
+    let rows = all_rows_safe(corpus.clone(), filters.clone())
+    let tree = Vec.new<AllNode>()
+    for n in all_forest(rows.clone()) { tree.push(sanitize_node(n)) }
+    AllDocTree {
+        captured_at: corpus.meta.captured_at,
+        hostname: sanitize_text(corpus.meta.hostname.clone()),
+        version: sanitize_text(corpus.meta.version.clone()),
+        booted_at: corpus.meta.booted_at,
+        total: rows.len(),
+        filters: all_filters_doc(filters),
+        tree: tree,
+        errors: all_errors(corpus.clone()),
+        notes: all_notes(corpus, rows.len()),
+    }
+}
