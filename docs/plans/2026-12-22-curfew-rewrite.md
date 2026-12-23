@@ -1,7 +1,7 @@
 ---
-status: active
+status: completed
 created: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 slug: curfew-rewrite
 ---
 
@@ -44,19 +44,19 @@ Model-fit result (wwjd, 2026-12-22; report `2026-12-22-curfew-rewrite-model-fit.
 
 ## Acceptance criteria
 
-- [ ] C0: `blood check && blood test` in `~/Projects/curfew` passes and `blood build curfew.main -o build/curfew` produces a binary whose `curfew scan --json` emits a report with `scan: complete|incomplete`, measured totals, and evidence fields on every item.
-- [ ] C1: Collectors cover processes, ports, disk, worktrees, agent stores, launchd findings and apps on this Mac; a scan of 700+ processes, 37 ports and the measured cache roots completes in under 10 s without root, using one process snapshot and memoized ancestry (not O(n²) parent reads).
-- [ ] C2: Rule tests (fixtures + property tests) prove no process is offered for reap unless its parent is gone, it is not in launchd, it is the caller's uid and not protected; no path outside allowed roots or through a symlink escape is selectable; `~/.hermes/**`, the Curfew store, `/System`, `/usr`, app bundles, `.git`, current session cwd and remote access are refused.
-- [ ] C3: Disk verdicts reconcile exactly with the three totals on the fixture corpus; every regenerable/review row states its rule and rebuild or restore cost.
-- [ ] C4: The app renders Overview, Processes, Ports, Disk, Sessions, Apps and Sweep in night and paper themes at 1280×880 and 1024×768 with no overflow or clipped text; it matches the approved tokens and carries loaded/empty/disabled/error states; screenshots are the evidence.
-- [ ] C5: `curfew sweep --dry-run` prints the exact plan and writes no journal; `--yes` journals intent before each action, verifies the postcondition and journals the outcome; a failed action leaves its intent open; a second restore is a no-op.
-- [ ] C6: A `pkg/verify` model of the sweep lifecycle proves no applied action is lost on restore, no delete occurs without an intent, and journal replay is idempotent; property tests cover path safety and plan determinism.
-- [ ] C7: Witness attribution works across a fixture session start → exit → surviving child: the child is flagged as an orphan candidate with its evidence chain; without witness/log evidence attribution is `inferred` or `unknown`, never fabricated; the omp worker daemon is classified as review.
-- [ ] C8: Packaging produces `Curfew.app` launched from `~/Applications` with no root for read-only scan; contract docs are updated and no secrets appear in journal or logs.
-- [ ] C9: The Apps view lists installed apps with Spotlight last-used date (null shown as Never, never guessed), bundle size and residue size; selecting an app lists its exact residue paths; Uninstall previews bundle + residue and moves them to quarantine with journal/restore; running apps and `/System` apps are refused; Hermes and Curfew's own store are never touched.
-- [ ] C10: `curfew why <pid|port|file|app> [--short|--tree|--json]` resolves the Why-It-Exists chain and Source (launchd/shell/ssh/cron/supervisor/init/unknown; unknown when nothing explains it); parent-exited/adoption/PID-reuse rules are tested (parent start-time invariant, session mismatch, recycled PID); launchd plist metadata (label, plist path, KeepAlive, schedule/triggers, Logs) is shown; a port held by PID 1 resolves to a socket-activated job when exactly one job claims it and stays `launchd` when ambiguous; `curfew all --summary --tree` groups by source; warnings list (public bind, root, high RSS, >90 d, temp cwd/exe, deleted binary, DYLD_*, no supervisor, parent exited) is emitted as review reasons; JSON shapes are pinned by golden tests and exit codes 0–6 behave as specified.
-- [ ] C11: Security hardening is tested: Curfew never acts on itself, its ancestor shell, `sudo`, `tmux` or its terminal; confirmation names the exact pid and command; helper binaries are invoked by absolute path (not PATH); control and hidden Unicode characters are sanitized in terminal and JSON output; environment variables are not dumped; `curfew why --file <path>` identifies file holders and the Disk rule marks live-held paths Keep.
-- [ ] C12: Model-fit guardrail: every verdict, eligibility, attribution, source, ranking and warning is computed by code rules; no runtime network call is required in v1. Any optional Jev shadow head is disabled by default, advisory only, logs agreement against code, and cannot authorize an action; tests assert the rules win and that the shadow path is off unless explicitly enabled. The temp-scratch precedence (`Clear now` over `Regenerable` in temp roots >48 h) is pinned in rule tests.
+- [x] C0: `blood check && blood test` in `~/Projects/curfew` passes and `blood build curfew.main -o build/curfew` produces a binary whose `curfew scan --json` emits a report with `scan: complete|incomplete`, measured totals, and evidence fields on every item.
+- [x] C1: Collectors cover processes, ports, disk, worktrees, agent stores, launchd findings and apps on this Mac; a scan of 700+ processes, 37 ports and the measured cache roots completes in under 10 s without root, using one process snapshot and memoized ancestry (not O(n²) parent reads).
+- [x] C2: Rule tests (fixtures + property tests) prove no process is offered for reap unless its parent is gone, it is not in launchd, it is the caller's uid and not protected; no path outside allowed roots or through a symlink escape is selectable; `~/.hermes/**`, the Curfew store, `/System`, `/usr`, app bundles, `.git`, current session cwd and remote access are refused.
+- [x] C3: Disk verdicts reconcile exactly with the three totals on the fixture corpus; every regenerable/review row states its rule and rebuild or restore cost.
+- [x] C4: The app renders Overview, Processes, Ports, Disk, Sessions, Apps and Sweep in night and paper themes at 1280×880 and 1024×768 with no overflow or clipped text; it matches the approved tokens and carries loaded/empty/disabled/error states; screenshots are the evidence.
+- [x] C5: `curfew sweep --dry-run` prints the exact plan and writes no journal; `--yes` journals intent before each action, verifies the postcondition and journals the outcome; a failed action leaves its intent open; a second restore is a no-op.
+- [x] C6: A `pkg/verify` model of the sweep lifecycle proves no applied action is lost on restore, no delete occurs without an intent, and journal replay is idempotent; property tests cover path safety and plan determinism.
+- [x] C7: Witness attribution works across a fixture session start → exit → surviving child: the child is flagged as an orphan candidate with its evidence chain; without witness/log evidence attribution is `inferred` or `unknown`, never fabricated; the omp worker daemon is classified as review.
+- [x] C8: Packaging produces `Curfew.app` launched from `~/Applications` with no root for read-only scan; contract docs are updated and no secrets appear in journal or logs.
+- [x] C9: The Apps view lists installed apps with Spotlight last-used date (null shown as Never, never guessed), bundle size and residue size; selecting an app lists its exact residue paths; Uninstall previews bundle + residue and moves them to quarantine with journal/restore; running apps and `/System` apps are refused; Hermes and Curfew's own store are never touched.
+- [x] C10: `curfew why <pid|port|file|app> [--short|--tree|--json]` resolves the Why-It-Exists chain and Source (launchd/shell/ssh/cron/supervisor/init/unknown; unknown when nothing explains it); parent-exited/adoption/PID-reuse rules are tested (parent start-time invariant, session mismatch, recycled PID); launchd plist metadata (label, plist path, KeepAlive, schedule/triggers, Logs) is shown; a port held by PID 1 resolves to a socket-activated job when exactly one job claims it and stays `launchd` when ambiguous; `curfew all --summary --tree` groups by source; warnings list (public bind, root, high RSS, >90 d, temp cwd/exe, deleted binary, DYLD_*, no supervisor, parent exited) is emitted as review reasons; JSON shapes are pinned by golden tests and exit codes 0–6 behave as specified.
+- [x] C11: Security hardening is tested: Curfew never acts on itself, its ancestor shell, `sudo`, `tmux` or its terminal; confirmation names the exact pid and command; helper binaries are invoked by absolute path (not PATH); control and hidden Unicode characters are sanitized in terminal and JSON output; environment variables are not dumped; `curfew why --file <path>` identifies file holders and the Disk rule marks live-held paths Keep.
+- [x] C12: Model-fit guardrail: every verdict, eligibility, attribution, source, ranking and warning is computed by code rules; no runtime network call is required in v1. Any optional Jev shadow head is disabled by default, advisory only, logs agreement against code, and cannot authorize an action; tests assert the rules win and that the shadow path is off unless explicitly enabled. The temp-scratch precedence (`Clear now` over `Regenerable` in temp roots >48 h) is pinned in rule tests.
 
 ## Files to be touched
 
@@ -1136,3 +1136,36 @@ Captures: `~/.hermes/profiles/builder/cache/scratch/m5b1/m5b1-{sessions,overview
 - KI-47 open: `curfew scan` still has no `--store`/witness-dir override; workaround `HOME=<TempDir>`; design noted in KI-47.
 - KI-49: `scripts/package-app.sh --install` replaces an existing `dev.curfew.app` install (moves it to `build/Curfew-prev.app`) by design; legacy is refused — document in TECHNICAL/packaging docs (M5b2b).
 - Docs (DESIGN, FUNCTIONAL, TECHNICAL, feature doc), plan status close-out and reviewer remain M5b2b.
+
+**M5b2b docs + close-out — 2026-12-23 — fix commit `5b98265`; docs commit follows; base `fb6c88c`. Plan status set `completed` (reviewer gate follows; KIs open in `docs/known-issues.md`).**
+
+### 1. Regression caught and fixed (KI-50)
+
+Blood 0.0.19 `std.sys.run_argvs` / `run_batch` return empty stdout/stderr with status 0 (probe: `run_status` 6 B vs `run_argvs` 0). The M2f parallel batches therefore silently dropped app bundle ids/versions (108/108 blank), Spotlight last-used (108/108 null→Never), launchd plist metadata (plutil empty → defaults), all git worktrees (0) and artifact repo commit/dirty facts; mdls also omitted `/usr/bin/mdls`. Fixed in `5b98265` with `run_tools_batch` on `std.sys.run_capture_batch` + `std.bytes.to_str` (`scan/exec.blood`, wired in `apps.blood`, `launchd.blood`, `collect.blood`). Post-fix real scan: 1,452 items (799 Process, 37 Port, 606 Disk, 3 Worktree, 7 SessionStore), 108 apps (106 ids/versions, 27 Spotlight dates, 136 residue rows/93 certain), launchd 125 RunAtLoad / 67 StartCalendarInterval / 67 keep_alive true; 3 dirty worktrees; 10 build_warm / 1 build_stale.
+
+### 2. Docs + verification
+
+- **Docs (1,588 lines):** `DESIGN.md` 324; `FUNCTIONAL-SPECIFICATIONS.md` 378; `TECHNICAL-DOCUMENTATION.md` 563; `docs/features/agent-residue.md` 159; `README.md` 164. Cross-links to DESIGN/FUNCTIONAL added in README/TECHNICAL; KI ledger extended to KI-56.
+- **Verified:** `blood check` ok; `blood test` 101/101 (property/lifecycle/witness/all/why/sanitizer green); `blood build curfew.main` and `curfew.app.main` ok; fixture golden scan byte-identical; exit matrix 0–6 fixture/live; packaging `sh scripts/package-app.sh` valid (bundle `dev.curfew.app`, 2.0.0); installed `~/Applications/Curfew.app` launches uid 501; legacy at `~/Applications/Curfew-legacy-0.2.1.app` intact; no real v2 store journal/quarantine created.
+- **Timing:** post-fix cold scan 10.07 s wall on a loaded host (internal 9,978 ms; disk 9,407 ms; 733 roots); quiet-host range 9.2–9.8 s; rescan 0.7–1.2 s (KI-6 host-dependent).
+- **Captures added:** `~/.hermes/profiles/builder/cache/scratch/m3/m3b-paper-1024.png` (2048×1536) vision-read: Paper 1024×768 fits horizontally, no overlap; content taller than viewport scrolls vertically (bottom card below fold); amber small labels weakest contrast. Together with prior night/paper 1280 and night 1024, both themes are captured at both sizes.
+
+### 3. Acceptance matrix (honest)
+
+| Criterion | Status | Evidence / caveat |
+| --- | --- | --- |
+| C0 check/test/build/scan JSON | PASS | `blood check` ok, 101/101, builds ok, scan JSON evidence fields; `5b98265` |
+| C1 collectors + <10 s | PASS-with-KI | coverage real (M2+fix); cold 10.07 s loaded / 9.2–9.8 s quiet; KI-6 host variance, KI-7 TCC, KI-9 live-held scope |
+| C2 rule/protected tests | PASS | property + rules tests; protected set incl. `~/.hermes/**`, Curfew, system, symlink escape; KB 21 fixed |
+| C3 disk totals/rules/costs | PASS | totals reconcile tests/goldens; temp precedence; rebuild/restore cost shown; KB 55 CLI-vs-UI bucket nuance |
+| C4 app views/themes/sizes | PASS-with-KI | 7 views; night+paper at 1280×880 and 1024×768 captured/vision-read (1024 scrolls vertically); KI-18/51/52/53 UI nits, KI-54 no `apps`/`tui` CLI |
+| C5 dry-run/apply/journal/restore | PASS-with-KI | TempDir/QA: dry-run no journal; apply intent→outcome verified; restore/no-op/conflict; real-machine sweep not run (KI-25/30), hard-failure open intent unit-only |
+| C6 verify model/properties | PASS | `pkg/verify` lifecycle Proved (95 states); property tests 7×64; replay/path/plan/model evidence |
+| C7 witness attribution | PASS-with-KI | spawn root→child→kill: orphan Observed + no-witness absence; omp Review; retention; real scan 0 candidates until witness; KI-46 root noise |
+| C8 packaging | PASS-with-KI | `Curfew.app` `dev.curfew.app` 2.0.0 installed/launched uid 501; legacy backed up; docs complete; KI-49/56 replacement nuance |
+| C9 apps view/uninstall | PASS-with-KI | last-used null→Never; bundle/residue; uninstall preview→quarantine/refusal QA; Hermes protected; metadata restored by KI-50 fix; no real uninstall run |
+| C10 why/all/JSON/exit codes | PASS-with-KI | why/all live + goldens; chain/source/plist/socket-job fixture; warnings; exit 0–6 (3 fixture-only); KI-41/42/43/54 |
+| C11 security hardening | PASS-with-KI | sanitizer tests (C0/C1/bidi/zero-width/cap); absolute binaries; no env dump; why --file; self/ancestor/terminal/sudo/tmux names protected; sudo/tmux fixture coverage is code+unit level; KI-42 hidden-char residuals |
+| C12 model-fit guardrail | PASS | grep no Jev/network runtime; shadow absent/off; rules authority; temp precedence pinned; KI-50 fixed rules data only |
+
+**Reviewer gate:** next — criteria matrix + severity findings against this plan; all KIs remain in `docs/known-issues.md` (KI-50 fixed; KI-1/3/5/10/15/17/20/21/39/44/45/48 resolved/updated; open: KI-6/7/9/11/12/13/14/16/18/19/46/47/49/51–56). No real-machine mutation was run.
