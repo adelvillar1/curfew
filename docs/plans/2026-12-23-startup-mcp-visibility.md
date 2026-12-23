@@ -156,3 +156,43 @@ Provenance: `~/.hermes/cache/scratch/wwjd_newadditions.{json,out}`, `wwjd_newadd
 - **MCP attribution edges:** two harnesses each spawn a same-named server → two pids; uninstall from one harness leaves the other; same canonical command groups rows; same name/different command stays separate; orphan requires no config **and** no launchd/app owner.
 - **Model fit:** Jev matched 6/6 + 6/6 on simple rule-derived samples and still returns 0.51 on a safe MCP uninstall; rules remain authoritative; no model heads in v1; optional shadow only with labelled data.
 - **Mockup provenance:** Startup/MCP captures are sample fixture UI; real facts (labels/counts/legacy not running) are in Context; some rows are illustrative; tall 1280×1000/1250 captures are full-page review controls.
+
+## Evidence — N0
+
+Date: 2026-12-23 (CST). Scope: N0 only — Startup inventory collector/model/rules + `curfew startup [--json]` + fixtures/golden/tests. No Startup actions (N1), no MCP (N2/N3), no UI (N4), no docs/reviewer/package (N5); plan status stays `active`.
+
+**Build, lint, tests**
+- `~/.blood/bin/blood check` → `ok: check` (exit 0).
+- `~/.blood/bin/blood test` → `ok listed=0 picked=139 executed=85 passed=139 failed=0 skipped=0 refused=0 cached=54` (baseline 126; +13 new `startup` tests — fixture golden/round-trip/counts, named items, verdict precedence table, plist/launchctl parsers, program/script targets, login items + denied, unregistered/apple-hidden/strays, redaction, filters + exit matrix, sfltool absence, live read-only `--store`).
+- `~/.blood/bin/blood build curfew.main -o build/curfew` → `ok: built curfew.main -> build/curfew`.
+
+**Live run on this Mac (read-only, TempDir `--store`)**
+- Store: `/Users/alejandrodelvillar/.hermes/profiles/builder/cache/scratch/n0-store.6COKP3`; command `./build/curfew startup --json --store "$STORE" > /tmp/n0-live.json`; exit **1** (review items present); `ls -A "$STORE" | wc -l` → **0** (nothing written; `--store` note present in Notes); JSON sha256 `e406338ee20feb88c9d28b18376f342b461ae6aa9411fc81fd8594f0f578365f`; `CapturedAt` 1798048254; `Errors: []`.
+- `Counts`: User **34** (UserPlists **32**, UserStray **2**), SystemAgents **7**, SystemDaemons **11**, Login **8**, Unregistered **19**, AppleHidden **912**, Total **77** (Apple-loaded `com.apple.*`/`application.com.apple.*` labels with no local plist hidden: 537).
+- `Summary`: Protected 3 · RetiredApp 1 · RestartLoop 1 · Orphaned 7 · AdminRequired 15 · Disabled 2 · AppManaged 28 · Normal 20 · Total 77.
+- Capture time: `capture: 248 ms` (one bounded pass: `/bin/launchctl list/print-disabled/print` batch, `/usr/bin/plutil` batch, `/bin/ps`, `/usr/sbin/lsof -iTCP -sTCP:LISTEN`, `/usr/bin/osascript`; capacity PRINT_CAP 140; every call `std.sys.timeout`-bounded). `sfltool` never invoked: the only 3 JSON mentions are BTM note text (`BTM.Available=false`, `BTM.SettingsURL=x-apple.systempreferences:com.apple.LoginItems-Settings.extension`); test `startup safety: no sfltool command in startup sources` asserts the scan collector never names the binary.
+- Named facts (live):
+  - `com.adelvillar1.curfew-menubar` — agent/user, `State: loaded idle`, `Running: false`, `PID: null`, Runs 1, Exit 0, `Program: /Users/alejandrodelvillar/Applications/Curfew.app/Contents/MacOS/Curfew`, Args `["--background"]`, verdict **Retired app** (`startup.retired_app`), Warning `legacy 0.2.1 label; this plist now points at the installed Curfew.app with --background; v2 does not use it; not running.` (warning carries "not running"; the item is not claimed to consume resources).
+  - `com.dsh.restart-head-once` — `State: missing program`, Runs **1**, Exit **127**, Args `["/tmp/dsh-restart-head-once.sh"]`, note `interpreter script target missing: /tmp/dsh-restart-head-once.sh`, verdict **Orphaned** (`startup.orphaned`) per the corrected rule (Restart loop requires runs ≥ 3; live runs = 1 — measurement corrected in `87c3077`; the loop branch is proven by the fixture below).
+  - `com.dsh.web` — `State: running`, `PID: 1146`, runs 1, exit 0, RSS 485,539,840 B, Trigger `RunAtLoad · KeepAlive`, verdict **App-managed** (`startup.app_managed`), owner `dsh`.
+  - `ai.hermes.gateway` — `State: running`, `PID: 87719`, runs 3, exit 75, RSS 746,700,800 B, Trigger `RunAtLoad · KeepAlive`, verdict **Protected** (`startup.protected_hermes`), inline `-e` JS arg redacted (`…(575 bytes redacted)`), `EnvironmentVariables` never read/emitted.
+  - `local.agent-config-backup` — `State: loaded idle`, runs 5, exit 0, Trigger `StartCalendarInterval 09:00`, `/bin/bash /Users/alejandrodelvillar/.local/bin/agent-config-backup`, verdict **Normal** (`startup.normal`).
+  - `/Library/LaunchAgents` (7) + `/Library/LaunchDaemons` (11) third-party jobs → **Admin required** (inspect only; no system non-Admin rows).
+  - Login items (8): `OneDrive Sync Service` and `Google Drive` resolve to installed apps (`/Applications/OneDrive.app`, `/Applications/Google Drive.app`) → **App-managed**; the other six (`Otter`, `Microsoft 365 Copilot`, `LM Studio`, `DigUp`, `MiniMax Agent`, `Comet`) report `path not reported by System Events` → Normal.
+- Live findings not fixed in N0 (inspect-only): `com.workbuddy.converter` program `.venv/bin/python` missing → Orphaned (KI-69); `so.stencil.tern.remote` in `launchctl list` but `launchctl print gui/501/…` not found → Runs null (KI-70); five empty Google Keystone placeholder plists → Orphaned with placeholder note (KI-71).
+
+**Deterministic fixture corpus + golden (no host dependence)**
+- `./build/curfew startup --fixtures fixtures/startup --json` → exit 1; output sha256 `a68b95b66a11b37320e3fc69df24bf6a132fc1f906ed6106f2a1a15b44ef3264` == `fixtures/startup_contract.golden` (`blood test` golden equality + round-trip decode).
+- Fixture counts: User 25 (23 plist, 2 stray: `.bak` file + dir), SystemAgents 3, SystemDaemons 3, Login 8, Unregistered 4, AppleHidden 42, Total **41**. Summary: Protected 5 · RetiredApp 2 · RestartLoop 1 · Orphaned 5 · AdminRequired 6 · Disabled 2 · AppManaged 4 · Normal 16.
+- Fixture proves: `com.dsh.restart-head-once` runs **14**, exit 127, missing `/tmp/dsh-restart-head-once.sh` → **Restart loop** (precedence over Orphaned); legacy Curfew → Retired app + warning; `ai.hermes.gateway` → Protected · Hermes; `com.dsh.web` Holding Processes `[1146, 1200]`, RSS 5,242,880 B, Ports `[8787]`, App-managed; `local.agent-config-backup` calendar `09:00` Normal; `/Library` → Admin required; interpreter missing scripts (node/python/bash) → Orphaned; empty keystone `{}` → Orphaned + placeholder note; osascript inline `-e` → Normal; Disabled flag and launchctl print-disabled → Disabled; unknown/unregistered → inspect-only; secrets (`FAKE-*`, `Bearer`, env values) absent from golden (0 matches).
+- `--store` isolation: TempDir store stays empty after live run (`0` entries) and after the fixture read (test `startup live collector: read-only, --store writes nothing, every tool bounded`); `startup` writes no journal/state in N0.
+
+**Gate mapping (N0)**
+- Counts 34/7/11/8 + Apple hidden 912 → live run above.
+- Legacy Curfew facts + warning → live + fixture (`com.adelvillar1.curfew-menubar`).
+- `restart-head-once`: live Orphaned (runs 1, exit 127, missing script); fixture Restart loop (runs 14) → tests `startup named items` + fixture golden.
+- No `sfltool` invocation → source grep test + live Notes/`BTM` fields.
+- Tests green → `blood check` ok, `blood test` 139/139.
+- Verdict precedence table → test `startup precedence: Protected beats Retired/Restart/Orphaned/Disabled; first match wins`.
+- Program/script target resolution → test `startup program target…` (bash/zsh -lc/osascript/node/python, inline vs script, missing script).
+- Login item path handling → fixture login items + tests (`path not reported`, resolved app, missing reported path Orphaned, denied → exit 3).
