@@ -211,10 +211,19 @@ paths out of the root as `Keep / disk.protected:live-held` rows (`<id>:held:<n>`
 measured by the walker, holder pids and path in the note) and subtracts those bytes from
 the root; the root item stays `Regenerable`/`ClearNow`, carries `evidence.held_paths`, and
 safe-delete (`remove_tree_keeping`) removes siblings while preserving every held path.
-Quarantine/uninstall planning refuses an item with `held_paths`; apply re-checks. Roots
-with >16 write-held paths, a held path equal to the root, or unscoped write intent (no
-existing path) keep the whole-root safe fallback (KI-66). Read-only holders are named in
-the evidence note (`held open read by pid … (advisory, not write intent)`).
+Quarantine/uninstall planning refuses an item with `held_paths`; apply re-checks. When a
+root has more than 16 held paths they are grouped by nearest existing parent directory
+under the root (climbing one level at a time until the groups fit ≤16 rows, coalescing
+ancestors) and each group is carved as a Keep row (`carve_paths`, KI-66); the root stays
+Regenerable and carries the group paths as `held_paths` so safe-delete preserves every
+held file. Whole-root fallback remains only when the groups cannot coalesce to ≤16
+strictly under the root (>16 distinct top-level groups), a held path equals the root, or
+write intent has no existing path. Real 3-run spread after KI-66: 94 `live-held` rows,
+1.2079–1.2080 GB (93 carve/group rows + 1 zero-byte whole-root socket); `~/Library/Caches/
+Firefox` (previously 1.216 GB whole-root) is now a `Regenerable` root of 48,955,392 B with
+2 grouped Keep rows 1,093,881,856 + 71,860,224 B (cache2/entries and remote-settings).
+Read-only holders are named in the evidence note (`held open read by pid … (advisory, not
+write intent)`).
 
 Protected refusals: `~/.hermes/**` (owner ruling: never counted or swept), the Curfew store
 (`~/Library/Application Support/Curfew`), `/System`, `/usr`, app bundles, `.git`, current
@@ -532,7 +541,12 @@ sample produced a matched process with an unreadable parent.
 
 `packages/curfew.app` builds the native window `Curfew — residue` (1280×880 default, min
 1024×720, `ui.tokens` dark graphite/cobalt night + paper themes, 3 s tick, ⌘K palette,
-⌘1–⌘6 views, ⌘7/⌘⏎ Sweep, ⌘R rescan, Esc close). Views: `Overview`, `Processes`, `Ports`,
+⌘1–⌘6 views, ⌘7/⌘⏎ Sweep, ⌘R rescan, Esc close). Tick auto-refresh (KI-16 resolved):
+the real app receives `Tick` messages every 3 s and pauses while the window is unfocused
+(expected; verified with the screen locked); while focused/loaded, 10 ticks (~30 s) set
+`want_scan`, which `drive()` fulfils on the next `Runner.next` return, and the interval
+doubles up to 40 ticks (~120 s); `Rescan` resets it. A focused probe (same binary with
+`WindowInfo` forced to focused) showed scan start/done at tick 10 and interval 20. Views: `Overview`, `Processes`, `Ports`,
 `Disk`, `Sessions`, `Apps`, `Sweep`. Detail inspectors show Why-It-Exists chain, Source,
 launchd label/domain/keep-alive/trigger, Logs, Warnings, file holders, rule/rebuild cost,
 uninstall preview (`Available in M4` replaced by the wired preview → confirm in M4b),
@@ -554,7 +568,11 @@ Env overrides (read from `packages/curfew.app/main.blood`):
 
 No headless UI tests exist (`tests/` has no app/ui dependency — KI-18); the app is verified
 by QA-harness message scripts (`~/.../scratch/m4b/qa.py`) and vision-read screenshots in the
-plan Evidence. `Runner.next` polling caveats are recorded in KI-16.
+plan Evidence. Tick delivery/refresh evidence is recorded in KI-16 (burn-down E1). CLI
+color: the terminal CLI writes plain text with no ANSI/ESC bytes (`scan`, `apps`, `why`,
+`all`, `sweep` checked), so `NO_COLOR` is satisfied; the GUI is not a terminal. The app
+declares no `focus_for` styles, so pkg/ui's Tab traversal/focus ring has no anchors here
+(KI-53 open sub-item).
 
 App-state labels have one source of truth: `curfew.model.app_state_label` (the Apps view
 and `curfew apps` both use it — KI-64); the Apps table State column is 128 pt wide so the
@@ -623,8 +641,8 @@ No root, no network, no notarization.
   `~/Library/Application Support/Curfew/scan-cache.json` (KI-13).
 - Known issues: `docs/known-issues.md` (KI-1..KI-56). Open items include the cold-scan host
   timing (KI-6/KI-12), TCC permission-denied leaves lowering totals (KI-7), whole-root
-  live-held disk fallback (KI-9 resolved, KI-66 residual), shallow rescan cache (KI-13), UI polling/tick caveats
-  (KI-16/53), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
+  live-held disk grouping + fallback (KI-9 resolved, KI-66 resolved), shallow rescan cache (KI-13), UI polling/tick
+  (KI-16 resolved; KI-53 open for the app focus-ring gap), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
   root-detection noise and size-cap path (KI-46), packaging
   replacement behavior (KI-49/56), doc/rule notes (KI-51..55), app-state label duplicated
   between model and app (KI-64). KI-50 (High, Blood
