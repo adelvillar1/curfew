@@ -1,7 +1,7 @@
 /// M2 read-only scan: run every collector once and return the model's Corpus.
 namespace curfew.scan
 
-pub fn collect() -> curfew.model.Corpus needs {
+pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
 } {
     let t_all = std.time.Timer.start()
@@ -15,14 +15,17 @@ pub fn collect() -> curfew.model.Corpus needs {
     let notes = Vec.new<str>()
     let incomplete = Vec.new<str>()
 
+    let t_launchd = std.time.Timer.start()
     // launchd membership across both domains + agent plist index
     let lstate = collect_launchd(home.clone(), uid)
+    let launchd_ms = t_launchd.elapsed_ms()
     for e in lstate.errors { if errors.len() < 200u64 { errors.push(e.clone()) } }
     if !lstate.membership_checked {
         notes.push("launchd membership could not be checked on one domain: unlabeled ppid==1 processes stay unknown (KI-3)".clone())
     }
 
     // one process snapshot
+    let t_ps = std.time.Timer.start()
     let psout = run_tool("/bin/ps", ["-axo", "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=", "-ww"])
     let procs0 = Vec.new<curfew.model.ProcFact>()
     if psout.ok {
@@ -32,8 +35,10 @@ pub fn collect() -> curfew.model.Corpus needs {
     } else {
         incomplete.push("processes: /bin/ps failed (${psout.code}): ${psout.stderr.trim()}".clone())
     }
+    let ps_ms = t_ps.elapsed_ms()
 
     // listening TCP ports
+    let t_lp = std.time.Timer.start()
     let lout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcPn", "-iTCP", "-sTCP:LISTEN"])
     let listeners = Vec.new<PortOwner>()
     if lout.ok || lout.stdout.trim().len() > 0u64 {
@@ -41,8 +46,10 @@ pub fn collect() -> curfew.model.Corpus needs {
     } else {
         incomplete.push("ports: /usr/sbin/lsof -iTCP -sTCP:LISTEN failed (${lout.code}): ${lout.stderr.trim()}".clone())
     }
+    let lsof_ports_ms = t_lp.elapsed_ms()
 
     // working directories + open files + file holders (one lsof pass)
+    let t_lf = std.time.Timer.start()
     let fout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn"])
     let lf = LsofFiles {}
     if fout.ok || fout.stdout.trim().len() > 0u64 {
@@ -50,6 +57,7 @@ pub fn collect() -> curfew.model.Corpus needs {
     } else {
         incomplete.push("file holders: /usr/sbin/lsof -F pcn failed (${fout.code}): ${fout.stderr.trim()}".clone())
     }
+    let lsof_files_ms = t_lf.elapsed_ms()
 
     // ports: one fact per port, public bind address preferred
     let port_pid = Map.new<u16, u32>()
@@ -80,7 +88,9 @@ pub fn collect() -> curfew.model.Corpus needs {
     }
 
     let procs1 = enrich(procs0, lf, ports_by_pid, home.clone())
+    let t_join = std.time.Timer.start()
     let procs2 = fill_launchd(procs1, lstate, 220u64)
+    let join_ms = t_join.elapsed_ms()
 
     let mypid = std.sys.Process.pid()
     let ancestors = ancestors_of(procs2, mypid)
@@ -88,11 +98,19 @@ pub fn collect() -> curfew.model.Corpus needs {
     let my_cwd = cwd_now()
 
     // sessions, worktrees, apps, disk roots
+    let t_sess = std.time.Timer.start()
     let sess = scan_sessions(home.clone(), procs2, lstate)
+    let sess_ms = t_sess.elapsed_ms()
+    let t_wt = std.time.Timer.start()
     let wt = scan_worktrees(home.clone(), now, mut errors)
+    let wt_ms = t_wt.elapsed_ms()
+    let t_apps = std.time.Timer.start()
     let app_roots = Vec.new<DiskRoot>()
     let drafts = scan_apps(home.clone(), procs2, mut app_roots, mut errors, mut notes)
+    let apps_ms = t_apps.elapsed_ms()
+    let t_roots = std.time.Timer.start()
     let facts_roots = disk_roots(home.clone(), tmp.clone(), now, mut errors, mut notes)
+    let roots_ms = t_roots.elapsed_ms()
 
     let measure = Vec.new<DiskRoot>()
     for r in facts_roots { measure.push(DiskRoot { key: r.id.clone(), path: r.path.clone(), label: r.label.clone() }) }
@@ -101,7 +119,12 @@ pub fn collect() -> curfew.model.Corpus needs {
     for r in app_roots { measure.push(r.clone()) }
 
     let t_disk = std.time.Timer.start()
-    let m = measure_roots(measure)
+    let cached = if fresh {
+        Vec.new<CacheEntry>()
+    } else {
+        load_cache(home.clone(), host.clone(), now, RESCAN_TTL_S)
+    }
+    let m = measure_roots(measure, cached)
     let disk_ms = t_disk.elapsed_ms()
     for e in m.errors { if errors.len() < 300u64 { errors.push(e.clone()) } }
     for n in m.notes { notes.push(n.clone()) }
@@ -109,6 +132,9 @@ pub fn collect() -> curfew.model.Corpus needs {
         notes.push("disk totals are lower bounds: ${m.errors.len()} unreadable path(s) named in Errors (KI-7)".clone())
     }
     notes.push("disk walk: ${m.walked} root(s) via getattrlistbulk, ${m.tasks} du fallback task(s), ${m.buckets} bucket(s)".clone())
+    if m.reused > 0u64 {
+        notes.push("rescan: ${m.reused} of ${m.walked} root(s) reused from the rescan cache (mtime unchanged, TTL ${RESCAN_TTL_S} s)".clone())
+    }
 
     let owners = session_owners(sess.plans)
     let disk = disk_facts(facts_roots, m, now, lf, owners)
@@ -120,6 +146,12 @@ pub fn collect() -> curfew.model.Corpus needs {
 
     let scan = if incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() }
     let total_ms = t_all.elapsed_ms()
+    if scan == "complete" {
+        let saved = save_cache(home.clone(), host.clone(), now, m.cache_entries.clone())
+        m.cache_saved = saved
+        notes.push("rescan cache: wrote ${m.cache_entries.len()} root measurement(s) to the Curfew store (saved=${saved}, TTL ${RESCAN_TTL_S} s)".clone())
+    }
+    notes.push("phases: launchd ${launchd_ms} ms, ps ${ps_ms} ms, lsof-ports ${lsof_ports_ms} ms, lsof-files ${lsof_files_ms} ms, join ${join_ms} ms, sessions ${sess_ms} ms, worktrees ${wt_ms} ms, apps ${apps_ms} ms, roots ${roots_ms} ms, disk ${disk_ms} ms".clone())
     notes.push("timings: total ${total_ms} ms, disk walk ${disk_ms} ms (${m.walked} roots, ${m.dup_files} hard-link dup(s), pool width ${std.tasks.Tasks.width()})".clone())
     notes.push("collectors: M2 real scan (one ps snapshot, lsof, launchctl list/print, plutil, mdls, git, getattrlistbulk walk); read-only, no root, no network".clone())
 

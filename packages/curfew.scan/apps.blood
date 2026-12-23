@@ -37,16 +37,21 @@ fn app_dirs(home: str) -> Vec<str> {
     out
 }
 
+/// Bundle id + short version from an Info.plist JSON dump (plutil stdout).
+fn info_fields(text: str) -> (str, str) {
+    let c = std.json.Cursor.new(std.bytes.of_str(text.clone()))
+    let id: std.Option<str> = try { c.opt_str("CFBundleIdentifier")? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    let ver: std.Option<str> = try { c.opt_str("CFBundleShortVersionString")? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    let a = match id { std.Option.Some(v) => v, std.Option.None => "".clone() }
+    let b = match ver { std.Option.Some(v) => v, std.Option.None => "".clone() }
+    (a.clone(), b.clone())
+}
+
 fn bundle_info(bundle_path: str) -> (str, str) needs { std.sys.Process } {
     let info = "${bundle_path}/Contents/Info.plist"
     let out = run_tool("/usr/bin/plutil", ["-convert", "json", "-o", "-", info.clone()])
     if !out.ok { return ("".clone(), "".clone()) }
-    let c = std.json.Cursor.new(std.bytes.of_str(out.stdout.clone()))
-    let id: std.Option<str> = try { c.opt_str("CFBundleIdentifier")? } catch { std.json.Bad { .. } => std.Option<str>.None }
-    let ver: std.Option<str> = try { c.opt_str("CFBundleShortVersionString")? } catch { std.json.Bad { .. } => std.Option<str>.None }
-    let a = match id { std.Option.Some(v) => v, std.Option.None => "" }
-    let b = match ver { std.Option.Some(v) => v, std.Option.None => "" }
-    (a.clone(), b.clone())
+    info_fields(out.stdout.clone())
 }
 
 fn is_protected_name(name: str) -> bool {
@@ -94,45 +99,91 @@ fn residue_candidates(home: str, bid: str, name: str) -> Vec<ResidueCand> {
 pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<DiskRoot>, mut errors: Vec<str>, mut notes: Vec<str>) -> Vec<AppDraft> needs { std.sys.Fs, std.sys.Process } {
     let drafts = Vec.new<AppDraft>()
     let paths = Vec.new<str>()
+    let names = Vec.new<str>()
+    let dirs = Vec.new<str>()
     for dir in app_dirs(home.clone()) {
         let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
         for e in entries {
             if !e.name.ends_with(".app") { continue }
             let bundle = "${dir}/${e.name}"
-            let name = e.name[0u64..e.name.len() - 4u64].clone()
-            let (bid, ver) = bundle_info(bundle.clone())
-            let idx = drafts.len()
-            let d = AppDraft {
-                name: name.clone(),
-                bundle_path: bundle.clone(),
-                bundle_id: bid.clone(),
-                version: ver.clone(),
-                bundle_key: "app:${idx}".clone(),
-                system: dir.starts_with("/System/"),
-                package_manager: bundle.starts_with("/opt/homebrew/Caskroom") || name == "Homebrew",
-                protected_app: is_protected_name(name.clone()),
-            }
-            drafts.push(d)
             paths.push(bundle.clone())
-            roots.push(DiskRoot { key: "app:${idx}".clone(), path: bundle.clone(), label: "app-bundle".clone() })
+            names.push(e.name[0u64..e.name.len() - 4u64].clone())
+            dirs.push(dir.clone())
         }
     }
-    // Spotlight last-used dates, batched (one mdls call per 40 apps, order preserved).
-    let dates = Vec.new<Option<u64>>()
-    loop (start: u64 = 0u64) {
-        if start >= paths.len() { break }
+    // Bundle id + version: one parallel plutil batch over every Info.plist
+    // (109 serial conversions cost ~0.3 s per scan; batched they cost ~0.03 s).
+    let argvs = Vec.new<Vec<str>>()
+    for b in paths {
+        let a = Vec.new<str>()
+        a.push("/usr/bin/plutil".clone())
+        a.push("-convert".clone())
+        a.push("json".clone())
+        a.push("-o".clone())
+        a.push("-".clone())
+        a.push("${b}/Contents/Info.plist".clone())
+        argvs.push(a.clone())
+    }
+    let infos = try { std.sys.run_argvs(argvs, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    for i in 0..paths.len() {
+        let bundle = paths[i].clone()
+        let name = names[i].clone()
+        let dir = dirs[i].clone()
+        let bid = "".clone()
+        let ver = "".clone()
+        if i < infos.len() {
+            let o = infos[i].clone()
+            let good = match o.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false
+            }
+            if good {
+                let (b2, v2) = info_fields(o.stdout.clone())
+                bid = b2
+                ver = v2
+            }
+        }
+        let idx = drafts.len()
+        let d = AppDraft {
+            name: name.clone(),
+            bundle_path: bundle.clone(),
+            bundle_id: bid.clone(),
+            version: ver.clone(),
+            bundle_key: "app:${idx}".clone(),
+            system: dir.starts_with("/System/"),
+            package_manager: bundle.starts_with("/opt/homebrew/Caskroom") || name == "Homebrew",
+            protected_app: is_protected_name(name.clone()),
+        }
+        drafts.push(d)
+        roots.push(DiskRoot { key: "app:${idx}".clone(), path: bundle.clone(), label: "app-bundle".clone() })
+    }
+    // Spotlight last-used dates: 40 bundles per mdls call, all calls in one batch.
+    let mdls_argvs = Vec.new<Vec<str>>()
+    let mdls_counts = Vec.new<u64>()
+    let start = 0u64
+    while start < paths.len() {
         let end = if start + 40u64 > paths.len() { paths.len() } else { start + 40u64 }
         let args = Vec.new<str>()
         args.push("-name".clone())
         args.push("kMDItemLastUsedDate".clone())
         for i in start..end { args.push(paths[i].clone()) }
-        let out = run_tool("/usr/bin/mdls", args)
-        if !out.ok && out.stdout.trim().len() == 0u64 {
-            errors.push("mdls failed for ${end - start} app bundle(s): ${out.stderr.trim()}".clone())
+        mdls_argvs.push(args.clone())
+        mdls_counts.push(end - start)
+        start = end
+    }
+    let mdls_outs = try { std.sys.run_argvs(mdls_argvs, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    let dates = Vec.new<Option<u64>>()
+    for j in 0..mdls_outs.len() {
+        let out = mdls_outs[j].clone()
+        let good = match out.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+        if !good && out.stdout.trim().len() == 0u64 && j < mdls_counts.len() {
+            errors.push("mdls failed for ${mdls_counts[j]} app bundle(s): ${out.stderr.trim()}".clone())
         }
-        let batch = parse_mdls_dates(out.stdout.clone())
-        for d in batch { dates.push(d) }
-        continue(end)
+        for d in parse_mdls_dates(out.stdout.clone()) { dates.push(d) }
     }
     let nulls = 0u64
     for i in 0..drafts.len() {

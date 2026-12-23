@@ -1,0 +1,88 @@
+/// Rescan cache for disk measurements.
+///
+/// Spec §8 asks for a full scan < 10 s and a rescan < 2 s. A full scan walks every
+/// root with getattrlistbulk; a rescan inside TTL reuses the cached size of each
+/// root whose own directory mtime is unchanged, so only the roots that changed
+/// are walked. The cache lives in the Curfew store (`~/Library/Application
+/// Support/Curfew`, the model's protected `curfew-store` path) and is written
+/// atomically after a complete scan. A wrong/stale/foreign cache is ignored.
+namespace curfew.scan
+
+const CACHE_VERSION: u64 = 1u64
+/// A cached root measurement is reusable for this many seconds after the scan.
+pub const RESCAN_TTL_S: u64 = 120u64
+
+@derive(std.Json)
+pub struct CacheEntry {
+    key: str = ""
+    path: str = ""
+    kb: u64 = 0
+    ok: bool = false
+    /// root directory mtime (epoch seconds); 0 = unknown and never matches
+    mtime: u64 = 0
+    /// unreadable leaves named by the walk of this root (re-emitted on a rescan)
+    errs: Vec<str> = []
+    /// hard-link duplicates the walk counted once inside this root
+    dup_files: u64 = 0
+    dup_bytes: u64 = 0
+}
+
+@derive(std.Json)
+pub struct ScanCache {
+    version: u64 = 0
+    host: str = ""
+    at: u64 = 0
+    entries: Vec<CacheEntry> = []
+}
+
+pub fn store_dir(home: str) -> str {
+    "${home}/Library/Application Support/Curfew"
+}
+
+pub fn cache_path(home: str) -> str {
+    "${store_dir(home.clone())}/scan-cache.json"
+}
+
+/// Load the cache for a rescan: empty when missing, unreadable, another version,
+/// another host, in the future, or older than `ttl`.
+pub fn load_cache(home: str, host: str, now: u64, ttl: u64) -> Vec<CacheEntry> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(cache_path(home.clone()))? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+    if text.len() == 0u64 { return Vec.new<CacheEntry>() }
+    let c = try { std.json.decode<ScanCache>(text.clone())? } catch {
+        std.json.Bad { .. } => ScanCache {}
+    }
+    if c.version != CACHE_VERSION { return Vec.new<CacheEntry>() }
+    if c.host != host { return Vec.new<CacheEntry>() }
+    if c.at > now + 5u64 { return Vec.new<CacheEntry>() }
+    if now > c.at && now - c.at > ttl { return Vec.new<CacheEntry>() }
+    c.entries
+}
+
+/// Write the cache atomically; returns false when the store could not be written
+/// (the scan itself must not fail because of the cache).
+pub fn save_cache(home: str, host: str, at: u64, entries: Vec<CacheEntry>) -> bool needs { std.sys.Fs } {
+    let dir = store_dir(home.clone())
+    let made = try { std.sys.Fs.create_dir(dir.clone())?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    let c = ScanCache { version: CACHE_VERSION, host: host.clone(), at, entries: entries.clone() }
+    let encoded = std.json.encode(c)
+    try {
+        std.sys.Fs.write_atomic(cache_path(home.clone()), std.bytes.of_str(encoded.clone()))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// The entry that may be reused for `path` at root mtime `mtime`, if any.
+pub fn lookup(entries: Vec<CacheEntry>, path: str, mtime: u64) -> Option<CacheEntry> {
+    if mtime == 0u64 { return Option.None }
+    for e in entries {
+        if e.path == path && e.mtime == mtime { return Option.Some(e.clone()) }
+    }
+    Option.None
+}

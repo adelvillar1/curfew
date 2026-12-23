@@ -201,3 +201,39 @@ test "WalkMsg round-trips through the worker wire format" {
     assert back.ml[0].alloc == 4096u64
     assert back.errs.len() == 1u64
 }
+
+test "rescan cache: an entry matches only the same path and mtime" {
+    let entries = Vec.new<curfew.scan.CacheEntry>()
+    entries.push(curfew.scan.CacheEntry { key: "k1".clone(), path: "/a".clone(), kb: 100u64, ok: true, mtime: 5000u64 })
+    entries.push(curfew.scan.CacheEntry { key: "k2".clone(), path: "/b".clone(), kb: 200u64, ok: false, mtime: 6000u64 })
+    let hit = curfew.scan.lookup(entries.clone(), "/a".clone(), 5000u64)
+    assert hit is std.Option.Some(_)
+    match hit { .Some(c) => { assert c.kb == 100u64 && c.ok }, .None => { assert false } }
+    // mtime drift (the root changed) misses
+    assert !(curfew.scan.lookup(entries.clone(), "/a".clone(), 5001u64) is std.Option.Some(_))
+    // unknown mtime never matches
+    assert !(curfew.scan.lookup(entries.clone(), "/a".clone(), 0u64) is std.Option.Some(_))
+    // other path misses
+    assert !(curfew.scan.lookup(entries.clone(), "/c".clone(), 5000u64) is std.Option.Some(_))
+}
+
+test "rescan cache: ScanCache round-trips through JSON with errors and dup counts" {
+    let c = curfew.scan.ScanCache {
+        version: 1u64,
+        host: "host.local".clone(),
+        at: 1797900000u64,
+        entries: [curfew.scan.CacheEntry {
+            key: "k".clone(), path: "/a/b".clone(), kb: 4096u64, ok: true, mtime: 1797900000u64,
+            errs: ["unreadable path: /a/b/x".clone()], dup_files: 2u64, dup_bytes: 8192u64,
+        }],
+    }
+    let enc = std.json.encode(c.clone())
+    let back = try { std.json.decode<curfew.scan.ScanCache>(enc.clone())? } catch { std.json.Bad { .. } => curfew.scan.ScanCache {} }
+    assert back.version == 1u64
+    assert back.host == "host.local"
+    assert back.entries.len() == 1u64
+    assert back.entries[0].kb == 4096u64
+    assert back.entries[0].errs.len() == 1u64
+    assert back.entries[0].dup_bytes == 8192u64
+    assert curfew.scan.cache_path("/Users/owner".clone()) == "/Users/owner/Library/Application Support/Curfew/scan-cache.json"
+}

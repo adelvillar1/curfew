@@ -160,10 +160,10 @@ fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<
     let alist = AttrList {
         bitmapcount: 5u16,
         reserved: 0u16,
-        commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_OBJID | ATTR_CMN_FILEID | ATTR_CMN_ERROR,
+        commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_ERROR,
         volattr: 0u32,
         dirattr: 0u32,
-        fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH,
+        fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
         forkattr: 0u32,
     }
     let dirs = Vec.new<str>()

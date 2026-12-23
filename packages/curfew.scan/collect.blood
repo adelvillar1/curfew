@@ -169,35 +169,71 @@ fn disk_roots(home: str, tmp: str, now: u64, mut errors: Vec<str>, mut notes: Ve
         add_root(mut out, "temp-${e.name}".clone(), full.clone(), "")
     }
     // Project build artifacts in active repos (bounded: ~/Projects depth 1).
+    // Artifact directories are collected first; the git calls for the repos that
+    // have any run as one parallel batch instead of 2 serial spawns per repo.
     let projects = "${home}/Projects"
     let pentries = try { std.sys.Fs.list(projects.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
-    let scanned = 0u64
+    let art_repos = Vec.new<str>()
+    let art_paths = Vec.new<Vec<str>>()
     for pe in pentries {
         if !(pe.kind is std.sys.FileKind.Dir) { continue }
-        if scanned >= 60u64 { break }
+        if art_repos.len() >= 60u64 { break }
         let repo = "${projects}/${pe.name}"
-        scanned += 1u64
-        let commit = 0u64
-        let uncommitted = 0u64
-        let have_any = false
+        let found = Vec.new<str>()
         for a in ["node_modules", ".next", ".build", "target"] {
             let full = "${repo}/${a}"
             let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(full.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
-            if st is std.Option.Some(_) {
-                if !have_any {
-                    let g = run_tool("/usr/bin/git", ["-C", repo.clone(), "log", "-1", "--format=%ct"])
-                    if g.ok { commit = num(g.stdout.trim()) }
-                    let gs = run_tool("/usr/bin/git", ["-C", repo.clone(), "status", "--porcelain"])
-                    if gs.ok {
-                        for line in gs.stdout.lines() {
-                            let l = line.trim()
-                            if l.len() > 0u64 { uncommitted += 1u64 }
-                        }
-                    }
+            if st is std.Option.Some(_) { found.push(full.clone()) }
+        }
+        if found.len() > 0u64 {
+            art_repos.push(repo.clone())
+            art_paths.push(found.clone())
+        }
+    }
+    let argvs = Vec.new<Vec<str>>()
+    for repo in art_repos {
+        let gl = Vec.new<str>()
+        gl.push("/usr/bin/git".clone())
+        gl.push("-C".clone())
+        gl.push(repo.clone())
+        gl.push("log".clone())
+        gl.push("-1".clone())
+        gl.push("--format=%ct".clone())
+        argvs.push(gl.clone())
+        let gs = Vec.new<str>()
+        gs.push("/usr/bin/git".clone())
+        gs.push("-C".clone())
+        gs.push(repo.clone())
+        gs.push("status".clone())
+        gs.push("--porcelain".clone())
+        argvs.push(gs.clone())
+    }
+    let outs = try { std.sys.run_argvs(argvs, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    for i in 0..art_repos.len() {
+        let repo = art_repos[i].clone()
+        let commit = 0u64
+        let uncommitted = 0u64
+        let li = i * 2u64
+        if li < outs.len() {
+            let g = outs[li].clone()
+            let good = match g.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+            if good { commit = num(g.stdout.trim()) }
+        }
+        if li + 1u64 < outs.len() {
+            let gs = outs[li + 1u64].clone()
+            let good = match gs.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+            if good {
+                for line in gs.stdout.lines() {
+                    let l = line.trim()
+                    if l.len() > 0u64 { uncommitted += 1u64 }
                 }
-                out.push(FactRoot { id: "art:${full}".clone(), path: full.clone(), label: "build-output".clone(), repo_last_commit: commit, uncommitted, owner: "" })
-                have_any = true
             }
+        }
+        let dirs = art_paths[i].clone()
+        for d in dirs {
+            out.push(FactRoot { id: "art:${d}".clone(), path: d.clone(), label: "build-output".clone(), repo_last_commit: commit, uncommitted, owner: "" })
         }
     }
     let _ = now
@@ -215,46 +251,105 @@ fn scan_worktrees(home: str, now: u64, mut errors: Vec<str>) -> WtPlan needs { s
     let plan = WtPlan {}
     let projects = "${home}/Projects"
     let entries = try { std.sys.Fs.list(projects.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
-    let scanned = 0u64
+    let repos = Vec.new<str>()
     for e in entries {
         if !(e.kind is std.sys.FileKind.Dir) { continue }
-        if scanned >= 40u64 { break }
+        if repos.len() >= 40u64 { break }
         let repo = "${projects}/${e.name}"
-        let git = "${repo}/.git"
-        let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(git.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
-        if !(st is std.Option.Some(_)) { continue }
-        scanned += 1u64
-        let out = run_tool("/usr/bin/git", ["-C", repo.clone(), "worktree", "list", "--porcelain"])
-        if !out.ok {
-            if errors.len() < 200u64 { errors.push("git worktree list failed for ${repo}: ${out.stderr.trim()}".clone()) }
+        let st: std.Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat("${repo}/.git".clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+        if st is std.Option.Some(_) { repos.push(repo.clone()) }
+    }
+    // One parallel batch of `git worktree list --porcelain` (one spawn per repo
+    // was ~10 ms each; the batch is one round of git startups).
+    let argvs = Vec.new<Vec<str>>()
+    for repo in repos {
+        let a = Vec.new<str>()
+        a.push("/usr/bin/git".clone())
+        a.push("-C".clone())
+        a.push(repo.clone())
+        a.push("worktree".clone())
+        a.push("list".clone())
+        a.push("--porcelain".clone())
+        argvs.push(a.clone())
+    }
+    let outs = try { std.sys.run_argvs(argvs, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    // Collect extra worktrees, then batch `log -1` + `status --porcelain` for them.
+    let wt_paths = Vec.new<str>()
+    let wt_repos = Vec.new<str>()
+    let wt_branches = Vec.new<str>()
+    for i in 0..repos.len() {
+        let repo = repos[i].clone()
+        if i >= outs.len() { continue }
+        let o = outs[i].clone()
+        let good = match o.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+        if !good {
+            if errors.len() < 200u64 { errors.push("git worktree list failed for ${repo}: ${o.stderr.trim()}".clone()) }
             continue
         }
-        for w in parse_git_worktrees(out.stdout.clone()) {
+        for w in parse_git_worktrees(o.stdout.clone()) {
             if w.path == repo { continue }
             if w.path.len() == 0u64 { continue }
-            let last = run_tool("/usr/bin/git", ["-C", w.path.clone(), "log", "-1", "--format=%ct"])
-            let ts = if last.ok { num(last.stdout.trim()) } else { 0u64 }
-            let dirty = run_tool("/usr/bin/git", ["-C", w.path.clone(), "status", "--porcelain"])
-            let dirty_n = 0u64
-            if dirty.ok {
+            wt_paths.push(w.path.clone())
+            wt_repos.push(repo.clone())
+            wt_branches.push(w.branch.clone())
+        }
+    }
+    let argvs2 = Vec.new<Vec<str>>()
+    for p in wt_paths {
+        let gl = Vec.new<str>()
+        gl.push("/usr/bin/git".clone())
+        gl.push("-C".clone())
+        gl.push(p.clone())
+        gl.push("log".clone())
+        gl.push("-1".clone())
+        gl.push("--format=%ct".clone())
+        argvs2.push(gl.clone())
+        let gs = Vec.new<str>()
+        gs.push("/usr/bin/git".clone())
+        gs.push("-C".clone())
+        gs.push(p.clone())
+        gs.push("status".clone())
+        gs.push("--porcelain".clone())
+        argvs2.push(gs.clone())
+    }
+    let outs2 = try { std.sys.run_argvs(argvs2, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    for i in 0..wt_paths.len() {
+        let path = wt_paths[i].clone()
+        let repo = wt_repos[i].clone()
+        let ts = 0u64
+        let dirty_n = 0u64
+        let li = i * 2u64
+        if li < outs2.len() {
+            let last = outs2[li].clone()
+            let good = match last.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+            if good { ts = num(last.stdout.trim()) }
+        }
+        if li + 1u64 < outs2.len() {
+            let dirty = outs2[li + 1u64].clone()
+            let good = match dirty.status { std.sys.Exit.Code { code } => code == 0u8, _ => false }
+            if good {
                 for line in dirty.stdout.lines() {
                     let l = line.trim()
                     if l.len() > 0u64 { dirty_n += 1u64 }
                 }
             }
-            plan.facts.push(curfew.model.WorktreeFact {
-                id: "wt:${w.path}".clone(),
-                path: w.path.clone(),
-                repo: repo.clone(),
-                branch: w.branch.clone(),
-                last_commit: ts,
-                age_secs: if now > ts { now - ts } else { 0u64 },
-                bytes: 0u64,
-                dirty_files: dirty_n,
-                merged: false,
-            })
-            plan.roots.push(DiskRoot { key: "wt:${w.path}".clone(), path: w.path.clone(), label: "worktree".clone() })
         }
+        plan.facts.push(curfew.model.WorktreeFact {
+            id: "wt:${path}".clone(),
+            path: path.clone(),
+            repo: repo.clone(),
+            branch: wt_branches[i].clone(),
+            last_commit: ts,
+            age_secs: if now > ts { now - ts } else { 0u64 },
+            bytes: 0u64,
+            dirty_files: dirty_n,
+            merged: false,
+        })
+        plan.roots.push(DiskRoot { key: "wt:${path}".clone(), path: path.clone(), label: "worktree".clone() })
     }
     plan
 }

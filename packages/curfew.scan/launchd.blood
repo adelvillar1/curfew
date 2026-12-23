@@ -105,10 +105,56 @@ pub fn plist_meta(path: str) -> PlistMeta needs { std.sys.Process } {
 /// Fill launchd membership and plist metadata onto the process facts.
 /// `budget` caps plutil conversions (the M2 scan stays inside its time budget);
 /// processes past the cap keep their label but report no plist metadata.
+/// The plutil conversions run as one parallel batch (`std.sys.run_argvs`): ~2.6 ms
+/// each serial was ~0.4 s per scan for the 220-label budget.
 pub fn fill_launchd(procs: Vec<curfew.model.ProcFact>, st: LaunchdState, budget: u64) -> Vec<curfew.model.ProcFact> needs { std.sys.Process } {
+    // Labels that need metadata: once per label, within budget.
+    let labels = Vec.new<str>()
+    let paths = Vec.new<str>()
+    let argvs = Vec.new<Vec<str>>()
+    for p in procs {
+        match st.label_by_pid.lookup(p.pid) {
+            .None => ()
+            .Some(label) => {
+                if !labels.contains(label.clone()) && labels.len() < budget {
+                    labels.push(label.clone())
+                    match find_plist(st, label.clone()) {
+                        .Some(path) => {
+                            let a = Vec.new<str>()
+                            a.push("/usr/bin/plutil".clone())
+                            a.push("-convert".clone())
+                            a.push("json".clone())
+                            a.push("-o".clone())
+                            a.push("-".clone())
+                            a.push(path.clone())
+                            argvs.push(a.clone())
+                            paths.push(path.clone())
+                        }
+                        .None => { paths.push("".clone()) }
+                    }
+                }
+            }
+        }
+    }
+    let outs = try { std.sys.run_argvs(argvs, 12u64)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    let meta_by_label = Map.new<str, PlistMeta>()
+    let path_by_label = Map.new<str, str>()
+    let l = 0u64
+    while l < labels.len() && l < outs.len() {
+        let o = outs[l].clone()
+        let good = match o.status {
+            std.sys.Exit.Code { code } => code == 0u8,
+            _ => false
+        }
+        if good && paths[l].len() > 0u64 {
+            meta_by_label.insert(labels[l].clone(), parse_plist_meta(o.stdout.clone()))
+            path_by_label.insert(labels[l].clone(), paths[l].clone())
+        }
+        l += 1u64
+    }
     let out = Vec.new<curfew.model.ProcFact>()
-    let parsed = Vec.new<str>()
-    let converted = 0u64
     for p in procs {
         let q = p.clone()
         q.launchd_checked = st.membership_checked
@@ -116,22 +162,19 @@ pub fn fill_launchd(procs: Vec<curfew.model.ProcFact>, st: LaunchdState, budget:
             .None => ()
             .Some(label) => {
                 q.launchd_label = .Some(label.clone())
-                // metadata parse: once per label, within budget
-                if !parsed.contains(label.clone()) && converted < budget {
-                    match find_plist(st, label.clone()) {
-                        .Some(path) => {
-                            let m = plist_meta(path.clone())
-                            if !m.parse_error {
-                                q.launchd_plist = .Some(path.clone())
-                                q.launchd_keepalive = m.keep_alive
-                                q.launchd_trigger = m.trigger.clone()
-                                if m.logs.len() > 0u64 { q.launchd_logs = .Some(m.logs.clone()) }
+                match meta_by_label.lookup(label.clone()) {
+                    .Some(m) => {
+                        if !m.parse_error {
+                            match path_by_label.lookup(label.clone()) {
+                                .Some(path) => q.launchd_plist = .Some(path.clone()),
+                                .None => ()
                             }
-                            parsed.push(label.clone())
-                            converted += 1u64
+                            q.launchd_keepalive = m.keep_alive
+                            q.launchd_trigger = m.trigger.clone()
+                            if m.logs.len() > 0u64 { q.launchd_logs = .Some(m.logs.clone()) }
                         }
-                        .None => ()
                     }
+                    .None => ()
                 }
             }
         }

@@ -52,6 +52,10 @@ pub struct DiskMeasure {
     pool_ms_max: u64 = 0
     /// directory tasks the roots were expanded into
     expand_tasks: u64 = 0
+    /// rescan cache: roots reused without walking, and what to persist for next time
+    reused: u64 = 0
+    cache_entries: Vec<CacheEntry> = []
+    cache_saved: bool = false
 }
 
 const BUCKETS: u64 = 48
@@ -232,7 +236,7 @@ fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs {
 /// Roots are expanded into directory tasks and walked by a pool of child
 /// processes (`curfew __walk`, one JSON line per task); any task the pool did not
 /// answer is walked in-process, and a root whose walk failed falls back to `du`.
-pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
+pub fn measure_roots(roots: Vec<DiskRoot>, cached: Vec<CacheEntry>) -> DiskMeasure needs {
     std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys, std.sys.Env, std.sys.FsSys
 } {
     let out = DiskMeasure {}
@@ -275,10 +279,46 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
     }
     out.walked = walk_keys.len()
 
+    // Rescan cache: a root whose own directory mtime is unchanged reuses its cached
+    // size and is not walked at all (spec §8: rescan < 2 s). `cached` is empty on a
+    // cold scan or with --fresh.
+    let reuse = Vec.new<bool>()
+    let reuse_kb = Vec.new<u64>()
+    let reuse_ok = Vec.new<bool>()
+    let mtimes = Vec.new<u64>()
+    let cache_map = Map.new<str, CacheEntry>()
+    for c in cached { cache_map.insert(c.path.clone(), c.clone()) }
+    for i in 0..walk_keys.len() {
+        let p = walk_paths[i].clone()
+        let mt = match lstat_opt(p.clone()) { .Some(s) => stat_secs(s), .None => 0u64 }
+        mtimes.push(mt)
+        let c = match cache_map.lookup(p.clone()) {
+            .Some(e) => e.clone(),
+            .None => CacheEntry {}
+        }
+        let hit = mt > 0u64 && c.mtime == mt && c.path == p && c.key == walk_keys[i].clone()
+        reuse.push(hit)
+        if hit {
+            reuse_kb.push(c.kb)
+            reuse_ok.push(c.ok)
+            out.reused += 1u64
+            out.dup_files += c.dup_files
+            out.dup_bytes += c.dup_bytes
+            for e in c.errs {
+                if e.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(e.clone()) }
+            }
+        } else {
+            reuse_kb.push(0u64)
+            reuse_ok.push(true)
+        }
+    }
+
     // Directory tasks: depth-bounded expansion, shallow parent + deep leaves.
     let tasks = Vec.new<WalkTask>()
     for i in 0..walk_keys.len() {
-        expand_tasks(walk_keys[i].clone(), walk_paths[i].clone(), EXPAND_DEPTH, mut tasks)
+        if !reuse[i] {
+            expand_tasks(walk_keys[i].clone(), walk_paths[i].clone(), EXPAND_DEPTH, mut tasks)
+        }
     }
     out.expand_tasks = tasks.len()
 
@@ -332,6 +372,9 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
     let ok_by_key = Map<str, bool>.new()
     let failed_keys = Map.new<str, bool>()
     let seen_link = Map.new<str, bool>()
+    let errs_by_key = Map.new<str, Vec<str>>()
+    let dupf_by_key = Map.new<str, u64>()
+    let dupb_by_key = Map.new<str, u64>()
     for i in 0..tasks.len() {
         let t = tasks[i].clone()
         let m = if by_path.contains(t.path.clone()) {
@@ -345,8 +388,13 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
         let key = t.key.clone()
         out.dup_bytes += m.dup_bytes
         out.dup_files += m.dup_files
+        dupf_by_key.insert(key.clone(), (dupf_by_key.lookup(key.clone()) ?? 0u64) + m.dup_files)
+        dupb_by_key.insert(key.clone(), (dupb_by_key.lookup(key.clone()) ?? 0u64) + m.dup_bytes)
         for e in m.errs {
             if e.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(e.clone()) }
+            let cur = errs_by_key.lookup(key.clone()) ?? Vec.new<str>()
+            cur.push(e.clone())
+            errs_by_key.insert(key.clone(), cur.clone())
         }
         if m.failed {
             failed_keys.insert(key.clone(), true)
@@ -359,6 +407,8 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
                 if add >= l.alloc { add -= l.alloc } else { add = 0u64 }
                 out.dup_bytes += l.alloc
                 out.dup_files += 1u64
+                dupf_by_key.insert(key.clone(), (dupf_by_key.lookup(key.clone()) ?? 0u64) + 1u64)
+                dupb_by_key.insert(key.clone(), (dupb_by_key.lookup(key.clone()) ?? 0u64) + l.alloc)
             } else {
                 seen_link.insert(k2, true)
             }
@@ -375,11 +425,43 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
             fallback.push(DiskRoot { key: key.clone(), path: walk_paths[i].clone(), label: "" })
             continue
         }
+        let kb = if reuse[i] {
+            reuse_kb[i]
+        } else {
+            (bytes_by_key.lookup(key.clone()) ?? 0u64) / 1024u64
+        }
+        let ok = if reuse[i] {
+            reuse_ok[i]
+        } else {
+            ok_by_key.lookup(key.clone()) ?? true
+        }
         out.measured.push(Measured {
             key: key.clone(),
             path: walk_paths[i].clone(),
-            kb: (bytes_by_key.lookup(key.clone()) ?? 0u64) / 1024u64,
-            ok: ok_by_key.lookup(key.clone()) ?? true,
+            kb,
+            ok,
+        })
+        out.cache_entries.push(CacheEntry {
+            key: key.clone(),
+            path: walk_paths[i].clone(),
+            kb,
+            ok,
+            mtime: mtimes[i],
+            errs: if reuse[i] {
+                match cache_map.lookup(walk_paths[i].clone()) { .Some(c) => c.errs.clone(), .None => Vec.new<str>() }
+            } else {
+                errs_by_key.lookup(key.clone()) ?? Vec.new<str>()
+            },
+            dup_files: if reuse[i] {
+                match cache_map.lookup(walk_paths[i].clone()) { .Some(c) => c.dup_files, .None => 0u64 }
+            } else {
+                dupf_by_key.lookup(key.clone()) ?? 0u64
+            },
+            dup_bytes: if reuse[i] {
+                match cache_map.lookup(walk_paths[i].clone()) { .Some(c) => c.dup_bytes, .None => 0u64 }
+            } else {
+                dupb_by_key.lookup(key.clone()) ?? 0u64
+            },
         })
     }
     if out.pool_tasks > 0u64 || out.pool_missing > 0u64 {
