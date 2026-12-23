@@ -1,0 +1,205 @@
+/// N5a (plan S7): deterministic JSON goldens for the new action plan docs.
+///
+/// Fixture/simulator only: the MCP docs come from the N3 simulator (`SimMcpTools`,
+/// TempDir home/store, no ps/kill/config write); the Startup docs come from the pure N1
+/// fixture preview over the N0 fixture inventory (no launchctl, no System Events, no
+/// journal). Nothing on the real machine is read or changed.
+///
+/// Normalization: the TempDir base path, the qid/date assigned to a quarantine and the
+/// FNV hashes of fixture configs and command lines depend on the scratch directory, so
+/// they become `<base>`, `<qid>`, `<date>`, `<hash>`; every other field is pinned.
+namespace curfew.tests
+
+fn ag_is_hex(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) }
+
+/// Replace each run of exactly 16 lowercase hex bytes with `<hash>` (FNV-1a 64 hashes).
+/// Slices only at hex-run boundaries, which are ASCII and therefore char boundaries.
+fn ag_norm_hashes(s: str) -> str {
+    let out = "".clone()
+    let last = 0u64
+    loop (i: u64 = 0u64) {
+        if i >= s.len() { break () }
+        if ag_is_hex(s.byte(i)) {
+            let j = loop (k: u64 = i + 1u64) {
+                if k >= s.len() { break k }
+                if !ag_is_hex(s.byte(k)) { break k }
+                continue(k + 1u64)
+            }
+            if j - i == 16u64 {
+                out = "${out}${s[last..i]}<hash>"
+                last = j
+            }
+            continue(j)
+        }
+        continue(i + 1u64)
+    }
+    "${out}${s[last..s.len()]}"
+}
+
+/// Replace the `YYYY-MM-DD` segment that follows `mcp-quarantine/` with `<date>`.
+fn ag_norm_qdate(s: str) -> str {
+    let out = "".clone()
+    let pos = 0u64
+    loop {
+        if pos >= s.len() { break }
+        match std.text.find_sub_in(s, pos, s.len(), "mcp-quarantine/") {
+            .Some(at) => {
+                let d0 = at + 15u64
+                if d0 + 10u64 <= s.len() && s.byte(d0 + 4u64) == 45u8 && s.byte(d0 + 7u64) == 45u8 {
+                    out = "${out}${s[pos..d0]}<date>"
+                    pos = d0 + 10u64
+                } else {
+                    out = "${out}${s[pos..d0]}"
+                    pos = d0
+                }
+            }
+            .None => {
+                out = "${out}${s[pos..s.len()]}"
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Replace the numeric value of every `"Bytes":<n>` backup field with `<bytes>`. A fixture
+/// config file names the scratch install dir, so its recorded size moves with the TempDir
+/// suffix; the tests pin the real relation (`bytes == the config file's size`) instead.
+fn ag_norm_bytes(s: str) -> str {
+    let out = "".clone()
+    let pos = 0u64
+    loop {
+        if pos >= s.len() { break }
+        match std.text.find_sub_in(s, pos, s.len(), "\"Bytes\":".clone()) {
+            .Some(at) => {
+                let d0 = at + 8u64
+                let d1 = loop (k: u64 = d0) {
+                    if k >= s.len() { break k }
+                    if s.byte(k) < 48u8 || s.byte(k) > 57u8 { break k }
+                    continue(k + 1u64)
+                }
+                out = "${out}${s[pos..d0]}<bytes>"
+                pos = d1
+            }
+            .None => {
+                out = "${out}${s[pos..s.len()]}"
+                break
+            }
+        }
+    }
+    out
+}
+
+fn ag_norm(s: str, base: str, qid: str) -> str {
+    let t = sv4_replace_all(s.clone(), base.clone(), "<base>".clone())
+    if qid.len() > 0u64 { t = sv4_replace_all(t.clone(), qid.clone(), "<qid>".clone()) }
+    ag_norm_bytes(ag_norm_hashes(ag_norm_qdate(t)))
+}
+
+/// Compare `got` with `fixtures/<name>.golden`. With `CURFEW_WRITE_GOLDENS=1` the file is
+/// written instead (used once to create the goldens; never in a normal test run).
+fn ag_golden(name: str, got: str) needs { std.sys.Fs, std.sys.Env } {
+    let path = "fixtures/${name}.golden".clone()
+    if std.sys.Env.var_non_empty("CURFEW_WRITE_GOLDENS".clone()).is_some() {
+        let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str("${got}\n".clone()))?; true } catch { std.sys.IoError { .. } => false }
+        return
+    }
+    let want = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+    assert want.len() > 0u64
+    assert got == want.trim()
+}
+
+fn ag_fixed_store() -> curfew.exec.Store {
+    curfew.exec.store_at("/curfew-n5-golden/store".clone(), "/Users/owner".clone())
+}
+
+// ================================================================ startup action goldens
+
+test "action golden: startup disable preview from the fixture inventory (no tool, no journal)" {
+    provide { std.sys.Host } {
+        let doc = sv4_doc()
+        let it = sv4_need(doc.clone(), "local.calendar-weekday".clone())?
+        let d = curfew.exec.startup_preview_from_item(ag_fixed_store(), 501u32, curfew.exec.StartupAct.Disable, it.clone())
+        assert d.ok && !d.refused && d.action == "Disable" && d.mode == "dry-run" && d.result == "preview" && !d.verified
+        assert d.kind == "agent" && d.scope == "user" && d.label == "local.calendar-weekday"
+        assert d.commands.len() == 2u64 && d.reversible && d.journal_id == ""
+        let js = std.json.encode(d.clone())
+        ag_golden("startup_action_disable_preview".clone(), js)
+    }
+}
+
+test "action golden: startup refusal shape (protected Hermes) names no command and no journal write" {
+    provide { std.sys.Host } {
+        let doc = sv4_doc()
+        let it = sv4_need(doc.clone(), "ai.hermes.gateway".clone())?
+        let d = curfew.exec.startup_preview_from_item(ag_fixed_store(), 501u32, curfew.exec.StartupAct.Quarantine, it.clone())
+        assert d.refused && !d.ok && d.refusal == "refused:protected-hermes" && d.commands.len() == 0u64
+        assert d.kind == "" && d.scope == "" && !d.verified && d.qid == ""
+        let js = std.json.encode(d.clone())
+        ag_golden("startup_action_refused".clone(), js)
+    }
+}
+
+// ================================================================ MCP action goldens
+
+test "action golden: mcp uninstall dry-run preview (shared pdfcraft from hermes)" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n5-golden-prev")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let cap = mx_capture(e.clone())
+        let d = curfew.exec.mcp_uninstall_plan(cap, e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+        assert !d.refused && d.ok && d.action == "Uninstall" && d.mode == "dry-run" && d.result == "preview"
+        assert d.harnesses == ["hermes".clone()] && d.pids == [87750u32] && d.qid == "" && d.journal_id == ""
+        // the recorded backup size is the real config file size (the golden normalizes it)
+        assert d.backups.len() == 1u64 && d.backups[0].bytes == mx_read(mx_hermes_path(e.clone())).len()
+        // the dry-run wrote nothing and ran no tool
+        assert !mx_exists(curfew.exec.journal_path(e.store.clone()))
+        assert mx_calls(e.clone()).len() == 0u64
+        let js = std.json.encode(d.clone())
+        ag_golden("mcp_action_uninstall_preview".clone(), ag_norm(js, e.base.clone(), "".clone()))
+    }
+}
+
+test "action golden: mcp uninstall refusal shape (shared server with no selector)" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n5-golden-ref")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let cap = mx_capture(e.clone())
+        let d = curfew.exec.mcp_uninstall_plan(cap, e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, false))
+        assert d.refused && !d.ok && d.refusal == "refused:select-harness" && d.commands.len() == 0u64
+        assert d.qid == "" && !d.reversible && mx_calls(e.clone()).len() == 0u64
+        assert curfew.exec.mcp_action_exit_code(d.clone()) == 4u8
+        let js = std.json.encode(d.clone())
+        ag_golden("mcp_action_uninstall_refused".clone(), ag_norm(js, e.base.clone(), "".clone()))
+    }
+}
+
+test "action golden: mcp restore dry-run preview after a simulated uninstall" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n5-golden-rest")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let hermes_len = mx_read(mx_hermes_path(e.clone())).len()
+        let codex_len = mx_read(mx_codex_path(e.clone())).len()
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let done = curfew.exec.mcp_uninstall_apply(cap, e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert done.ok && done.verified && done.result == "uninstalled"
+            let qid = done.qid.clone()
+            assert qid.len() > 0u64
+            let prev = curfew.exec.mcp_restore_plan(e.store.clone(), qid.clone())
+            assert !prev.refused && prev.ok && prev.action == "Restore" && prev.mode == "dry-run" && prev.result == "preview"
+            assert prev.qid == qid && prev.backups.len() == 2u64 && curfew.exec.mcp_action_exit_code(prev.clone()) == 0u8
+            // the restore preview reports the pre-uninstall sizes recorded in the quarantine
+            assert prev.backups[0].bytes == hermes_len
+            assert prev.backups[1].bytes == codex_len
+            let js = std.json.encode(prev.clone())
+            ag_golden("mcp_action_restore_preview".clone(), ag_norm(js, e.base.clone(), qid))
+        }
+    }
+}
