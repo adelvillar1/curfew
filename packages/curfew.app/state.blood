@@ -910,7 +910,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     }
                     if s.open_paths.len() > 0u64 {
                         s.open_kind = 3u64
-                        s.open_note = "revealing ${s.open_paths.len()} config path(s)".clone()
+                        s.open_note = "revealing ${numer(s.open_paths.len(), "config path")}".clone()
                         s.want_open = true
                     } else {
                         s.open_note = "no editable config path for this server (observed only or app-managed)".clone()

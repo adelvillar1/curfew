@@ -369,3 +369,30 @@ test "mcp QA fixture home: TempDir home gives the fixture counts and a real N3 u
         assert !wrote2
     }
 }
+
+// ---- N5b: plural copy guard (KI-85 follow-up, reviewer LOW finding 1) ----
+
+test "app copy: no (s)/(es)/(ies) plural placeholders left in packages/curfew.app" {
+    provide { std.sys.Host } {
+        let files = ["draw".clone(), "load".clone(), "main".clone(), "modals".clone(), "prep".clone(), "state".clone(), "tokens".clone(), "views".clone(), "views2".clone(), "views3".clone(), "widgets".clone()]
+        let words = [
+            "port(s)".clone(), "proc(s)".clone(), "pid(s)".clone(), "row(s)".clone(), "line(s)".clone(),
+            "path(s)".clone(), "config(s)".clone(), "candidate(s)".clone(), "action(s)".clone(), "item(s)".clone(),
+            "record(s)".clone(), "intent(s)".clone(), "outcome(s)".clone(), "app(s)".clone(), "server(s)".clone(),
+            "sample(s)".clone(), "agent(s)".clone(), "daemon(s)".clone(), "label(s)".clone(), "root(s)".clone(),
+            "task(s)".clone(), "file(s)".clone(), "note(s)".clone(), "command(s)".clone(), "process(es)".clone(),
+            "entr(ies)".clone(), "helper(s)".clone(), "entries(s)".clone(),
+        ]
+        for f in files {
+            let src = sv4_read("packages/curfew.app/${f}.blood".clone())?
+            for w in words.clone() {
+                assert !src.contains(w.clone())
+            }
+        }
+        // The Startup header carries the Login Items settings deep link above the fold (N5b):
+        // the control is in the hero stamp column, not only at the bottom of the inspector.
+        let v3 = sv4_read("packages/curfew.app/views3.blood".clone())?
+        assert v3.contains("btmhdr".clone())
+        assert v3.contains("a_li_hdr".clone())
+    }
+}

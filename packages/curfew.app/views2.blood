@@ -796,7 +796,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
     v.col("sweep", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.col("ssum", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.text("n", fmt_bytes(sel_bytes), st(mut v, 30.0, ui.FACE_SEMIBOLD, p.ink))
-            v.text("t", "${sel_n} selected · ${clear_n} clear-now · ${reg_n} regenerable · ${quar_n} review · ${reap_n} reap candidate(s)", sk.small_muted)
+            v.text("t", "${sel_n} selected · ${clear_n} clear-now · ${reg_n} regenerable · ${quar_n} review · ${numer(reap_n, "reap candidate")}", sk.small_muted)
             if s.preview_built {
                 let sm = curfew.exec.summarize(s.preview_plan.clone())
                 v.spacer("pg", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
@@ -805,7 +805,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                 v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     v.text("t", "Exact preview", sk.body_bold)
                     v.space()
-                    v.text("m", "${sm.entries} action(s): reap ${sm.reap} · reclaim ${sm.reclaim} · quarantine ${sm.quarantine} · uninstall ${sm.uninstall} · ${fmt_bytes(sm.bytes)}", sk.mono_muted)
+                    v.text("m", "${numer(sm.entries, "action")}: reap ${sm.reap} · reclaim ${sm.reclaim} · quarantine ${sm.quarantine} · uninstall ${sm.uninstall} · ${fmt_bytes(sm.bytes)}", sk.mono_muted)
                 }
                 let cap_e = if s.preview_plan.entries.len() > 12u64 { 12u64 } else { s.preview_plan.entries.len() }
                 for i in 0..cap_e {
@@ -823,7 +823,8 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                     }
                 }
                 if s.preview_plan.entries.len() > cap_e {
-                    v.text("pmore", "… and ${s.preview_plan.entries.len() - cap_e} more entr(ies) in this plan", sk.tiny_muted)
+                    let em = s.preview_plan.entries.len() - cap_e
+                    v.text("pmore", "… and ${em} more ${if em == 1u64 { "entry" } else { "entries" }} in this plan", sk.tiny_muted)
                 }
                 for r in s.preview_plan.refused {
                     v.text("pref", ellip("refused: ${r}", 110u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust))
@@ -839,7 +840,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
         v.col("g_reclaim", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.sage, 7.0)
-                v.text("t", "Reclaim · delete  ·  ${clear_n + reg_n} item(s)", sk.body_bold)
+                v.text("t", "Reclaim · delete  ·  ${numer(clear_n + reg_n, "item")}", sk.body_bold)
             }
             v.text("p", "Clear-now scratch and regenerable caches. Deletion is permanent; the rule and cost are on each Disk row.", sk.tiny_muted)
             if clear_rows.len() == 0u64 {
@@ -852,7 +853,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
         v.col("g_quar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.amber, 7.0)
-                v.text("t", "Quarantine · move  ·  ${quar_n} item(s) · restorable", sk.body_bold)
+                v.text("t", "Quarantine · move  ·  ${numer(quar_n, "item")} · restorable", sk.body_bold)
             }
             v.text("p", "Moves are restorable from the Sweep log below. Review rows require explicit selection and a look first.", sk.tiny_muted)
             if quar_rows.len() == 0u64 {
@@ -865,7 +866,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
         v.col("g_reap", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 dot(mut v, "d", p.slate, 7.0)
-                v.text("t", "Reap · signal  ·  ${reap_n} candidate(s)", sk.body_bold)
+                v.text("t", "Reap · signal  ·  ${numer(reap_n, "candidate")}", sk.body_bold)
             }
             v.text("p", "A reap re-checks pid, start time, command hash and uid immediately before signalling; the preview above names the exact pid and command.", sk.tiny_muted)
             if reap_rows.len() == 0u64 {
@@ -906,7 +907,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                         v.text("v", if o.verified { "verified" } else { "not verified" }, sk.tiny_muted)
                     }
                 }
-                if r.outcomes.len() > cap_o { v.text("omore", "… and ${r.outcomes.len() - cap_o} more outcome(s)", sk.tiny_muted) }
+                if r.outcomes.len() > cap_o { v.text("omore", "… and ${numer(r.outcomes.len() - cap_o, "more outcome")}", sk.tiny_muted) }
                 for n in r.notes { v.text("snote", ellip("note: ${n}", 110u64), sk.tiny_muted) }
                 for e in r.errors { v.text("serr", ellip("error: ${e}", 110u64), st(mut v, 11.0, ui.FACE_REGULAR, p.rust)) }
             }
@@ -942,9 +943,9 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                         v.text("v", if rec.verified { "verified" } else { "—" }, sk.tiny_muted)
                     }
                 }
-                if start > 0u64 { v.text("jmore", "… ${start} earlier record(s)", sk.tiny_muted) }
+                if start > 0u64 { v.text("jmore", "… ${numer(start, "earlier record")}", sk.tiny_muted) }
                 if open_n > 0u64 {
-                    v.text("jopen", "${open_n} intent(s) without an outcome — the next apply/restore replays them in reverse order before acting.", st(mut v, 11.0, ui.FACE_REGULAR, p.amber))
+                    v.text("jopen", "${numer(open_n, "intent")} without an outcome — the next apply/restore replays them in reverse order before acting.", st(mut v, 11.0, ui.FACE_REGULAR, p.amber))
                 }
             }
             hairline(mut v, "jhr_q", p)
@@ -952,7 +953,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
             v.row("qhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.text("t", "Quarantine", sk.body_bold)
                 v.space()
-                v.text("m", "${s.quarantine.len()} entr(ies) · restorable", sk.mono_muted)
+                v.text("m", "${s.quarantine.len()} ${if s.quarantine.len() == 1u64 { "entry" } else { "entries" }} · restorable", sk.mono_muted)
             }
             if s.quarantine.len() == 0u64 {
                 v.text("qempty", "Quarantine is empty on this store.", sk.small_muted)
@@ -962,7 +963,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                     let q = s.quarantine[i]
                     v.row("q${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
                         v.text("id", ellip(q.id.clone(), 26u64), sk.mono_small)
-                        v.text("p", "${q.paths.len()} path(s) · ${fmt_bytes(q.bytes)} · ${fmt_hm(q.created)}", sk.tiny_muted)
+                        v.text("p", "${numer(q.paths.len(), "path")} · ${fmt_bytes(q.bytes)} · ${fmt_hm(q.created)}", sk.tiny_muted)
                         v.space()
                         if q.restored {
                             v.text("done", "Restored", st(mut v, 11.0, ui.FACE_REGULAR, p.sage))

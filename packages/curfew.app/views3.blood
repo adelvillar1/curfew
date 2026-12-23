@@ -32,7 +32,7 @@ fn kv_wrap(mut v: ui.View<Msg>, key: str, p: Pal, sk: Skins, k: str, value: str,
             let lines = wrap_lines(value.clone(), chars)
             let capn = if lines.len() > max_lines { max_lines } else { lines.len() }
             for i in 0..capn { v.text("vt${i}", lines[i].clone(), vst) }
-            if lines.len() > capn { v.text("vt_more", "… +${lines.len() - capn} line(s)", sk.tiny_muted) }
+            if lines.len() > capn { v.text("vt_more", "… +${numer(lines.len() - capn, "line")}", sk.tiny_muted) }
         }
     }
 }
@@ -177,9 +177,9 @@ fn startup_holding_text(it: curfew.model.StartupItem) -> str {
     if procs == 0u64 && it.rss_bytes == 0u64 && ports == 0u64 {
         return "not holding memory or ports".clone()
     }
-    let out = "${fmt_bytes(it.rss_bytes)} · ${procs} proc(s)"
+    let out = "${fmt_bytes(it.rss_bytes)} · ${numer(procs, "proc")}"
     if ports > 0u64 {
-        out = "${out} · port(s)"
+        out = "${out} · ${numer(ports, "port")}"
         for i in 0..it.holding.ports.len() {
             if i == 0u64 { out = "${out} ${it.holding.ports[i]}" } else { out = "${out}, ${it.holding.ports[i]}" }
         }
@@ -256,6 +256,10 @@ pub fn view_startup(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, w
             v.text("s1", "sampled ${fmt_hm(doc.captured_at)}", sk.mono_muted)
             v.text("s2", "launchd · System Events", sk.tiny_muted)
             v.text("s3", if doc.btm.available { "BTM available" } else { "sfltool BTM unavailable" }, sk.tiny_muted)
+            v.spacer("btmg", .Fixed { pt: 0.0 }, .Fixed { pt: 5.0 })
+            v.row("btmhdr", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                btn(mut v, "a_li_hdr", p, "Open Login Items settings", false, true, msg0(.OpenSettings))
+            }
         }
     }
     v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
@@ -267,8 +271,8 @@ pub fn view_startup(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, w
     let sub_c = metric_sub_chars(cw)
     v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
         metric_card(mut v, p, sk, "m0", "Startup items", "${n_total}", "${n_user} user · ${n_system} system · ${n_login} login", p.slate, false, sub_c)
-        metric_card(mut v, p, sk, "m1", "Running now", "${n_running}", "${holding_procs} procs · ${fmt_bytes(holding_rss)} RSS", p.sage, false, sub_c)
-        metric_card(mut v, p, sk, "m2", "Holding", fmt_bytes(holding_rss), "${holding_procs} procs · ${holding_ports} port(s)", p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m1", "Running now", "${n_running}", "${numer(holding_procs, "proc")} · ${fmt_bytes(holding_rss)} RSS", p.sage, false, sub_c)
+        metric_card(mut v, p, sk, "m2", "Holding", fmt_bytes(holding_rss), "${numer(holding_procs, "proc")} · ${numer(holding_ports, "port")}", p.slate, false, sub_c)
         metric_card(mut v, p, sk, "m3", "Need review", "${n_review}", "${n_retired} retired · ${n_orphan} orphaned · ${n_loop} loop", p.amber, n_review > 0u64, sub_c)
     }
     v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
@@ -644,7 +648,7 @@ pub fn view_mcp(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide:
     let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
     let sub_c = metric_sub_chars(cw)
     v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
-        metric_card(mut v, p, sk, "m0", "Running servers", "${c.running_servers}", "${c.running} procs · ${fmt_bytes(mcp_rss_sum(doc.servers.clone()))} RSS", p.sage, false, sub_c)
+        metric_card(mut v, p, sk, "m0", "Running servers", "${c.running_servers}", "${numer(c.running, "proc")} · ${fmt_bytes(mcp_rss_sum(doc.servers.clone()))} RSS", p.sage, false, sub_c)
         metric_card(mut v, p, sk, "m1", "Harnesses", "${c.harnesses}", mcp_harness_counts(doc.servers.clone()), p.slate, false, sub_c)
         metric_card(mut v, p, sk, "m2", "Review", "${c.review}", "${c.disabled} disabled · ${c.orphaned} orphaned · ${c.broken} broken", p.amber, c.review > 0u64, sub_c)
         metric_card(mut v, p, sk, "m3", "Config entries", "${c.config_entries}", mcp_config_counts(doc.config_entries.clone()), p.slate, false, sub_c)
@@ -725,7 +729,7 @@ fn mcp_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64
             let is_sel = i == sel
             let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
             let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
-            let run_txt = if e.pids.len() > 0u64 { "${e.pids.len()} pid · ${fmt_bytes(e.rss_bytes)}" } else { "—".clone() }
+            let run_txt = if e.pids.len() > 0u64 { "${numer(e.pids.len(), "pid")} · ${fmt_bytes(e.rss_bytes)}" } else { "—".clone() }
             let cmd_txt = if e.command.len() > 0u64 { pretty_rel(e.command.clone(), home.clone()) } else if e.url.len() > 0u64 { e.url.clone() } else { "—".clone() }
             let status_word = if e.review { "${e.status} · review" } else { e.status.clone() }
             v.grid("mrow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
@@ -798,7 +802,7 @@ fn mcp_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec
             }
         } else {
             let e = doc.servers[filtered[sel]].clone()
-            detail_head(mut v, p, sk, "Selected server", if e.running { "${e.pids.len()} pid(s) · ${fmt_bytes(e.rss_bytes)}" } else { e.status.clone() })
+            detail_head(mut v, p, sk, "Selected server", if e.running { "${numer(e.pids.len(), "pid")} · ${fmt_bytes(e.rss_bytes)}" } else { e.status.clone() })
             v.col("mi1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } }) { mut v =>
                 v.text("nm", ellip(e.name.clone(), chars), st(mut v, 13.0, ui.FACE_SEMIBOLD, p.ink))
                 let cmd_sp = if e.args.len() > 0u64 { " " } else { "" }.clone()
@@ -819,7 +823,7 @@ fn mcp_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec
                     }
                     if hs.len() == 0u64 { "—".clone() } else { hs }
                 }, kv_c)
-                kv_row(mut v, "k2", p, "Running", if e.running { "${e.pids.len()} pid(s) · ${fmt_bytes(e.rss_bytes)} · age ${fmt_age(e.age_secs)}" } else { "no process".clone() }, kv_c)
+                kv_row(mut v, "k2", p, "Running", if e.running { "${numer(e.pids.len(), "pid")} · ${fmt_bytes(e.rss_bytes)} · age ${fmt_age(e.age_secs)}" } else { "no process".clone() }, kv_c)
                 let cfgs = ""
                 for r in e.config_refs.clone() {
                     let pth = pretty_rel(r.path.clone(), home.clone())
@@ -863,7 +867,7 @@ fn mcp_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec
                         let hl = wrap_lines(hline, chars)
                         let caph = if hl.len() > 2u64 { 2u64 } else { hl.len() }
                         for q in 0..caph { v.text("hu${j}_${q}", hl[q].clone(), sk.tiny) }
-                        if hl.len() > caph { v.text("hu${j}_more", "… +${hl.len() - caph} line(s)", sk.tiny_muted) }
+                        if hl.len() > caph { v.text("hu${j}_more", "… +${numer(hl.len() - caph, "line")}", sk.tiny_muted) }
                     }
                 }
                 sec_label(mut v, sk, p, "Notes · ${e.notes.len()}")
@@ -886,7 +890,7 @@ fn mcp_review_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfe
     let chars = ((cw - 60.0) / 6.2).to_u64()
     let c = doc.counts.clone()
     v.col("mrev", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-        detail_head(mut v, p, sk, "Review / unused candidates", "${doc.review.len()} row(s) · ${c.configured_idle} configured idle (not unused)")
+        detail_head(mut v, p, sk, "Review / unused candidates", "${numer(doc.review.len(), "row")} · ${c.configured_idle} configured idle (not unused)")
         v.col("mrev_in", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
             if doc.review.len() == 0u64 {
                 v.text("r0", "No MCP server in review (disabled / orphaned / broken).", sk.small_muted)
@@ -900,7 +904,7 @@ fn mcp_review_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfe
                         v.text("det", ellip_mid(r.detail.clone(), if chars > 70u64 { chars - 40u64 } else { 30u64 }), sk.tiny_muted)
                     }
                 }
-                if doc.review.len() > capr { v.text("rmore", "… and ${doc.review.len() - capr} more review row(s)", sk.tiny_muted) }
+                if doc.review.len() > capr { v.text("rmore", "… and ${numer(doc.review.len() - capr, "more review row")}", sk.tiny_muted) }
             }
             let idle_names = ""
             for e in doc.servers.clone() {

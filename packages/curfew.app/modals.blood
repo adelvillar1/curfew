@@ -375,7 +375,8 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                     v.scroll("mbody", ui.Box { w: .Fill, h: .Hug, max_h: body_cap, gap: 6.0 }) { mut v =>
                     // harness selection
                     if opts.len() > 0u64 {
-                        v.text("pickh", "Remove '${e.name}' from which config(s)?", sk.small_ink2)
+                        let cfg_word = if opts.len() == 1u64 { "config" } else { "configs" }.clone()
+                        v.text("pickh", "Remove '${e.name}' from which ${cfg_word}?", sk.small_ink2)
                         for i in 0..opts.len() {
                             let h = opts[i].clone()
                             let cfg_path = match mcp_ref_for_harness(e.clone(), h.clone()) {
@@ -434,7 +435,8 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                     } else {
                         v.text("prevh", "What will happen (preview — the contract):", sk.small_ink2)
                         if d.backups.len() > 0u64 {
-                            v.text("b0", "1. Quarantine config entries (whole-file backup, mode 0600, 0700 dir):", sk.tiny)
+                            let bk_word = if d.backups.len() == 1u64 { "Quarantine 1 config entry" } else { "Quarantine ${d.backups.len()} config entries" }.clone()
+                            v.text("b0", "1. ${bk_word} (whole-file backup, mode 0600, 0700 dir):", sk.tiny)
                             let capb = if d.backups.len() > 4u64 { 4u64 } else { d.backups.len() }
                             for i in 0..capb {
                                 let b = d.backups[i].clone()
@@ -445,7 +447,8 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
                             v.text("b0", "1. No config entry is edited.", sk.tiny)
                         }
                         if d.processes.len() > 0u64 {
-                            v.text("p0", "2. Stop process(es) with SIGTERM after identity check (no SIGKILL):", sk.tiny)
+                            let proc_word = if d.processes.len() == 1u64 { "Stop 1 process" } else { "Stop ${d.processes.len()} processes" }.clone()
+                            v.text("p0", "2. ${proc_word} with SIGTERM after identity check (no SIGKILL):", sk.tiny)
                             let capp = if d.processes.len() > 6u64 { 6u64 } else { d.processes.len() }
                             for i in 0..capp {
                                 let pr = d.processes[i].clone()

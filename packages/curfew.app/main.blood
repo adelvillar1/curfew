@@ -134,7 +134,7 @@ fn build_preview(mut s: State) needs { std.sys.Process, std.sys.Stdio } {
     s.applied_once = false
     s.apply_result = curfew.exec.ApplyResult {}
     let sm = curfew.exec.summarize(plan.clone())
-    log("curfew: preview ${sm.entries} action(s): reap ${sm.reap}, reclaim ${sm.reclaim}, quarantine ${sm.quarantine}, uninstall ${sm.uninstall}; refused ${plan.refused.len()}; ${sm.bytes} B\n")
+    log("curfew: preview ${numer(sm.entries, "action")}: reap ${sm.reap}, reclaim ${sm.reclaim}, quarantine ${sm.quarantine}, uninstall ${sm.uninstall}; refused ${plan.refused.len()}; ${sm.bytes} B\n")
     for line in curfew.exec.describe_plan(plan.clone()) { log("  ${line}\n") }
 }
 
@@ -223,7 +223,7 @@ fn do_restore(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, 
         if r.already_restored {
             s.restore_result = "already-restored".clone()
         } else {
-            s.restore_result = "${r.result} · ${r.restored_paths.len()} path(s)".clone()
+            s.restore_result = "${r.result} · ${numer(r.restored_paths.len(), "path")}".clone()
         }
     } else {
         if r.result.starts_with("${r.code}:") {
