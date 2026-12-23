@@ -1,0 +1,90 @@
+/// Small host helpers for curfew.exec: absolute-path tools, clock, hex.
+/// Every helper binary is invoked by absolute path (spec §5.10).
+namespace curfew.exec
+
+pub struct ToolOut {
+    ok: bool = false
+    code: u64 = 0
+    stdout: str = ""
+    stderr: str = ""
+}
+
+pub fn run_tool(program: str, args: Vec<str>) -> ToolOut needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => {
+            ok = c == 0u8
+            code = c.to_u64()
+        }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    ToolOut { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+pub fn now_secs() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    if t.ns <= 0i64 { return 0u64 }
+    (t.ns / 1000000000i64).to_u64()
+}
+
+pub fn now_ns() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    if t.ns <= 0i64 { return 0u64 }
+    t.ns.to_u64()
+}
+
+/// Lowercase hex of an unsigned 64-bit value (16 digits).
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16u64 {
+        let shift = (15u64 - i) * 4u64
+        let d = (v >> shift) & 15u64
+        let ch = digits[d..d + 1u64].clone()
+        out.push(ch)
+    }
+    out
+}
+
+/// FNV-1a 64-bit command hash; used for reap identity, never a secret.
+pub fn cmd_hash(s: str) -> str {
+    let h = 14695981039346656037u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 1099511628211u64
+    }
+    hex_u64(h)
+}
+
+pub fn fmt_bytes(b: u64) -> str {
+    if b < 1024u64 { return "${b} B" }
+    if b < 1024u64 * 1024u64 {
+        let kb = b / 1024u64
+        return "${kb} KB"
+    }
+    if b < 1024u64 * 1024u64 * 1024u64 {
+        let mb = b / (1024u64 * 1024u64)
+        return "${mb} MB"
+    }
+    let gb10 = b / (1024u64 * 1024u64 * 1024u64 / 10u64)
+    "${gb10 / 10u64}.${gb10 % 10u64} GB"
+}
+
+pub fn join_strs(v: Vec<str>, sep: str) -> str {
+    if v.len() == 0u64 { return "" }
+    let out = v[0].clone()
+    for i in 1..v.len() {
+        out.push(sep.clone())
+        out.push(v[i].clone())
+    }
+    out
+}

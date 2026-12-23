@@ -1,0 +1,178 @@
+/// Append-only sweep journal (JSONL) and store paths.
+///
+/// `~/Library/Application Support/Curfew/v2/journal.jsonl` — one JSON object per line:
+/// seq, ts, kind ("intent"|"outcome"), entry_id, action, plan, result, verified.
+/// Intent is appended before acting; outcome only after the postcondition is verified.
+/// An unreadable journal stops mutation; unresolved intents are replayed in reverse
+/// order on the next run. Paths/pids only — never contents or secrets.
+namespace curfew.exec
+
+pub const STORE_REL: str = "/Library/Application Support/Curfew/v2"
+
+@derive(Eq, std.Json)
+pub struct Store {
+    home: str = ""
+    root: str = ""
+}
+
+pub fn store_of_home(home: str) -> Store {
+    Store { home: home.clone(), root: "${home}${STORE_REL}" }
+}
+
+pub fn store_at(root: str, home: str) -> Store {
+    Store { home: home.clone(), root: root.clone() }
+}
+
+pub fn journal_path(s: Store) -> str {
+    "${s.root}/journal.jsonl"
+}
+
+pub fn quarantine_root(s: Store) -> str {
+    "${s.root}/quarantine"
+}
+
+@derive(Eq, std.Json)
+pub struct JournalRecord {
+    seq: u64 = 0
+    ts: u64 = 0
+    kind: str = ""
+    entry_id: str = ""
+    action: str = ""
+    plan: str = ""
+    result: str = ""
+    verified: bool = false
+}
+
+pub struct JournalLoad {
+    ok: bool = true
+    records: Vec<JournalRecord> = []
+    err: str = ""
+}
+
+pub fn load_journal(s: Store) -> JournalLoad needs { std.sys.Fs } {
+    let out = JournalLoad {}
+    let path = journal_path(s.clone())
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return out }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => {
+            out.ok = false
+            out.err = "journal unreadable: cannot read ${path}".clone()
+            return out
+        }
+        std.Malformed { .. } => {
+            out.ok = false
+            out.err = "journal unreadable: not valid UTF-8 (${path})".clone()
+            return out
+        }
+    }
+    let lines = text.split("\n")
+    for line in lines {
+        let t = line.trim()
+        if t.len() == 0u64 { continue }
+        let rec = try { std.json.decode<JournalRecord>(t.clone())? } catch {
+            std.json.Bad { .. } => {
+                out.ok = false
+                out.err = "journal unreadable: malformed line (${path})".clone()
+                out.records = Vec.new<JournalRecord>()
+                return out
+            }
+        }
+        if rec.kind != "intent" && rec.kind != "outcome" {
+            out.ok = false
+            out.err = "journal unreadable: unknown kind '${rec.kind}'".clone()
+            out.records = Vec.new<JournalRecord>()
+            return out
+        }
+        out.records.push(rec)
+    }
+    out
+}
+
+pub fn next_seq(records: Vec<JournalRecord>) -> u64 {
+    let m = 0u64
+    for r in records {
+        if r.seq > m { m = r.seq }
+    }
+    m + 1u64
+}
+
+pub struct AppendRes {
+    ok: bool = false
+    seq: u64 = 0
+    err: str = ""
+}
+
+/// Append one JSONL record. The store directory is created if missing.
+pub fn append_record(s: Store, rec: JournalRecord) -> AppendRes needs { std.sys.Fs } {
+    let res = AppendRes {}
+    let made = try { std.sys.Fs.make_dir_all(s.root.clone())?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made {
+        res.err = "cannot create store dir: ${s.root}".clone()
+        return res
+    }
+    let fd = try { std.sys.Fs.open(journal_path(s.clone()), std.sys.OpenHow.Append)? } catch {
+        std.sys.IoError { .. } => {
+            res.err = "cannot open journal for append".clone()
+            return res
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let line = "${std.json.encode(rec.clone())}\n"
+    let wrote = try { std.sys.Fs.write_all(fd, std.bytes.of_str(line.clone()))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        res.err = "journal append failed".clone()
+        return res
+    }
+    res.ok = true
+    res.seq = rec.seq
+    res
+}
+
+/// Intents with no matching outcome, in journal order (count-matched per entry_id).
+pub fn unresolved(records: Vec<JournalRecord>) -> Vec<JournalRecord> {
+    let outcomes = Map.new<str, u64>()
+    for r in records {
+        if r.kind == "outcome" {
+            let n = outcomes.lookup(r.entry_id.clone()) ?? 0u64
+            outcomes.insert(r.entry_id.clone(), n + 1u64)
+        }
+    }
+    let out = Vec.new<JournalRecord>()
+    for r in records {
+        if r.kind == "intent" {
+            let n = outcomes.lookup(r.entry_id.clone()) ?? 0u64
+            if n > 0u64 {
+                outcomes.insert(r.entry_id.clone(), n - 1u64)
+            } else {
+                out.push(r.clone())
+            }
+        }
+    }
+    out
+}
+
+/// True when the journal looks consistent: outcomes never exceed intents per id.
+pub fn journal_balanced(records: Vec<JournalRecord>) -> bool {
+    let intents = Map.new<str, u64>()
+    let outcomes = Map.new<str, u64>()
+    for r in records {
+        if r.kind == "intent" {
+            intents.insert(r.entry_id.clone(), (intents.lookup(r.entry_id.clone()) ?? 0u64) + 1u64)
+        } else {
+            outcomes.insert(r.entry_id.clone(), (outcomes.lookup(r.entry_id.clone()) ?? 0u64) + 1u64)
+        }
+    }
+    for r in records {
+        if r.kind == "outcome" {
+            let o = outcomes.lookup(r.entry_id.clone()) ?? 0u64
+            let i = intents.lookup(r.entry_id.clone()) ?? 0u64
+            if o > i { return false }
+        }
+    }
+    true
+}

@@ -1,0 +1,260 @@
+/// Quarantine: restorable moves to
+/// `~/Library/Application Support/Curfew/v2/quarantine/<date>/<qid>/`
+/// with a manifest listing every original path. Same-volume rename, else
+/// copy + verify + remove. Restore returns every path; a second restore is a
+/// no-op; an occupied original path is a conflict error, never an overwrite.
+namespace curfew.exec
+
+@derive(Eq, std.Json)
+pub struct ManifestEntry {
+    orig: str
+    stored: str = ""
+    bytes: u64 = 0
+    kind: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Manifest {
+    id: str = ""
+    created: u64 = 0
+    reason: str = ""
+    restored_at: u64 = 0
+    entries: Vec<ManifestEntry> = []
+}
+
+pub fn qid_for(now_ns: u64, seq: u64) -> str {
+    "${hex_u64(now_ns)}-${hex_u64(seq)}"
+}
+
+pub fn date_folder(now_s: u64) -> str {
+    let t = std.time.Timestamp { ns: (now_s * 1000000000u64).to_i64() }
+    std.time.format_date(std.time.utc(t).date)
+}
+
+pub fn q_dir(store: Store, now_s: u64, qid: str) -> str {
+    "${quarantine_root(store.clone())}/${date_folder(now_s)}/${qid}"
+}
+
+pub fn stored_path(dir: str, index: u64, orig: str) -> str {
+    "${dir}/payload/${index}_${curfew.model.basename(orig.clone())}"
+}
+
+/// Fill qid + stored destinations for a Quarantine/Uninstall plan entry.
+pub fn assign_quarantine(entry: PlanEntry, store: Store, now_ns: u64, now_s: u64, seq: u64) -> PlanEntry {
+    let out = entry.clone()
+    if out.qid == "" { out.qid = qid_for(now_ns, seq) }
+    let dir = q_dir(store.clone(), now_s, out.qid.clone())
+    let paths = Vec.new<PathMove>()
+    let i = 0u64
+    for m in out.paths {
+        paths.push(PathMove {
+            orig: m.orig.clone(),
+            stored: stored_path(dir.clone(), i, m.orig.clone()),
+            bytes: m.bytes,
+            kind: m.kind.clone(),
+        })
+        i += 1u64
+    }
+    out.paths = paths
+    out
+}
+
+pub fn manifest_of(entry: PlanEntry, created: u64, reason: str) -> Manifest {
+    let m = Manifest { id: entry.qid.clone(), created, reason: reason.clone(), restored_at: 0u64 }
+    for p in entry.paths {
+        m.entries.push(ManifestEntry { orig: p.orig.clone(), stored: p.stored.clone(), bytes: p.bytes, kind: p.kind.clone() })
+    }
+    m
+}
+
+pub fn manifest_path(dir: str) -> str {
+    "${dir}/manifest.json"
+}
+
+pub fn restored_marker(dir: str) -> str {
+    "${dir}/restored"
+}
+
+/// Find the quarantine directory for a qid across date folders.
+pub fn find_q_dir(store: Store, qid: str) -> str needs { std.sys.Fs } {
+    let root = quarantine_root(store.clone())
+    let dates = try { std.sys.Fs.list(root.clone())? } catch { std.sys.IoError { .. } => return "".clone() }
+    for d in dates {
+        let cand = "${root}/${d.name}/${qid}"
+        if lexists(cand.clone()) { return cand }
+    }
+    "".clone()
+}
+
+pub struct QOut {
+    ok: bool = false
+    code: str = ""
+    result: str = ""
+    verified: bool = false
+    dir: str = ""
+    moved: u64 = 0
+}
+
+fn write_manifest(dir: str, manifest: Manifest) -> bool needs { std.sys.Fs } {
+    let made = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made { return false }
+    let text = std.json.encode(manifest)
+    try { std.sys.Fs.write_atomic(manifest_path(dir.clone()), std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Finish (or replay) the quarantine moves of an entry: every original path
+/// ends at its stored path, then the manifest is written and the postcondition
+/// verified. Safe to call on a partial or already-complete move.
+pub fn quarantine_finish(store: Store, entry: PlanEntry, now_s: u64, reason: str) -> QOut needs { std.sys.Fs } {
+    let out = QOut {}
+    if entry.qid == "" || entry.paths.len() == 0u64 {
+        out.code = "failed".clone()
+        out.result = "failed:no-quarantine-target".clone()
+        return out
+    }
+    let dir = q_dir(store.clone(), now_s, entry.qid.clone())
+    out.dir = dir.clone()
+    let already = true
+    for m in entry.paths {
+        if m.stored == "" {
+            out.code = "failed".clone()
+            out.result = "failed:no-stored-path".clone()
+            return out
+        }
+        let o = lexists(m.orig.clone())
+        let s = lexists(m.stored.clone())
+        if o && !s {
+            let mv = move_path(m.orig.clone(), m.stored.clone())
+            if !mv.ok {
+                out.code = "failed".clone()
+                out.result = "failed:${mv.err}".clone()
+                return out
+            }
+            out.moved += 1u64
+            already = false
+        } else if !o && s {
+            already = false
+        } else if o && s {
+            let a = tree_bytes(m.orig.clone())
+            let b = tree_bytes(m.stored.clone())
+            if a != b {
+                out.code = "refused".clone()
+                out.result = "refused:source-and-destination-both-exist".clone()
+                return out
+            }
+            if !remove_tree_no_follow(m.orig.clone()) {
+                out.code = "failed".clone()
+                out.result = "failed:cannot-remove-duplicate-source".clone()
+                return out
+            }
+            already = false
+        } else {
+            out.code = "failed".clone()
+            out.result = "failed:missing-source-and-destination(${m.orig})".clone()
+            return out
+        }
+    }
+    let manifest = manifest_of(entry.clone(), now_s, reason)
+    if !write_manifest(dir.clone(), manifest) {
+        out.code = "failed".clone()
+        out.result = "failed:cannot-write-manifest".clone()
+        return out
+    }
+    let verified = true
+    for m in entry.paths {
+        if !lexists(m.stored.clone()) || lexists(m.orig.clone()) { verified = false }
+    }
+    out.ok = verified
+    out.code = if verified { "ok".clone() } else { "failed".clone() }
+    out.verified = verified
+    out.result = if verified {
+        if already { "already-quarantined".clone() } else { "quarantined".clone() }
+    } else {
+        "failed:postcondition".clone()
+    }
+    out
+}
+
+pub struct RestoreOut {
+    ok: bool = false
+    code: str = ""
+    result: str = ""
+    err: str = ""
+    already_restored: bool = false
+    restored_paths: Vec<str> = []
+}
+
+fn orig_reserved(p: str, ctx: curfew.model.ScanContext) -> str {
+    if !p.starts_with("/") { return "not absolute" }
+    if curfew.model.has_dotdot(p.clone()) { return "contains .." }
+    if p.starts_with("/System/") { return "system path" }
+    if curfew.model.path_under(p.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
+    if curfew.model.path_under(p.clone(), "${ctx.home}/Library/Application Support/Curfew") { return "curfew-store" }
+    ""
+}
+
+/// Restore a manifest: move every stored payload back to its original path.
+/// Refuses when any destination is occupied (never overwrites). Partial
+/// restores resume: a payload already back at its origin is accepted.
+pub fn restore_manifest(dir: str, manifest: Manifest, ctx: curfew.model.ScanContext, now_s: u64) -> RestoreOut needs { std.sys.Fs } {
+    let out = RestoreOut {}
+    // Pre-flight: validate every origin and destination before moving anything.
+    for m in manifest.entries {
+        let why = orig_reserved(m.orig.clone(), ctx.clone())
+        if why != "" {
+            out.code = "refused".clone()
+            out.result = "refused:origin ${why}: ${m.orig}".clone()
+            out.err = out.result.clone()
+            return out
+        }
+        let o = lexists(m.orig.clone())
+        let s = lexists(m.stored.clone())
+        if o && s {
+            out.code = "conflict".clone()
+            out.result = "conflict:destination exists: ${m.orig}".clone()
+            out.err = out.result.clone()
+            return out
+        }
+        if !o && !s {
+            out.code = "failed".clone()
+            out.result = "failed:missing payload and destination: ${m.orig}".clone()
+            out.err = out.result.clone()
+            return out
+        }
+    }
+    let moved = 0u64
+    for m in manifest.entries {
+        if lexists(m.stored.clone()) && !lexists(m.orig.clone()) {
+            let mv = move_path(m.stored.clone(), m.orig.clone())
+            if !mv.ok {
+                out.code = "failed".clone()
+                out.result = "failed:${mv.err}".clone()
+                out.err = out.result.clone()
+                return out
+            }
+            moved += 1u64
+        }
+        out.restored_paths.push(m.orig.clone())
+    }
+    // Marker makes a second restore a no-op.
+    let marker = restored_marker(dir.clone())
+    let wrote = try { std.sys.Fs.write_atomic(marker.clone(), std.bytes.of_str("${now_s}\n"))?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        out.code = "failed".clone()
+        out.result = "failed:cannot-write-restored-marker".clone()
+        return out
+    }
+    out.ok = true
+    out.code = "ok".clone()
+    out.result = if moved == 0u64 { "restored-noop".clone() } else { "restored".clone() }
+    out
+}
+
+/// Read a quarantine manifest by directory.
+pub fn read_manifest(dir: str) -> Option<Manifest> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(manifest_path(dir.clone()))? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    try { .Some(std.json.decode<Manifest>(text)?) } catch { std.json.Bad { .. } => .None }
+}

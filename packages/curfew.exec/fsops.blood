@@ -1,0 +1,215 @@
+/// Safe filesystem operations for sweep: live symlink canonicalization,
+/// refusal of protected/outside paths, copy+verify+remove moves, and
+/// no-follow tree deletion. Every write is preceded by a live safety check.
+namespace curfew.exec
+
+pub fn parent_of(path: str) -> str {
+    let n = path.len()
+    loop (k: u64 = n) {
+        if k == 0u64 { break "" }
+        if path.byte(k - 1u64) == 47u8 {
+            if k <= 1u64 { break "/".clone() }
+            break path[0u64..k - 1u64].clone()
+        }
+        continue(k - 1u64)
+    }
+}
+
+/// lstat-based existence: true for a broken symlink too.
+pub fn lexists(path: str) -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.lstat(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn join_tail(segs: Vec<str>) -> str {
+    let out = ""
+    for s in segs {
+        if s.len() == 0u64 || s == "." { continue }
+        if out.len() == 0u64 { out = s.clone() } else { out = "${out}/${s}" }
+    }
+    out
+}
+
+/// Resolve every symlink component of an absolute path by asking the live
+/// filesystem (readlink, up to 16 hops). Returns "" on a loop or non-absolute
+/// input or unreadable escape; callers treat "" as a refusal.
+pub fn resolve_live(path: str) -> str needs { std.sys.Fs } {
+    if !path.starts_with("/") { return "" }
+    if curfew.model.has_dotdot(path.clone()) { return "" }
+    loop (prefix: str = "", rest: Vec<str> = path.split("/"), depth: u64 = 0u64) {
+        if depth > 16u64 { break "" }
+        if rest.len() == 0u64 {
+            if prefix == "" { break "/".clone() }
+            break prefix.clone()
+        }
+        let seg = rest[0].clone()
+        let tail = rest.slice(1u64, rest.len())
+        if seg.len() == 0u64 || seg == "." { continue(prefix, tail, depth) }
+        if seg == ".." {
+            continue(parent_of(prefix.clone()), tail, depth)
+        }
+        let cand = if prefix == "" { "/${seg}" } else { "${prefix}/${seg}" }
+        let st = try { std.Option<std.sys.Stat>.Some(std.sys.Fs.lstat(cand.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+        if st is .None {
+            // Missing component: continue lexically (a later component cannot be a link).
+            continue(cand, tail, depth)
+        }
+        let s = st.unwrap_or(std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, inode_hi: 0, mode: 0, dev: 0, changed: std.time.Timestamp { ns: 0 } })
+        if s.kind is .Symlink {
+            let target = try { std.sys.Fs.read_link(cand.clone())? } catch { std.sys.IoError { .. } => return "".clone() }
+            let base = if target.starts_with("/") {
+                target.clone()
+            } else {
+                let p = if prefix == "" { "/".clone() } else { prefix.clone() }
+                "${p}/${target}"
+            }
+            let tail_txt = join_tail(tail)
+            let full = if tail_txt == "" { base.clone() } else { "${base}/${tail_txt}" }
+            continue("", curfew.model.normalize_path(full).split("/"), depth + 1u64)
+        }
+        continue(cand, tail, depth)
+    }
+}
+
+/// Pure safety verdict for an already-resolved absolute path (no I/O).
+pub fn resolved_refusal(resolved: str, ctx: curfew.model.ScanContext) -> str {
+    if resolved == "" || !resolved.starts_with("/") { return "not absolute" }
+    if curfew.model.has_dotdot(resolved.clone()) { return "path contains .." }
+    let prot = curfew.model.disk_protected_reason(resolved.clone(), ctx.clone(), false, [])
+    if prot != "" { return "protected: ${prot}" }
+    if !curfew.model.allowed_root(resolved.clone(), ctx) { return "outside allowed roots" }
+    "".clone()
+}
+
+/// Live safety check for a write: canonicalize, then refuse relative paths,
+/// `..`, protected paths (~/.hermes, Curfew store, /System, /usr, .git, cwd,
+/// .ssh, remote access) and anything outside the allowed roots.
+/// Returns (resolved path, refusal reason); reason "" means allowed.
+pub fn safe_target(path: str, ctx: curfew.model.ScanContext) -> (str, str) needs { std.sys.Fs } {
+    if path.len() == 0u64 { return ("".clone(), "empty path".clone()) }
+    if !path.starts_with("/") { return ("".clone(), "relative path".clone()) }
+    if curfew.model.has_dotdot(path.clone()) { return ("".clone(), "path contains ..".clone()) }
+    let resolved = resolve_live(path.clone())
+    if resolved == "" { return ("".clone(), "symlink loop or unreadable link".clone()) }
+    let why = resolved_refusal(resolved.clone(), ctx.clone())
+    (resolved, why)
+}
+
+fn tree_walk(path: str, want_nodes: bool) -> u64 needs { std.sys.Fs } {
+    let st = try { std.Option<std.sys.Stat>.Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    if st is .None { return 0u64 }
+    let s = st.unwrap_or(std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, inode_hi: 0, mode: 0, dev: 0, changed: std.time.Timestamp { ns: 0 } })
+    if s.kind is .Dir {
+        let entries = try { std.sys.Fs.list(path.clone())? } catch { std.sys.IoError { .. } => return if want_nodes { 1u64 } else { 0u64 } }
+        let total = if want_nodes { 1u64 } else { 0u64 }
+        for e in entries {
+            total += tree_walk("${path}/${e.name}", want_nodes)
+        }
+        return total
+    }
+    if s.kind is .Symlink { return if want_nodes { 1u64 } else { 0u64 } }
+    if want_nodes { 1u64 } else { s.len }
+}
+
+/// Recursive file bytes (files only; dirs/symlinks count 0).
+pub fn tree_bytes(path: str) -> u64 needs { std.sys.Fs } {
+    tree_walk(path.clone(), false)
+}
+
+/// Node count (files + dirs + symlinks) used to compare copies.
+pub fn tree_nodes(path: str) -> u64 needs { std.sys.Fs } {
+    tree_walk(path.clone(), true)
+}
+
+/// Copy a file/dir tree without following symlinks (links are recreated).
+pub fn copy_tree(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.Option<std.sys.Stat>.Some(std.sys.Fs.lstat(src.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    if st is .None { return false }
+    let s = st.unwrap_or(std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, inode_hi: 0, mode: 0, dev: 0, changed: std.time.Timestamp { ns: 0 } })
+    if s.kind is .Symlink {
+        let target = try { std.sys.Fs.read_link(src.clone())? } catch { std.sys.IoError { .. } => return false }
+        return try { std.sys.Fs.symlink(target.clone(), dst.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if s.kind is .Dir {
+        let made = try { std.sys.Fs.make_dir_all(dst.clone())?; true } catch { std.sys.IoError { .. } => false }
+        if !made { return false }
+        let entries = try { std.sys.Fs.list(src.clone())? } catch { std.sys.IoError { .. } => return false }
+        for e in entries {
+            if !copy_tree("${src}/${e.name}", "${dst}/${e.name}") { return false }
+        }
+        return true
+    }
+    try { let _ = std.sys.Fs.copy_file(src.clone(), dst.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Remove a file/dir tree without following symlinks. Missing path is success.
+pub fn remove_tree_no_follow(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.Option<std.sys.Stat>.Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    if st is .None { return true }
+    let s = st.unwrap_or(std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, inode_hi: 0, mode: 0, dev: 0, changed: std.time.Timestamp { ns: 0 } })
+    if s.kind is .Dir {
+        let entries = try { std.sys.Fs.list(path.clone())? } catch { std.sys.IoError { .. } => return false }
+        for e in entries {
+            if !remove_tree_no_follow("${path}/${e.name}") { return false }
+        }
+        // The directory is now empty; no symlink can be traversed.
+        return try { std.sys.Fs.remove_tree(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub struct MoveRes {
+    ok: bool = false
+    method: str = ""
+    err: str = ""
+}
+
+/// Move src to dst: same-volume rename, else copy + verify bytes/nodes + remove.
+/// Never overwrites an existing destination.
+pub fn move_path(src: str, dst: str) -> MoveRes needs { std.sys.Fs } {
+    let res = MoveRes {}
+    if lexists(dst.clone()) {
+        res.err = "destination exists: ${dst}".clone()
+        return res
+    }
+    let parent = parent_of(dst.clone())
+    if parent != "" {
+        let made = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { std.sys.IoError { .. } => false }
+        if !made {
+            res.err = "cannot create destination dir: ${parent}".clone()
+            return res
+        }
+    }
+    let renamed = try { std.sys.Fs.rename(src.clone(), dst.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if renamed {
+        if !lexists(src.clone()) && lexists(dst.clone()) {
+            res.ok = true
+            res.method = "rename".clone()
+            return res
+        }
+        res.err = "rename verification failed".clone()
+        return res
+    }
+    // Cross-volume (or rename refused): copy, verify, then remove the source.
+    let before_bytes = tree_bytes(src.clone())
+    let before_nodes = tree_nodes(src.clone())
+    let copied = copy_tree(src.clone(), dst.clone())
+    if !copied {
+        let _ = remove_tree_no_follow(dst.clone())
+        res.err = "copy failed: ${src}".clone()
+        return res
+    }
+    let after_bytes = tree_bytes(dst.clone())
+    let after_nodes = tree_nodes(dst.clone())
+    if after_bytes != before_bytes || after_nodes != before_nodes || !lexists(dst.clone()) {
+        let _ = remove_tree_no_follow(dst.clone())
+        res.err = "copy verification failed: bytes ${after_bytes}/${before_bytes} nodes ${after_nodes}/${before_nodes}".clone()
+        return res
+    }
+    if !remove_tree_no_follow(src.clone()) || lexists(src.clone()) {
+        res.err = "source removal failed after verified copy".clone()
+        return res
+    }
+    res.ok = true
+    res.method = "copy".clone()
+    res
+}

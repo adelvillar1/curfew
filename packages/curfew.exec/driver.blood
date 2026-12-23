@@ -1,0 +1,85 @@
+/// Sweep plan preparation (identity capture) and plan summary helpers.
+namespace curfew.exec
+
+@derive(Eq, std.Json)
+pub struct PlanSummary {
+    entries: u64 = 0
+    reap: u64 = 0
+    reclaim: u64 = 0
+    quarantine: u64 = 0
+    uninstall: u64 = 0
+    bytes: u64 = 0
+}
+
+pub fn summarize(plan: Plan) -> PlanSummary {
+    let s = PlanSummary {}
+    for e in plan.entries {
+        s.entries = s.entries + 1u64
+        s.bytes = s.bytes + e.bytes
+        if e.action is .Reap { s.reap = s.reap + 1u64 }
+        else if e.action is .Reclaim { s.reclaim = s.reclaim + 1u64 }
+        else if e.action is .Quarantine { s.quarantine = s.quarantine + 1u64 }
+        else if e.action is .Uninstall { s.uninstall = s.uninstall + 1u64 }
+    }
+    s
+}
+
+/// Capture live reap identity (ps lstart + command hash + uid) for every Reap
+/// entry right before a sweep; entries whose process is gone or mismatched are
+/// moved to `refused` (never signalled).
+pub fn enrich_plan(plan: Plan, ctx: curfew.model.ScanContext) -> Plan needs { std.sys.Process } {
+    let out = Plan { refused: plan.refused.clone(), notes: plan.notes.clone() }
+    for e in plan.entries {
+        if e.action is .Reap {
+            let (e2, why) = enrich_reap(e.clone(), ctx.clone())
+            if why != "" {
+                out.refused.push("${e.id}: ${why}".clone())
+            } else {
+                out.entries.push(e2)
+            }
+        } else {
+            out.entries.push(e.clone())
+        }
+    }
+    sort_plan(out)
+}
+
+/// Human lines for a plan (dry-run preview is the contract).
+pub fn describe_plan(plan: Plan) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let s = summarize(plan.clone())
+    lines.push("sweep plan: ${s.entries} action(s): reap ${s.reap}, reclaim ${s.reclaim}, quarantine ${s.quarantine}, uninstall ${s.uninstall}; ${fmt_bytes(s.bytes)}".clone())
+    for e in plan.entries {
+        let rev = if e.reversible { "restorable" } else { "irreversible" }
+        let what = if e.action is .Reap {
+            "pid ${e.pid}  ${e.command}"
+        } else if e.action is .Uninstall {
+            "${e.paths.len()} path(s)  ${e.target}"
+        } else {
+            e.target.clone()
+        }
+        lines.push("  ${action_name(e.action)}  ${e.id}  ${what}  ${fmt_bytes(e.bytes)}  ${rev}  rule=${e.rule}".clone())
+    }
+    for r in plan.refused {
+        lines.push("  refused: ${r}".clone())
+    }
+    for n in plan.notes {
+        lines.push("  note: ${n}".clone())
+    }
+    lines
+}
+
+pub fn describe_apply(r: ApplyResult) -> Vec<str> {
+    let lines = Vec.new<str>()
+    lines.push("sweep applied: ${r.applied} ok, ${r.failed} failed, ${r.refused} refused, ${r.recovered} recovered".clone())
+    for o in r.outcomes {
+        lines.push("  ${o.action}  ${o.id}  ${o.result}  verified=${o.verified}".clone())
+    }
+    for n in r.notes {
+        lines.push("  note: ${n}".clone())
+    }
+    for e in r.errors {
+        lines.push("  error: ${e}".clone())
+    }
+    lines
+}

@@ -1,0 +1,309 @@
+/// Sweep plan model (pure): exact targets, sizes, reversibility, rule, evidence.
+/// Dry-run default; the preview is the contract (spec §5.2). No I/O here.
+namespace curfew.exec
+
+@derive(Eq, std.Json)
+pub struct PathMove {
+    orig: str
+    stored: str = ""
+    bytes: u64 = 0
+    kind: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct PlanEntry {
+    id: str
+    action: curfew.model.Action
+    /// exact target: path for disk/quarantine/uninstall, pid string for reap
+    target: str
+    pid: u32 = 0
+    command: str = ""
+    bytes: u64 = 0
+    reversible: bool = false
+    rule: str = ""
+    evidence: str = ""
+    /// reap identity: ps lstart string, command hash, uid captured at plan time
+    start_raw: str = ""
+    cmd_hash: str = ""
+    uid: u32 = 0
+    /// quarantine id assigned at apply time (or by recovery)
+    qid: str = ""
+    /// refusal reason when a requested entry cannot be planned
+    reason: str = ""
+    paths: Vec<PathMove> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Plan {
+    entries: Vec<PlanEntry> = []
+    refused: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Selection {
+    ids: Vec<str> = []
+    apps: Vec<str> = []
+}
+
+pub fn action_name(a: curfew.model.Action) -> str {
+    match a {
+        .Reap => "Reap",
+        .Quarantine => "Quarantine",
+        .Reclaim => "Reclaim",
+        .Uninstall => "Uninstall",
+        .Inspect => "Inspect",
+        .None => "None",
+    }
+}
+
+fn action_rank(a: curfew.model.Action) -> u64 {
+    match a {
+        .Reap => 0u64,
+        .Reclaim => 1u64,
+        .Quarantine => 2u64,
+        .Uninstall => 3u64,
+        .Inspect => 4u64,
+        .None => 5u64,
+    }
+}
+
+/// Rules whose disk items may be deleted (Clear now / Regenerable only; spec §5.4).
+pub fn reclaim_allowed(rule: str) -> bool {
+    rule == "disk.temp_precedence" || rule == "disk.disposable" || rule == "disk.regenerable"
+}
+
+fn item_path(item: curfew.model.ResidueItem) -> str {
+    match item.evidence.path {
+        .Some(p) => p.clone(),
+        .None => "".clone(),
+    }
+}
+
+fn item_cmd(item: curfew.model.ResidueItem) -> str {
+    match item.evidence.cmdline {
+        .Some(c) => c.clone(),
+        .None => "".clone(),
+    }
+}
+
+fn item_uid(item: curfew.model.ResidueItem) -> u32 {
+    match item.evidence.uid {
+        .Some(u) => u,
+        .None => 0u32,
+    }
+}
+
+fn item_pid(item: curfew.model.ResidueItem) -> u32 {
+    match item.evidence.pid {
+        .Some(p) => p,
+        .None => 0u32,
+    }
+}
+
+fn find_item(report: curfew.model.ScanReport, id: str) -> Option<curfew.model.ResidueItem> {
+    for it in report.items {
+        if it.id == id { return .Some(it.clone()) }
+    }
+    .None
+}
+
+fn find_app(report: curfew.model.ScanReport, name: str) -> Option<curfew.model.AppRecord> {
+    for a in report.apps {
+        if a.name == name { return .Some(a.clone()) }
+    }
+    .None
+}
+
+fn reap_entry(item: curfew.model.ResidueItem) -> PlanEntry {
+    let pid = item_pid(item.clone())
+    PlanEntry {
+        id: item.id.clone(),
+        action: .Reap,
+        target: "${pid}",
+        pid,
+        command: item_cmd(item.clone()),
+        bytes: item.bytes,
+        reversible: false,
+        rule: item.rule.clone(),
+        evidence: item.evidence.note.clone(),
+        uid: item_uid(item),
+    }
+}
+
+fn reclaim_entry(item: curfew.model.ResidueItem) -> PlanEntry {
+    let path = item_path(item.clone())
+    PlanEntry {
+        id: item.id.clone(),
+        action: .Reclaim,
+        target: path,
+        bytes: item.bytes,
+        reversible: false,
+        rule: item.rule.clone(),
+        evidence: item.evidence.note.clone(),
+    }
+}
+
+fn quarantine_entry(item: curfew.model.ResidueItem) -> PlanEntry {
+    let path = item_path(item.clone())
+    PlanEntry {
+        id: item.id.clone(),
+        action: .Quarantine,
+        target: path.clone(),
+        bytes: item.bytes,
+        reversible: true,
+        rule: item.rule.clone(),
+        evidence: item.evidence.note.clone(),
+        paths: [PathMove { orig: path, bytes: item.bytes }],
+    }
+}
+
+fn bundle_protected(a: curfew.model.AppRecord, ctx: curfew.model.ScanContext) -> str {
+    if a.name == "Hermes" || a.name == "Hermes Agent" || a.name == "Curfew" { return "protected app" }
+    if curfew.model.path_under(a.bundle_path.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
+    if curfew.model.path_under(a.bundle_path.clone(), "${ctx.home}/Library/Application Support/Curfew") { return "curfew-store" }
+    if a.bundle_path.starts_with("/System/") { return "system app" }
+    if a.bundle_path.contains("/Hermes") || a.bundle_path.contains("/Curfew") { return "protected app" }
+    ""
+}
+
+/// Plan an uninstall from the app model's eligibility and residue facts.
+/// Refuses running, system, package-manager, protected apps and any residue
+/// path outside the allowed roots; only certain (bundle-id) residue is moved.
+pub fn plan_uninstall(move plan: Plan, report: curfew.model.ScanReport, ctx: curfew.model.ScanContext, name: str) -> Plan {
+
+    let found = find_app(report.clone(), name.clone())
+    if found is .None {
+        plan.refused.push("unknown app: ${name}")
+        return plan
+    }
+    let a = found.unwrap_or(curfew.model.AppRecord { name: "", bundle_path: "" })
+    if !(a.eligibility is .Normal) || !a.uninstallable {
+        let why = if a.reason != "" { a.reason.clone() } else { "not uninstallable" }
+        plan.refused.push("app ${name}: refused (${why})")
+        return plan
+    }
+    let prot = bundle_protected(a.clone(), ctx.clone())
+    if prot != "" {
+        plan.refused.push("app ${name}: refused (${prot})")
+        return plan
+    }
+    let bundle = a.bundle_path.clone()
+    if !bundle.ends_with(".app") || !(bundle.starts_with("/Applications/") || bundle.starts_with("${ctx.home}/Applications/")) {
+        plan.refused.push("app ${name}: refused (bundle not in an Applications dir: ${bundle})")
+        return plan
+    }
+    let paths = Vec.new<PathMove>()
+    paths.push(PathMove { orig: bundle.clone(), bytes: a.bundle_bytes, kind: "app-bundle" })
+    let total = a.bundle_bytes
+    let uncertain = Vec.new<str>()
+    for r in a.residue {
+        if !r.certain {
+            uncertain.push(r.path.clone())
+            continue
+        }
+        if !curfew.model.path_is_safe(r.path.clone(), ctx.clone()) {
+            plan.refused.push("app ${name}: refused (unsafe residue path: ${r.path})")
+            return plan
+        }
+        paths.push(PathMove { orig: r.path.clone(), bytes: r.bytes, kind: r.kind.clone() })
+        total += r.bytes
+    }
+    for u in uncertain {
+        plan.notes.push("app ${name}: name-only residue not included (uncertain): ${u}".clone())
+    }
+    plan.entries.push(PlanEntry {
+        id: "app:${name}",
+        action: .Uninstall,
+        target: bundle,
+        bytes: total,
+        reversible: true,
+        rule: "app.uninstall",
+        evidence: "bundle + ${paths.len() - 1u64} certain residue path(s)",
+        paths,
+    })
+    plan
+}
+
+/// Deterministic plan order: action rank, then entry id.
+pub fn sort_plan(plan: Plan) -> Plan {
+    let entries = plan.entries.clone()
+    entries.sort_by(|a: PlanEntry, b: PlanEntry| -> std.Ordering {
+        action_rank(a.action).cmp(action_rank(b.action)).then(std.text.cmp(a.id.clone(), b.id.clone()))
+    })
+    Plan { entries, refused: plan.refused.clone(), notes: plan.notes.clone() }
+}
+
+/// Default sweep selection: orphan reap candidates (reap_guard) and safe
+/// Clear now / Regenerable disk paths (is_selectable). Review items need an
+/// explicit `--id`; apps need an explicit `--app`.
+pub fn plan_default(report: curfew.model.ScanReport, ctx: curfew.model.ScanContext, symlinks: Vec<curfew.model.SymlinkFact>) -> Plan {
+    let plan = Plan {}
+    let items = report.items.clone()
+    for it in items {
+        if it.category is .Process && (it.verdict is .ClearNow) && (it.action is .Reap)
+            && curfew.model.reap_guard(it.clone(), ctx.clone()) {
+            plan.entries.push(reap_entry(it.clone()))
+            continue
+        }
+        if it.category is .Disk && (it.action is .Reclaim)
+            && ((it.verdict is .ClearNow) || (it.verdict is .Regenerable))
+            && reclaim_allowed(it.rule.clone())
+            && curfew.model.is_selectable(it.clone(), symlinks.clone(), ctx.clone()) {
+            plan.entries.push(reclaim_entry(it.clone()))
+        }
+    }
+    sort_plan(plan)
+}
+
+fn add_selected_id(move plan: Plan, report: curfew.model.ScanReport, ctx: curfew.model.ScanContext, id: str, symlinks: Vec<curfew.model.SymlinkFact>) -> Plan {
+    for e in plan.entries {
+        if e.id == id { return plan }
+    }
+    let found = find_item(report.clone(), id.clone())
+    if found is .None {
+        plan.refused.push("unknown id: ${id}")
+        return plan
+    }
+    let it = found.unwrap_or(curfew.model.ResidueItem {
+        id: "", category: .Disk, title: "", verdict: .Keep, action: .None,
+        confidence: .Unknown, evidence: curfew.model.Evidence { source: curfew.model.unknown_source("") }, rule: "",
+    })
+    if (it.action is .Reap) && curfew.model.reap_guard(it.clone(), ctx.clone()) {
+        plan.entries.push(reap_entry(it.clone()))
+        return plan
+    }
+    if (it.action is .Reclaim) && ((it.verdict is .ClearNow) || (it.verdict is .Regenerable))
+        && reclaim_allowed(it.rule.clone())
+        && curfew.model.is_selectable(it.clone(), symlinks.clone(), ctx.clone()) {
+        plan.entries.push(reclaim_entry(it.clone()))
+        return plan
+    }
+    if (it.action is .Quarantine) {
+        let path = item_path(it.clone())
+        if path != "" && curfew.model.path_is_safe(path.clone(), ctx.clone()) {
+            plan.entries.push(quarantine_entry(it.clone()))
+            return plan
+        }
+        plan.refused.push("item ${id}: refused (unsafe path: ${path})")
+        return plan
+    }
+    plan.refused.push("item ${id}: not actionable (rule ${it.rule}; action ${action_name(it.action)})")
+    plan
+}
+
+/// Plan a sweep: default selection plus explicit ids/apps.
+pub fn plan_sweep(report: curfew.model.ScanReport, ctx: curfew.model.ScanContext, symlinks: Vec<curfew.model.SymlinkFact>, sel: Selection) -> Plan {
+    let plan = if sel.ids.len() == 0u64 {
+        plan_default(report.clone(), ctx.clone(), symlinks.clone())
+    } else {
+        Plan {}
+    }
+    for id in sel.ids {
+        plan = add_selected_id(move plan, report.clone(), ctx.clone(), id.clone(), symlinks.clone())
+    }
+    for name in sel.apps {
+        plan = plan_uninstall(move plan, report.clone(), ctx.clone(), name.clone())
+    }
+    sort_plan(plan)
+}

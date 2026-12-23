@@ -68,3 +68,36 @@ pub fn need_app(r: curfew.model.ScanReport, name: str) -> curfew.model.AppRecord
 pub fn disk_fact(id: str, path: str, bytes: u64, age_secs: u64, label: str) -> curfew.model.DiskFact {
     curfew.model.DiskFact { id: id.clone(), path: path.clone(), bytes, age_secs, label: label.clone() }
 }
+
+/// Scan context rooted at a TempDir fixture (home = base, temp_root = base/tmp).
+pub fn temp_ctx(home: str) -> curfew.model.ScanContext {
+    curfew.model.ScanContext {
+        home: home.clone(),
+        caller_uid: 501u32,
+        current_session_id: "sess-live-1".clone(),
+        current_cwd: "${home}/Projects/app".clone(),
+        temp_root: "${home}/tmp".clone(),
+        captured_at: 1797940800u64,
+    }
+}
+
+pub fn corpus_meta(home: str) -> curfew.model.ScanMeta {
+    curfew.model.ScanMeta {
+        captured_at: 1797940800u64,
+        hostname: "curfew-fixture-mac".clone(),
+        version: "2.0.0-m4a".clone(),
+        home: home.clone(),
+        caller_uid: 501u32,
+        current_session_id: "sess-live-1".clone(),
+        current_cwd: "${home}/Projects/app".clone(),
+        temp_root: "${home}/tmp".clone(),
+    }
+}
+
+pub fn plant(path: str, text: str) needs { std.sys.Fs } {
+    let p = try { std.path.parent(path.clone())? } catch { std.NotFound { .. } => "".clone() }
+    if p.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(p)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+}

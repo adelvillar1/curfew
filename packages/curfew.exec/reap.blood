@@ -1,0 +1,150 @@
+/// Reap: orphan candidates only, identity re-checked immediately before signalling
+/// (pid + start time + command hash + uid), SIGTERM -> wait 2 s -> verify gone ->
+/// only then SIGKILL, then verify gone. Never touches Curfew, its ancestors, pid 1,
+/// launchd/sudo/tmux/terminal protected bases (model guard) or another uid.
+namespace curfew.exec
+
+pub struct Ident {
+    alive: bool = false
+    zombie: bool = false
+    start_raw: str = ""
+    uid: u32 = 0
+    command: str = ""
+    cmd_hash: str = ""
+}
+
+pub fn ident_of(pid: u32) -> Ident needs { std.sys.Process } {
+    let out = Ident {}
+    let p = "${pid}"
+    let l = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "lstart="])
+    if !l.ok || l.stdout.trim() == "" { return out }
+    out.alive = true
+    out.start_raw = l.stdout.trim()
+    let s = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "stat="])
+    if s.ok && s.stdout.trim().starts_with("Z") { out.zombie = true }
+    let u = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "uid="])
+    if u.ok { out.uid = parse_u32(u.stdout.trim()) }
+    let c = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "command="])
+    if c.ok { out.command = c.stdout.trim() }
+    out.cmd_hash = cmd_hash(out.command.clone())
+    out
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return 0u32 }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        if v > 4294967295u64 { return 0u32 }
+    }
+    v.to_u32()
+}
+
+fn gone(id: Ident) -> bool {
+    !id.alive || id.zombie
+}
+
+/// Fill reap identity fields from the live process table. Empty reason = ok;
+/// otherwise the entry cannot be reaped (gone / zombie / uid / protected).
+pub fn enrich_reap(entry: PlanEntry, ctx: curfew.model.ScanContext) -> (PlanEntry, str) needs { std.sys.Process } {
+    let r = entry.clone()
+    if r.pid == 0u32 { return (r, "no pid".clone()) }
+    if r.pid == 1u32 { return (r, "pid 1 is protected".clone()) }
+    if r.pid == std.sys.Process.pid() { return (r, "curfew itself".clone()) }
+    for a in ctx.curfew_ancestors {
+        if a == r.pid { return (r, "curfew ancestor".clone()) }
+    }
+    let id = ident_of(r.pid)
+    if !id.alive || id.zombie { return (r, "process is gone".clone()) }
+    if id.uid != ctx.caller_uid {
+        return (r, "uid ${id.uid} is not the caller uid ${ctx.caller_uid}".clone())
+    }
+    r.start_raw = id.start_raw.clone()
+    r.cmd_hash = id.cmd_hash.clone()
+    r.uid = id.uid
+    if r.command == "" { r.command = id.command.clone() }
+    (r, "".clone())
+}
+
+pub struct ReapOut {
+    ok: bool = false
+    code: str = ""
+    result: str = ""
+    detail: str = ""
+    used_kill: bool = false
+}
+
+fn wait_gone(pid: u32, ms: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let waited = 0u64
+    loop () {
+        if gone(ident_of(pid)) { break true }
+        if waited >= ms { break false }
+        std.time.sleep(std.time.millis(50i64))
+        waited += 50u64
+    }
+}
+
+/// Terminate one reap entry. Refuses on any identity mismatch.
+pub fn terminate(entry: PlanEntry, ctx: curfew.model.ScanContext, grace_ms: u64) -> ReapOut needs { std.sys.Process, std.sys.Clock } {
+    let out = ReapOut {}
+    let pid = entry.pid
+    if pid == 0u32 || pid == 1u32 { out.code = "refused".clone(); out.result = "refused:protected-pid".clone(); return out }
+    if pid == std.sys.Process.pid() { out.code = "refused".clone(); out.result = "refused:curfew-self".clone(); return out }
+    for a in ctx.curfew_ancestors {
+        if a == pid { out.code = "refused".clone(); out.result = "refused:curfew-ancestor".clone(); return out }
+    }
+    if entry.rule != "proc.orphan_clear" {
+        out.code = "refused".clone()
+        out.result = "refused:not-orphan-clear".clone()
+        return out
+    }
+    if entry.cmd_hash == "" || entry.start_raw == "" {
+        out.code = "refused".clone()
+        out.result = "refused:identity-not-captured".clone()
+        return out
+    }
+    let id = ident_of(pid)
+    if gone(id) {
+        out.ok = true
+        out.code = "ok".clone()
+        out.result = "already-gone".clone()
+        return out
+    }
+    if id.start_raw != entry.start_raw {
+        out.code = "refused".clone()
+        out.result = "refused:identity-mismatch(start ${id.start_raw})".clone()
+        return out
+    }
+    if id.cmd_hash != entry.cmd_hash {
+        out.code = "refused".clone()
+        out.result = "refused:identity-mismatch(command)".clone()
+        return out
+    }
+    if id.uid != entry.uid || id.uid != ctx.caller_uid {
+        out.code = "refused".clone()
+        out.result = "refused:identity-mismatch(uid ${id.uid})".clone()
+        return out
+    }
+    // SIGTERM, wait up to grace_ms (default 2 s), verify gone before SIGKILL.
+    let sent = try { std.sys.Process.kill(pid.to_u64(), 15i32)?; true } catch { std.os.Errno { .. } => false }
+    if gone(ident_of(pid)) || wait_gone(pid, grace_ms) {
+        out.ok = true
+        out.code = "ok".clone()
+        out.result = if sent { "terminated".clone() } else { "already-gone".clone() }
+        return out
+    }
+    let killed = try { std.sys.Process.kill(pid.to_u64(), 9i32)?; true } catch { std.os.Errno { .. } => false }
+    out.used_kill = true
+    if wait_gone(pid, 2000u64) {
+        out.ok = true
+        out.code = "ok".clone()
+        out.result = if killed { "terminated-after-sigkill".clone() } else { "terminated".clone() }
+        out.detail = "SIGTERM waited ${grace_ms} ms; SIGKILL used".clone()
+        return out
+    }
+    out.code = "failed".clone()
+    out.result = "failed:still-alive".clone()
+    out.detail = "process still alive after SIGTERM + SIGKILL".clone()
+    out
+}

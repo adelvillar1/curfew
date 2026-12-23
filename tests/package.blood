@@ -5,6 +5,7 @@ Package {
         Dep { name: "curfew.model", source: .Path { path: "../packages/curfew.model" } }
         Dep { name: "curfew.cli", source: .Path { path: "../packages/curfew.cli" } }
         Dep { name: "curfew.scan", source: .Path { path: "../packages/curfew.scan" } }
+        Dep { name: "curfew.exec", source: .Path { path: "../packages/curfew.exec" } }
     ]
     ffi: Ffi { symbols: ["getcwd"] }
 }

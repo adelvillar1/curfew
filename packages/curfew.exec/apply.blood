@@ -1,0 +1,406 @@
+/// Apply a sweep plan with journal-before-act, verify, journal-outcome.
+/// A failed action leaves its intent open; recovery replays unresolved intents
+/// in reverse order on the next run. Unreadable journal stops mutation.
+namespace curfew.exec
+
+@derive(Eq, std.Json)
+pub struct Outcome {
+    id: str = ""
+    action: str = ""
+    ok: bool = false
+    verified: bool = false
+    result: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ApplyResult {
+    ok: bool = true
+    applied: u64 = 0
+    failed: u64 = 0
+    refused: u64 = 0
+    recovered: u64 = 0
+    outcomes: Vec<Outcome> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+fn jappend(store: Store, seq: u64, kind: str, entry_id: str, action: str, plan: str, result: str, verified: bool) -> AppendRes needs { std.sys.Fs, std.sys.Clock } {
+    let rec = JournalRecord {
+        seq, ts: now_secs(), kind: kind.clone(), entry_id: entry_id.clone(), action: action.clone(),
+        plan: plan.clone(), result: result.clone(), verified,
+    }
+    append_record(store, rec)
+}
+
+fn outcome_of(entry: PlanEntry, ok: bool, verified: bool, result: str) -> Outcome {
+    Outcome { id: entry.id.clone(), action: action_name(entry.action), ok, verified, result: result.clone() }
+}
+
+/// Quarantine/uninstall guard: bundle rules, protected names, running check.
+pub fn uninstall_refusal(entry: PlanEntry, ctx: curfew.model.ScanContext) -> str needs { std.sys.Fs, std.sys.Process } {
+    if entry.rule != "app.uninstall" { return "not an uninstall entry" }
+    if entry.paths.len() == 0u64 { return "no bundle path" }
+    let bundle = entry.paths[0].orig.clone()
+    if !bundle.starts_with("/") || curfew.model.has_dotdot(bundle.clone()) { return "bundle path is not clean" }
+    if bundle.starts_with("/System/") { return "system app" }
+    if bundle.contains("/Hermes") || bundle.contains("/Curfew") { return "protected app" }
+    if curfew.model.path_under(bundle.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
+    if !bundle.ends_with(".app") { return "not an app bundle" }
+    if !(bundle.starts_with("/Applications/") || bundle.starts_with("${ctx.home}/Applications/")) {
+        return "bundle outside Applications"
+    }
+    let resolved = resolve_live(bundle.clone())
+    if resolved == "" { return "bundle path cannot be resolved" }
+    if resolved.starts_with("/System/") { return "system app" }
+    // Running app check: any live process whose command names the bundle path.
+    let ps = run_tool("/bin/ps", ["-axo", "pid=,command="])
+    if ps.ok {
+        let me = std.sys.Process.pid()
+        for line in ps.stdout.split("\n") {
+            let t = line.trim()
+            if t.len() == 0u64 { continue }
+            let pidtxt = curfew.model.first_token(t.clone())
+            if pidtxt == "${me}" { continue }
+            if t.contains(bundle.clone()) { return "app is running (pid ${pidtxt})" }
+        }
+    }
+    // Residue paths must be safe targets; the bundle itself is exempt (explicit uninstall).
+    for i in 1..entry.paths.len() {
+        let (_r, why) = safe_target(entry.paths[i].orig.clone(), ctx.clone())
+        if why != "" { return "residue refused (${why}): ${entry.paths[i].orig}" }
+    }
+    ""
+}
+
+/// Canonicalize a quarantine/uninstall entry's paths and check safety before
+/// the intent is written. Sets `reason` and returns false when refused.
+fn canonicalize_entry(entry: PlanEntry, ctx: curfew.model.ScanContext) -> (PlanEntry, str) needs { std.sys.Fs, std.sys.Process } {
+    let out = entry.clone()
+    if out.action is .Uninstall {
+        let why = uninstall_refusal(out.clone(), ctx.clone())
+        if why != "" { return (out, why) }
+        let resolved = resolve_live(out.paths[0].orig.clone())
+        if resolved != "" { out.paths[0].orig = resolved.clone(); out.target = resolved }
+        for i in 1..out.paths.len() {
+            let (r, w) = safe_target(out.paths[i].orig.clone(), ctx.clone())
+            let _ = w
+            if r != "" { out.paths[i].orig = r }
+        }
+        return (out, "".clone())
+    }
+    let paths = Vec.new<PathMove>()
+    for m in out.paths {
+        let (r, why) = safe_target(m.orig.clone(), ctx.clone())
+        if why != "" { return (out, why) }
+        paths.push(PathMove { orig: r, stored: m.stored.clone(), bytes: m.bytes, kind: m.kind.clone() })
+    }
+    out.paths = paths
+    if out.paths.len() > 0u64 { out.target = out.paths[0].orig.clone() }
+    (out, "".clone())
+}
+
+/// Delete one Reclaim entry: canonicalize live, refuse symlink escape and
+/// protected paths, then remove without following links and verify gone.
+pub fn do_reclaim(entry: PlanEntry, ctx: curfew.model.ScanContext) -> Outcome needs { std.sys.Fs } {
+    if !reclaim_allowed(entry.rule.clone()) {
+        return outcome_of(entry, false, false, "refused:not-clear-or-regenerable")
+    }
+    let (resolved, why) = safe_target(entry.target.clone(), ctx.clone())
+    if why != "" {
+        return outcome_of(entry, false, false, "refused:${why}")
+    }
+    if !lexists(resolved.clone()) {
+        return outcome_of(entry, true, true, "already-gone")
+    }
+    let removed = remove_tree_no_follow(resolved.clone())
+    let gone = !lexists(resolved.clone())
+    if removed && gone {
+        return outcome_of(entry, true, true, "deleted")
+    }
+    outcome_of(entry, false, false, "failed:delete-failed")
+}
+
+/// Quarantine (or uninstall) one entry: canonicalize, then move every path to
+/// quarantine, write the manifest, and verify each stored path exists.
+pub fn do_quarantine(store: Store, entry: PlanEntry, ctx: curfew.model.ScanContext, now_s: u64, now_ns: u64) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+    let (canon, why) = canonicalize_entry(entry.clone(), ctx.clone())
+    if why != "" {
+        return outcome_of(entry, false, false, "refused:${why}")
+    }
+    let q = quarantine_finish(store, canon.clone(), now_s, "curfew sweep")
+    if q.ok {
+        return outcome_of(canon, true, true, q.result.clone())
+    }
+    let refused = q.result.starts_with("refused")
+    outcome_of(canon, false, false, q.result.clone())
+}
+
+/// Recover: replay unresolved intents (reverse order). Returns count recovered.
+fn recover_journal(store: Store, ctx: curfew.model.ScanContext, records: Vec<JournalRecord>, grace_ms: u64) -> (u64, Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let notes = Vec.new<str>()
+    let unres = unresolved(records.clone())
+    if unres.len() == 0u64 { return (0u64, notes) }
+    let mut_seq = next_seq(records.clone())
+    let seq_box = mut_seq
+    let count = 0u64
+    for k in 0..unres.len() {
+        let u = unres[unres.len() - 1u64 - k].clone()
+        let now_s = now_secs()
+        let now_ns = now_ns()
+        let decoded = try { std.json.decode<PlanEntry>(u.plan.clone())? } catch {
+            std.json.Bad { .. } => {
+                notes.push("recovery: unreadable intent plan for ${u.entry_id}".clone())
+                continue
+            }
+        }
+        let entry = decoded
+        let now_act = action_name(entry.action)
+        let mut_out: Option<Outcome> = .None
+        if entry.action is .Reap {
+            let r = terminate(entry.clone(), ctx.clone(), grace_ms)
+            mut_out = .Some(outcome_of(entry.clone(), r.ok, r.ok, "recovered:${r.result}"))
+        } else if entry.action is .Reclaim {
+            let o = do_reclaim(entry.clone(), ctx.clone())
+            mut_out = .Some(outcome_of(entry.clone(), o.ok, o.verified, "recovered:${o.result}"))
+        } else if (entry.action is .Quarantine) || (entry.action is .Uninstall) {
+            let q = quarantine_finish(store.clone(), entry.clone(), now_s, "curfew sweep (recovered)")
+            mut_out = .Some(outcome_of(entry.clone(), q.ok, q.verified, "recovered:${q.result}"))
+        } else if entry.action is .Inspect {
+            // A restore intent stores the Manifest JSON as its plan.
+            let man = try { std.Option<Manifest>.Some(std.json.decode<Manifest>(u.plan.clone())?) } catch { std.json.Bad { .. } => std.Option<Manifest>.None }
+            if man is .None {
+                notes.push("recovery: unreadable restore manifest for ${u.entry_id}".clone())
+                continue
+            }
+            let m = man.unwrap_or(Manifest {})
+            let dir = find_q_dir(store.clone(), m.id.clone())
+            let ok = false
+            let verified = false
+            let result = "".clone()
+            if dir == "" {
+                result = "failed:quarantine-dir-missing".clone()
+            } else if lexists(restored_marker(dir.clone())) {
+                ok = true
+                verified = true
+                result = "already-restored".clone()
+            } else {
+                let r = restore_manifest(dir.clone(), m.clone(), ctx.clone(), now_s)
+                ok = r.ok
+                verified = r.ok
+                result = r.result.clone()
+            }
+            mut_out = .Some(Outcome { id: entry.id.clone(), action: "Restore".clone(), ok, verified, result: "recovered:${result}".clone() })
+        } else {
+            mut_out = .Some(outcome_of(entry.clone(), false, false, "refused:unknown-action".clone()))
+        }
+        match mut_out {
+            .Some(o) => {
+                let rec = JournalRecord {
+                    seq: seq_box, ts: now_s, kind: "outcome", entry_id: o.id.clone(),
+                    action: now_act, plan: u.plan.clone(), result: o.result.clone(), verified: o.verified,
+                }
+                let ar = append_record(store.clone(), rec)
+                if ar.ok {
+                    seq_box = seq_box + 1u64
+                    count = count + 1u64
+                    notes.push("recovery: ${o.id} ${o.result}".clone())
+                } else {
+                    notes.push("recovery: could not append outcome for ${o.id}".clone())
+                }
+            }
+            .None => ()
+        }
+    }
+    (count, notes)
+}
+
+/// Apply every planned entry in order: intent -> act -> verify -> outcome.
+pub fn apply_plan(store: Store, ctx: curfew.model.ScanContext, plan: Plan, grace_ms: u64) -> ApplyResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let res = ApplyResult {}
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        res.ok = false
+        res.errors.push(jl.err.clone())
+        return res
+    }
+    let (recovered, notes) = recover_journal(store.clone(), ctx.clone(), jl.records.clone(), grace_ms)
+    res.recovered = recovered
+    for n in notes { res.notes.push(n.clone()) }
+    let jl2 = load_journal(store.clone())
+    if !jl2.ok {
+        res.ok = false
+        res.errors.push(jl2.err.clone())
+        return res
+    }
+    let seq_box = next_seq(jl2.records.clone())
+    for raw in plan.entries {
+        let now_s = now_secs()
+        let now_ns = now_ns()
+        let mut_entry: PlanEntry = raw.clone()
+        let mut_refusal = "".clone()
+        if (raw.action is .Quarantine) || (raw.action is .Uninstall) {
+            let (canon, why) = canonicalize_entry(raw.clone(), ctx.clone())
+            mut_entry = canon.clone()
+            mut_refusal = why
+        }
+        if (raw.action is .Quarantine) || (raw.action is .Uninstall) {
+            if mut_refusal == "" {
+                mut_entry = assign_quarantine(mut_entry, store.clone(), now_ns, now_s, seq_box)
+            }
+        }
+        let plan_json = std.json.encode(mut_entry.clone())
+        let intent = jappend(store.clone(), seq_box, "intent", mut_entry.id.clone(), action_name(mut_entry.action), plan_json.clone(), "", false)
+        if !intent.ok {
+            res.ok = false
+            res.errors.push("journal intent failed: ${intent.err}".clone())
+            return res
+        }
+        seq_box = seq_box + 1u64
+        let out = if raw.action is .Reap {
+            let r = terminate(mut_entry.clone(), ctx.clone(), grace_ms)
+            outcome_of(mut_entry.clone(), r.ok, r.ok, r.result.clone())
+        } else if raw.action is .Reclaim {
+            do_reclaim(mut_entry.clone(), ctx.clone())
+        } else if (raw.action is .Quarantine) || (raw.action is .Uninstall) {
+            if mut_refusal != "" {
+                outcome_of(mut_entry.clone(), false, false, "refused:${mut_refusal}".clone())
+            } else {
+                let (canon, why2) = canonicalize_entry(mut_entry.clone(), ctx.clone())
+                if why2 != "" {
+                    outcome_of(mut_entry.clone(), false, false, "refused:${why2}".clone())
+                } else {
+                    let q = quarantine_finish(store.clone(), canon.clone(), now_s, "curfew sweep")
+                    if q.ok {
+                        outcome_of(canon.clone(), true, true, q.result.clone())
+                    } else if q.result.starts_with("refused") {
+                        outcome_of(canon.clone(), false, false, q.result.clone())
+                    } else {
+                        // Failure: leave the intent open for recovery; do not append an outcome.
+                        let _ = q
+                        res.failed = res.failed + 1u64
+                        res.ok = false
+                        res.outcomes.push(outcome_of(canon.clone(), false, false, q.result.clone()))
+                        continue
+                    }
+                }
+            }
+        } else {
+            outcome_of(mut_entry.clone(), false, false, "refused:unknown-action".clone())
+        }
+        // Close the intent with an outcome unless the result is a hard failure.
+        let failed = out.result.starts_with("failed")
+        if failed {
+            res.failed = res.failed + 1u64
+            res.ok = false
+            res.outcomes.push(out.clone())
+            continue
+        }
+        let ar = jappend(store.clone(), seq_box, "outcome", out.id.clone(), out.action.clone(), plan_json.clone(), out.result.clone(), out.verified)
+        if !ar.ok {
+            res.ok = false
+            res.errors.push("journal outcome failed for ${out.id}: ${ar.err}".clone())
+            return res
+        }
+        seq_box = seq_box + 1u64
+        res.outcomes.push(out.clone())
+        if out.ok {
+            res.applied = res.applied + 1u64
+        } else {
+            res.refused = res.refused + 1u64
+        }
+    }
+    res
+}
+
+pub struct RestoreResult {
+    ok: bool = false
+    code: str = ""
+    id: str = ""
+    result: str = ""
+    already_restored: bool = false
+    restored_paths: Vec<str> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+/// Restore one quarantine id. Recovers unresolved journal intents first; a
+/// second restore is a no-op; an occupied destination is an error, never an overwrite.
+pub fn restore_by_id(store: Store, id: str, ctx: curfew.model.ScanContext, grace_ms: u64) -> RestoreResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let res = RestoreResult { id: id.clone() }
+    if id.len() == 0u64 {
+        res.code = "invalid".clone()
+        res.result = "empty quarantine id".clone()
+        return res
+    }
+    let jl0 = load_journal(store.clone())
+    if !jl0.ok {
+        res.code = "journal-unreadable".clone()
+        res.errors.push(jl0.err.clone())
+        return res
+    }
+    let (_rec, notes) = recover_journal(store.clone(), ctx.clone(), jl0.records.clone(), grace_ms)
+    for n in notes { res.notes.push(n.clone()) }
+    let dir = find_q_dir(store.clone(), id.clone())
+    if dir == "" {
+        res.code = "not-found".clone()
+        res.result = "no such quarantine id: ${id}".clone()
+        return res
+    }
+    if lexists(restored_marker(dir.clone())) {
+        res.ok = true
+        res.code = "already".clone()
+        res.result = "already-restored".clone()
+        res.already_restored = true
+        return res
+    }
+    let man = read_manifest(dir.clone())
+    if man is .None {
+        res.code = "failed".clone()
+        res.result = "quarantine manifest unreadable".clone()
+        res.errors.push(res.result.clone())
+        return res
+    }
+    let manifest = man.unwrap_or(Manifest {})
+    let now_s = now_secs()
+    let jl1 = load_journal(store.clone())
+    if !jl1.ok {
+        res.code = "journal-unreadable".clone()
+        res.errors.push(jl1.err.clone())
+        return res
+    }
+    let seq_box = next_seq(jl1.records.clone())
+    let plan_json = std.json.encode(manifest.clone())
+    let intent = jappend(store.clone(), seq_box, "intent", "restore:${id}", "Restore", plan_json.clone(), "", false)
+    if !intent.ok {
+        res.code = "failed".clone()
+        res.errors.push("journal intent failed: ${intent.err}".clone())
+        return res
+    }
+    let r = restore_manifest(dir.clone(), manifest.clone(), ctx.clone(), now_s)
+    if r.ok {
+        let ar = jappend(store.clone(), seq_box + 1u64, "outcome", "restore:${id}", "Restore", plan_json.clone(), r.result.clone(), true)
+        if !ar.ok {
+            res.code = "failed".clone()
+            res.errors.push("journal outcome failed: ${ar.err}".clone())
+            return res
+        }
+        res.ok = true
+        res.code = "ok".clone()
+        res.result = r.result.clone()
+        res.restored_paths = r.restored_paths.clone()
+        res.already_restored = r.result == "restored-noop"
+        return res
+    }
+    if r.code == "conflict" || r.code == "refused" {
+        let _ = jappend(store.clone(), seq_box + 1u64, "outcome", "restore:${id}", "Restore", plan_json.clone(), r.result.clone(), false)
+        res.code = r.code.clone()
+        res.result = r.result.clone()
+        res.errors.push(r.result.clone())
+        return res
+    }
+    // Hard failure: leave the restore intent open for recovery.
+    res.code = "failed".clone()
+    res.result = r.result.clone()
+    res.errors.push(r.result.clone())
+    res
+}

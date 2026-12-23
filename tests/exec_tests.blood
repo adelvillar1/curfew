@@ -1,0 +1,451 @@
+/// M4a execution core tests: plan, journal ordering, apply on TempDir
+/// fixtures, kill-mid-run recovery, restore idempotency, reap identity,
+/// protected/symlink refusals, uninstall eligibility, explicit Quarantine.
+namespace curfew.tests
+
+fn local_uid() -> u32 needs { std.sys.Process } {
+    let o = curfew.exec.run_tool("/usr/bin/id", ["-u"])
+    let t = o.stdout.trim()
+    let v = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 { v = v * 10u64 + (b - 48u8).to_u64() }
+    }
+    v.to_u32()
+}
+
+fn find_rec_plan(records: Vec<curfew.exec.JournalRecord>, id: str) -> str {
+    for r in records {
+        if r.entry_id == id && r.kind == "intent" { return r.plan.clone() }
+    }
+    "".clone()
+}
+
+test "exec: dry-run plan writes no journal; apply journals intent before outcome and deletes only selected paths" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-apply")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let scratch = "${base}/tmp/scratch"
+        let uv = "${base}/Library/Caches/uv"
+        plant("${scratch}/a.txt", "aaaa")
+        plant("${uv}/b.txt", "bbbbb")
+        let corpus = curfew.model.Corpus {
+            meta: corpus_meta(base.clone()),
+            disk: [
+                disk_fact("d-temp", scratch.clone(), 4u64, 300000u64, ""),
+                disk_fact("d-uv", uv.clone(), 5u64, 100u64, "uv-cache"),
+            ],
+        }
+        let report = curfew.model.build_report(corpus)
+        let ctx = temp_ctx(base.clone())
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let jpath = curfew.exec.journal_path(store.clone())
+        let plan = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection {})
+        assert plan.entries.len() == 2u64
+        assert curfew.exec.lexists("${scratch}/a.txt")
+        // Dry-run is the pure plan: no journal file exists before apply.
+        assert !std.sys.Fs.exists(jpath.clone())?
+
+        let res = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan.clone(), 2000u64)
+        assert res.ok
+        assert res.applied == 2u64 && res.failed == 0u64 && res.refused == 0u64
+        assert !curfew.exec.lexists(scratch.clone())
+        assert !curfew.exec.lexists(uv.clone())
+        let jl = curfew.exec.load_journal(store.clone())
+        assert jl.ok
+        assert jl.records.len() == 4u64
+        assert jl.records[0].kind == "intent" && jl.records[0].entry_id == "d-temp"
+        assert jl.records[1].kind == "outcome" && jl.records[1].entry_id == "d-temp" && jl.records[1].verified
+        assert jl.records[1].result == "deleted"
+        assert jl.records[2].kind == "intent" && jl.records[2].entry_id == "d-uv"
+        assert jl.records[3].kind == "outcome" && jl.records[3].entry_id == "d-uv" && jl.records[3].verified
+        // seq is monotonic 1..4; plan JSON carries paths/pids only
+        assert jl.records[0].seq == 1u64 && jl.records[3].seq == 4u64
+        assert jl.records[0].plan.contains(scratch.clone())
+        assert !jl.records[0].plan.contains("aaaa")
+        assert curfew.exec.journal_balanced(jl.records.clone())
+        assert curfew.exec.unresolved(jl.records.clone()).len() == 0u64
+
+        // Second apply of the same plan is idempotent: already-gone, no failure.
+        let res2 = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan.clone(), 2000u64)
+        assert res2.ok && res2.applied == 2u64 && res2.failed == 0u64
+        for o in res2.outcomes {
+            assert o.result == "already-gone"
+        }
+    }
+}
+
+test "exec: unreadable journal stops mutation and leaves files untouched" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-journal")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let scratch = "${base}/tmp/scratch"
+        plant("${scratch}/a.txt", "aaaa")
+        let corpus = curfew.model.Corpus {
+            meta: corpus_meta(base.clone()),
+            disk: [disk_fact("d-temp", scratch.clone(), 4u64, 300000u64, "")],
+        }
+        let report = curfew.model.build_report(corpus)
+        let ctx = temp_ctx(base.clone())
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        std.sys.Fs.make_dir_all(store.root.clone())?
+        std.sys.Fs.write_atomic(curfew.exec.journal_path(store.clone()), std.bytes.of_str("not json\n"))?
+        let plan = curfew.exec.plan_sweep(report, ctx.clone(), [], curfew.exec.Selection {})
+        assert plan.entries.len() == 1u64
+        let res = curfew.exec.apply_plan(store.clone(), ctx, plan, 2000u64)
+        assert !res.ok
+        assert res.applied == 0u64 && res.failed == 0u64
+        assert res.errors.len() > 0u64 && res.errors[0].contains("journal unreadable")
+        assert curfew.exec.lexists("${scratch}/a.txt")
+        let raw = std.sys.Fs.read_text(curfew.exec.journal_path(store.clone()))?
+        assert raw == "not json\n"
+    }
+}
+
+fn quarantine_entry_for(id: str, paths: Vec<str>, rule: str) -> curfew.exec.PlanEntry {
+    let moves = Vec.new<curfew.exec.PathMove>()
+    for p in paths {
+        moves.push(curfew.exec.PathMove { orig: p.clone(), bytes: 1u64 })
+    }
+    curfew.exec.PlanEntry {
+        id: id.clone(),
+        action: .Quarantine,
+        target: if paths.len() > 0u64 { paths[0].clone() } else { "".clone() },
+        reversible: true,
+        rule: rule.clone(),
+        paths: moves,
+    }
+}
+
+test "exec: kill mid-run (intent without outcome) is replayed in reverse order on the next run" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-recover")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        plant("${base}/tmp/q1.txt", "one")
+        plant("${base}/tmp/q2.txt", "two")
+        let ctx = temp_ctx(base.clone())
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let now_s = curfew.exec.now_secs()
+        let now_ns = curfew.exec.now_ns()
+        let e1 = curfew.exec.assign_quarantine(quarantine_entry_for("disk:q1", ["${base}/tmp/q1.txt"], "disk.build_stale"), store.clone(), now_ns, now_s, 1u64)
+        let e2 = curfew.exec.assign_quarantine(quarantine_entry_for("disk:q2", ["${base}/tmp/q2.txt"], "disk.build_stale"), store.clone(), now_ns, now_s, 2u64)
+        // Simulate a crash after intents were written, before either outcome.
+        let a1 = curfew.exec.append_record(store.clone(), curfew.exec.JournalRecord {
+            seq: 1u64, ts: now_s, kind: "intent".clone(), entry_id: e1.id.clone(), action: "Quarantine".clone(),
+            plan: std.json.encode(e1.clone()), result: "".clone(), verified: false,
+        })
+        assert a1.ok
+        let a2 = curfew.exec.append_record(store.clone(), curfew.exec.JournalRecord {
+            seq: 2u64, ts: now_s, kind: "intent".clone(), entry_id: e2.id.clone(), action: "Quarantine".clone(),
+            plan: std.json.encode(e2.clone()), result: "".clone(), verified: false,
+        })
+        assert a2.ok
+        assert curfew.exec.unresolved(curfew.exec.load_journal(store.clone()).records).len() == 2u64
+        // Next run (an empty plan) recovers first: reverse order, moves happen, outcomes appended.
+        let res = curfew.exec.apply_plan(store.clone(), ctx.clone(), curfew.exec.Plan {}, 2000u64)
+        assert res.ok && res.recovered == 2u64
+        assert curfew.exec.lexists("${base}/tmp/q1.txt") == false
+        assert curfew.exec.lexists("${base}/tmp/q2.txt") == false
+        assert curfew.exec.lexists("${e2.paths[0].stored}") && curfew.exec.lexists("${e1.paths[0].stored}")
+        for e in [e1.clone(), e2.clone()] {
+            let dir = curfew.exec.parent_of(curfew.exec.parent_of(e.paths[0].stored.clone()))
+            assert curfew.exec.read_manifest(dir).is_some()
+        }
+        let jl = curfew.exec.load_journal(store.clone())
+        assert jl.records.len() == 4u64
+        assert jl.records[2].kind == "outcome" && jl.records[2].entry_id == "disk:q2"
+        assert jl.records[3].kind == "outcome" && jl.records[3].entry_id == "disk:q1"
+        assert curfew.exec.unresolved(jl.records.clone()).len() == 0u64
+        // A further run finds nothing unresolved.
+        let res2 = curfew.exec.apply_plan(store.clone(), ctx, curfew.exec.Plan {}, 2000u64)
+        assert res2.recovered == 0u64
+        assert curfew.exec.load_journal(store.clone()).records.len() == 4u64
+    }
+}
+
+test "exec: restore returns every path, a second restore is a no-op, an occupied destination is a conflict" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-restore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let src = "${base}/tmp/rest"
+        plant("${src}/a.txt", "alpha")
+        plant("${src}/sub/b.txt", "beta")
+        let ctx = temp_ctx(base.clone())
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let entry = quarantine_entry_for("disk:rest", ["${src}/a.txt", "${src}/sub"], "disk.build_stale")
+        let plan = curfew.exec.Plan { entries: [curfew.exec.assign_quarantine(entry.clone(), store.clone(), curfew.exec.now_ns(), curfew.exec.now_secs(), 1u64)] }
+        let ap = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan, 2000u64)
+        assert ap.ok && ap.applied == 1u64
+        assert !curfew.exec.lexists("${src}/a.txt")
+        let jl = curfew.exec.load_journal(store.clone())
+        let intent_plan = find_rec_plan(jl.records.clone(), "disk:rest")
+        let applied = std.json.decode<curfew.exec.PlanEntry>(intent_plan)?
+        let qid = applied.qid.clone()
+        assert qid.len() > 0u64
+
+        let r1 = curfew.exec.restore_by_id(store.clone(), qid.clone(), ctx.clone(), 2000u64)
+        assert r1.ok && r1.code == "ok" && !r1.already_restored
+        assert r1.restored_paths.len() == 2u64
+        assert curfew.exec.lexists("${src}/a.txt") && curfew.exec.lexists("${src}/sub/b.txt")
+        assert !curfew.exec.lexists(applied.paths[0].stored.clone())
+        assert curfew.exec.load_journal(store.clone()).records.len() == 4u64
+
+        // Second restore is a no-op: no new records, no error.
+        let r2 = curfew.exec.restore_by_id(store.clone(), qid.clone(), ctx.clone(), 2000u64)
+        assert r2.ok && r2.code == "already" && r2.already_restored
+        assert curfew.exec.load_journal(store.clone()).records.len() == 4u64
+
+        // Quarantine again, then occupy the original path: restore must refuse, never overwrite.
+        let entry2 = quarantine_entry_for("disk:rest", ["${src}/a.txt", "${src}/sub"], "disk.build_stale")
+        let plan2 = curfew.exec.Plan { entries: [curfew.exec.assign_quarantine(entry2, store.clone(), curfew.exec.now_ns(), curfew.exec.now_secs(), 5u64)] }
+        let ap2 = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan2, 2000u64)
+        assert ap2.ok && ap2.applied == 1u64
+        let jl2 = curfew.exec.load_journal(store.clone())
+        let applied2 = std.json.decode<curfew.exec.PlanEntry>(find_rec_plan(jl2.records.clone(), "disk:rest"))?
+        let qid2 = applied2.qid.clone()
+        assert qid2 != qid
+        plant("${src}/a.txt", "BLOCK")
+        let r3 = curfew.exec.restore_by_id(store.clone(), qid2.clone(), ctx.clone(), 2000u64)
+        assert !r3.ok && r3.code == "conflict"
+        assert (std.sys.Fs.read_text("${src}/a.txt")?) == "BLOCK"
+        assert curfew.exec.lexists(applied2.paths[0].stored.clone())
+        // Restore of an unknown id is not-found.
+        let r4 = curfew.exec.restore_by_id(store.clone(), "no-such-id".clone(), ctx, 2000u64)
+        assert !r4.ok && r4.code == "not-found"
+    }
+}
+
+test "exec: reap identity re-check refuses mismatches, then SIGTERM removes the planted process" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-reap")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        ctx.caller_uid = local_uid()
+        let scmd = std.sys.command("/bin/sleep")
+        std.sys.arg(mut scmd, "30")
+        let child = std.sys.spawn_stdin(scmd)?
+        defer child.abort()
+        let pid = child.pid()
+        let raw = curfew.exec.PlanEntry {
+            id: "proc:${pid}", action: .Reap, target: "${pid}", pid, reversible: false, rule: "proc.orphan_clear",
+        }
+        let (e, why) = curfew.exec.enrich_reap(raw.clone(), ctx.clone())
+        assert why == ""
+        assert e.uid == ctx.caller_uid && e.cmd_hash.len() > 0u64 && e.start_raw.len() > 0u64
+
+        // wrong start time -> refused, process still alive
+        let bad_start = e.clone()
+        bad_start.start_raw = "Mon Jan  1 00:00:00 2001".clone()
+        let o1 = curfew.exec.terminate(bad_start, ctx.clone(), 100u64)
+        assert !o1.ok && o1.result.starts_with("refused:identity-mismatch")
+        assert curfew.exec.ident_of(pid).alive
+        // wrong command hash -> refused
+        let bad_cmd = e.clone()
+        bad_cmd.cmd_hash = "0000000000000000".clone()
+        let o2 = curfew.exec.terminate(bad_cmd, ctx.clone(), 100u64)
+        assert !o2.ok && o2.result.contains("identity-mismatch(command)")
+        // identity never captured -> refused
+        let missing = e.clone()
+        missing.cmd_hash = "".clone()
+        let o3 = curfew.exec.terminate(missing, ctx.clone(), 100u64)
+        assert !o3.ok && o3.result == "refused:identity-not-captured"
+        // pid 1 and curfew self/ancestors are refused
+        let p1 = e.clone()
+        p1.pid = 1u32
+        let o4 = curfew.exec.terminate(p1, ctx.clone(), 100u64)
+        assert !o4.ok && o4.result == "refused:protected-pid"
+        let pself = e.clone()
+        pself.pid = std.sys.Process.pid()
+        let o5 = curfew.exec.terminate(pself, ctx.clone(), 100u64)
+        assert !o5.ok && o5.result == "refused:curfew-self"
+        let panc = e.clone()
+        panc.pid = pid
+        let ctx2 = ctx.clone()
+        ctx2.curfew_ancestors = [pid]
+        let o6 = curfew.exec.terminate(panc, ctx2, 100u64)
+        assert !o6.ok && o6.result == "refused:curfew-ancestor"
+        assert curfew.exec.ident_of(pid).alive
+
+        // correct identity -> terminated and verified gone
+        let ok = curfew.exec.terminate(e.clone(), ctx.clone(), 2000u64)
+        assert ok.ok && ok.result.starts_with("terminated")
+        let after = curfew.exec.ident_of(pid)
+        assert !after.alive || after.zombie
+        // A second terminate on the same entry is an idempotent already-gone.
+        let again = curfew.exec.terminate(e, ctx, 2000u64)
+        assert again.ok && again.result == "already-gone"
+    }
+}
+
+test "exec: protected set, outside roots and symlink escape are refused on delete; symlinks inside a tree are unlinked, never followed" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-protect")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        let hermes = "${base}/.hermes/cache/x.txt"
+        let storef = "${base}/Library/Application Support/Curfew/v2/keep.txt"
+        let gitfile = "${base}/Projects/other/.git/config"
+        let cwdfile = "${base}/Projects/app/src/main.txt"
+        let sshfile = "${base}/.ssh/id_rsa"
+        let outside = "${base}/outside/file.txt"
+        for p in [hermes.clone(), storef.clone(), gitfile.clone(), cwdfile.clone(), sshfile.clone(), outside.clone()] {
+            plant(p.clone(), "data")
+        }
+        for p in [hermes.clone(), storef.clone(), gitfile.clone(), cwdfile.clone(), sshfile.clone(), outside.clone(), "/System/Library/x".clone(), "${base}/tmp/../.hermes/cache/x.txt".clone()] {
+            let e = curfew.exec.PlanEntry {
+                id: "disk:${p}", action: .Reclaim, target: p.clone(), bytes: 4u64, reversible: false, rule: "disk.regenerable".clone(),
+            }
+            let o = curfew.exec.do_reclaim(e, ctx.clone())
+            assert !o.ok && o.result.starts_with("refused:")
+            if p.starts_with(base.clone()) && !curfew.model.has_dotdot(p.clone()) {
+                assert curfew.exec.lexists(p.clone())
+            }
+        }
+        // Plan default never selects protected paths even when the fact says regenerable.
+        let corpus = curfew.model.Corpus {
+            meta: corpus_meta(base.clone()),
+            disk: [
+                disk_fact("p-hermes", hermes.clone(), 4u64, 100u64, "uv-cache"),
+                disk_fact("p-git", gitfile.clone(), 4u64, 100u64, "uv-cache"),
+                disk_fact("p-cwd", cwdfile.clone(), 4u64, 100u64, "uv-cache"),
+                disk_fact("p-ssh", sshfile.clone(), 4u64, 100u64, "uv-cache"),
+                disk_fact("p-store", storef.clone(), 4u64, 100u64, "uv-cache"),
+            ],
+        }
+        let report = curfew.model.build_report(corpus)
+        let plan = curfew.exec.plan_sweep(report, ctx.clone(), [], curfew.exec.Selection {})
+        assert plan.entries.len() == 0u64
+
+        // Symlink escape: a symlink under an allowed root pointing at ~/.hermes is refused.
+        plant("${base}/.hermes/keep.txt", "keep")
+        std.sys.Fs.symlink("${base}/.hermes".clone(), "${base}/tmp/escape".clone())?
+        let esc = curfew.exec.PlanEntry {
+            id: "disk:escape", action: .Reclaim, target: "${base}/tmp/escape".clone(), bytes: 1u64, reversible: false, rule: "disk.regenerable".clone(),
+        }
+        let oe = curfew.exec.do_reclaim(esc, ctx.clone())
+        assert !oe.ok && oe.result.contains("refused")
+        assert curfew.exec.lexists("${base}/.hermes/keep.txt")
+
+        // A symlink inside a reclaimable tree is unlinked; its target survives.
+        plant("${base}/tmp/scratch/local.txt", "local")
+        std.sys.Fs.symlink("${base}/.hermes/keep.txt".clone(), "${base}/tmp/scratch/link".clone())?
+        let dir = curfew.exec.PlanEntry {
+            id: "disk:scratch", action: .Reclaim, target: "${base}/tmp/scratch".clone(), bytes: 5u64, reversible: false, rule: "disk.regenerable".clone(),
+        }
+        let od = curfew.exec.do_reclaim(dir, ctx.clone())
+        assert od.ok && od.verified
+        assert !curfew.exec.lexists("${base}/tmp/scratch")
+        assert curfew.exec.lexists("${base}/.hermes/keep.txt")
+    }
+}
+
+test "exec: uninstall eligibility refusals and bundle + certain residue quarantine/restore" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-uninstall")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        let bundle = "${base}/Applications/Calc.app"
+        let res_certain = "${base}/Library/Caches/com.example.calc"
+        let res_uncertain = "${base}/Library/Caches/Calc"
+        plant("${bundle}/Contents/Info.plist", "plistdata")
+        plant("${res_certain}/cache.bin", "cache123")
+        plant("${res_uncertain}/nameonly.bin", "nameonly")
+        let calc = curfew.model.AppFact {
+            name: "Calc".clone(), bundle_path: bundle.clone(), bundle_id: "com.example.calc".clone(), version: "1.0".clone(),
+            last_used: .None, bundle_bytes: 9u64,
+            residue: [
+                curfew.model.ResidueFact { path: res_certain.clone(), bytes: 8u64, kind: "cache".clone(), match_kind: "bundle-id".clone() },
+                curfew.model.ResidueFact { path: res_uncertain.clone(), bytes: 9u64, kind: "cache".clone(), match_kind: "name".clone() },
+            ],
+        }
+        let busy = curfew.model.AppFact { name: "Busy".clone(), bundle_path: "${base}/Applications/Busy.app".clone(), running_pids: [1234u32] }
+        let hermes = curfew.model.AppFact { name: "Hermes".clone(), bundle_path: "${base}/Applications/Hermes.app".clone(), protected_app: true }
+        let safari = curfew.model.AppFact { name: "Safari".clone(), bundle_path: "/System/Applications/Safari.app".clone(), system: true }
+        let brew = curfew.model.AppFact { name: "Brew".clone(), bundle_path: "/opt/homebrew/Caskroom/foo/1.0/foo.app".clone(), package_manager: true }
+        let bad = curfew.model.AppFact {
+            name: "Bad".clone(), bundle_path: "${base}/Applications/Bad.app".clone(),
+            residue: [curfew.model.ResidueFact { path: "/System/Library/foo".clone(), bytes: 1u64, kind: "cache".clone(), match_kind: "bundle-id".clone() }],
+        }
+        let corpus = curfew.model.Corpus {
+            meta: corpus_meta(base.clone()),
+            apps: [calc.clone(), busy.clone(), hermes.clone(), safari.clone(), brew.clone(), bad.clone()],
+        }
+        let report = curfew.model.build_report(corpus)
+
+        for name in ["Busy".clone(), "Hermes".clone(), "Safari".clone(), "Brew".clone(), "Bad".clone(), "Ghost".clone()] {
+            let p = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection { apps: [name.clone()] })
+            assert p.entries.len() == 0u64
+            assert p.refused.len() >= 1u64
+        }
+        // calc normal app: bundle + certain residue only; name-only residue noted, not planned.
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let plan = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection { apps: ["Calc".clone()] })
+        assert plan.entries.len() == 1u64
+        assert plan.entries[0].action is .Uninstall
+        assert plan.entries[0].paths.len() == 2u64
+        assert plan.notes.len() >= 1u64
+        let ap = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan, 2000u64)
+        assert ap.ok && ap.applied == 1u64
+        assert !curfew.exec.lexists(bundle.clone())
+        assert !curfew.exec.lexists(res_certain.clone())
+        assert curfew.exec.lexists(res_uncertain.clone())
+        let jl = curfew.exec.load_journal(store.clone())
+        let applied = std.json.decode<curfew.exec.PlanEntry>(find_rec_plan(jl.records.clone(), "app:Calc"))?
+        assert applied.qid.len() > 0u64
+        let dir = curfew.exec.find_q_dir(store.clone(), applied.qid.clone())
+        assert dir != ""
+        assert curfew.exec.read_manifest(dir).is_some()
+        let r = curfew.exec.restore_by_id(store.clone(), applied.qid.clone(), ctx.clone(), 2000u64)
+        assert r.ok && r.restored_paths.len() == 2u64
+        assert curfew.exec.lexists(bundle.clone())
+        assert curfew.exec.lexists(res_certain.clone())
+        assert curfew.exec.lexists(res_uncertain.clone())
+
+        // A running app is refused even if the plan is forced at apply time.
+        let forced = curfew.exec.PlanEntry {
+            id: "app:Busy".clone(), action: .Uninstall,
+            target: "${base}/Applications/Busy.app".clone(), reversible: true,
+            rule: "app.uninstall".clone(),
+            paths: [curfew.exec.PathMove { orig: "${base}/Applications/Busy.app".clone(), bytes: 1u64, kind: "app-bundle".clone() }],
+        }
+        let refused = curfew.exec.uninstall_refusal(forced, ctx.clone())
+        assert refused.contains("Applications")
+    }
+}
+
+test "exec: explicit id selects a Review build_stale item for Quarantine; default plan excludes it" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-quarantine")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let out = "${base}/Projects/other/out"
+        plant("${out}/artifact.bin", "artifact")
+        let ctx = temp_ctx(base.clone())
+        let stale = curfew.model.DiskFact {
+            id: "d-stale".clone(), path: out.clone(), bytes: 8u64, age_secs: 40u64 * 86400u64,
+            label: "build-output".clone(), repo_last_commit: 1797940800u64 - 40u64 * 86400u64,
+            mtime: 1797940800u64 - 20u64 * 86400u64,
+        }
+        let corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: [stale.clone()] }
+        let report = curfew.model.build_report(corpus)
+        let dflt = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection {})
+        assert dflt.entries.len() == 0u64
+        let explicit = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection { ids: ["d-stale".clone()] })
+        assert explicit.entries.len() == 1u64
+        assert explicit.entries[0].action is .Quarantine && explicit.entries[0].rule == "disk.build_stale"
+        let store = curfew.exec.store_at("${base}/store", base.clone())
+        let ap = curfew.exec.apply_plan(store.clone(), ctx.clone(), explicit, 2000u64)
+        assert ap.ok && ap.applied == 1u64
+        assert !curfew.exec.lexists(out.clone())
+        // Unknown id is refused, never silently ignored.
+        let unknown = curfew.exec.plan_sweep(report, ctx.clone(), [], curfew.exec.Selection { ids: ["nope".clone()] })
+        assert unknown.entries.len() == 0u64 && unknown.refused.len() == 1u64
+    }
+}

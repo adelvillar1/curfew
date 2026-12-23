@@ -1,7 +1,8 @@
-/// Curfew CLI: read-only `curfew scan [--json] [--fixtures DIR]`.
-/// Default is the M2 real collector pass over this Mac; `--fixtures` keeps the
-/// M1 fixture corpus for tests and the golden contract. No mutation verbs exist
-/// in M2 (sweep/reap/uninstall are M4+).
+/// Curfew CLI: `scan` (read-only), `sweep --dry-run|--yes`, `restore <id>`.
+/// Exit codes (spec §5.8): 0 ok, 1 warnings/review or sweep failure,
+/// 2 not found, 3 permission, 4 invalid/refusal, 5 internal, 6 unknown.
+/// Read-only by default: `sweep` without `--yes` prints the plan and writes
+/// no journal. No UI wiring (M4b) and no witness (M5).
 namespace curfew
 
 fn say(s: str) needs { std.sys.Stdio } {
@@ -14,6 +15,8 @@ fn err(s: str) needs { std.sys.Stdio } {
 
 fn usage() needs { std.sys.Stdio } {
     err("usage: curfew scan [--json] [--fixtures DIR] [--fresh]\n")
+    err("       curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]\n")
+    err("       curfew restore <id> [--json] [--store DIR]\n")
 }
 
 struct Args {
@@ -22,6 +25,11 @@ struct Args {
     fixtures: str = ""
     use_fixtures: bool = false
     fresh: bool = false
+    dry_run: bool = false
+    yes: bool = false
+    store: str = ""
+    apps: Vec<str> = []
+    ids: Vec<str> = []
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -35,12 +43,36 @@ fn parse_args() -> Args needs { std.sys.Env } {
                 if v == "--json" {
                     a.json = true
                 } else if v == "--fresh" {
-                    // Ignore the rescan cache: walk every root again.
                     a.fresh = true
+                } else if v == "--dry-run" {
+                    a.dry_run = true
+                } else if v == "--yes" {
+                    a.yes = true
                 } else if v == "--fixtures" {
                     a.use_fixtures = true
                     match std.sys.Env.arg(i + 1u64) {
                         .Some(d) => a.fixtures = d.clone(),
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--store" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(d) => a.store = d.clone(),
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--app" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if x.len() == 0u64 { a.ok = false } else { a.apps.push(x.clone()) },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--id" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if x.len() == 0u64 { a.ok = false } else { a.ids.push(x.clone()) },
                         .None => { a.ok = false }
                     }
                     i += 2u64
@@ -50,7 +82,6 @@ fn parse_args() -> Args needs { std.sys.Env } {
                 } else if a.verb == "" {
                     a.verb = v.clone()
                 } else {
-                    // Positional after the verb: only the hidden `__walk` worker verb takes any.
                     a.rest.push(v.clone())
                 }
                 i += 1u64
@@ -59,6 +90,172 @@ fn parse_args() -> Args needs { std.sys.Env } {
         }
     }
     a
+}
+
+struct CorpusRes {
+    ok: bool = true
+    code: u8 = 0
+    corpus: curfew.model.Corpus = curfew.model.Corpus {}
+    msg: str = ""
+}
+
+fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool) -> CorpusRes needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+} {
+    let out = CorpusRes {}
+    if use_fixtures {
+        let dir = if fixtures.len() == 0u64 { "fixtures".clone() } else { fixtures.clone() }
+        let loaded = try { curfew.cli.fixtures.load(dir.clone())? } catch {
+            std.sys.IoError { .. } => {
+                out.ok = false
+                out.code = 5u8
+                out.msg = "cannot read fixture corpus (${fixtures})".clone()
+                return out
+            }
+            std.Malformed { .. } => {
+                out.ok = false
+                out.code = 5u8
+                out.msg = "malformed fixture corpus".clone()
+                return out
+            }
+            std.json.Bad { .. } => {
+                out.ok = false
+                out.code = 5u8
+                out.msg = "invalid fixture JSON".clone()
+                return out
+            }
+        }
+        out.corpus = loaded
+    } else {
+        out.corpus = curfew.scan.collect(fresh)
+    }
+    out
+}
+
+@derive(std.Json)
+struct SweepDoc {
+    @std.Json(rename: "Mode")
+    mode: str
+    @std.Json(rename: "Entries")
+    entries: Vec<curfew.exec.PlanEntry>
+    @std.Json(rename: "Refused")
+    refused: Vec<str>
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+    @std.Json(rename: "Applied")
+    applied: u64
+    @std.Json(rename: "Failed")
+    failed: u64
+    @std.Json(rename: "Outcomes")
+    outcomes: Vec<curfew.exec.Outcome>
+    @std.Json(rename: "Recovered")
+    recovered: u64
+    @std.Json(rename: "Journal")
+    journal: str
+    @std.Json(rename: "Errors")
+    errors: Vec<str>
+}
+
+@derive(std.Json)
+struct RestoreDoc {
+    @std.Json(rename: "Id")
+    id: str
+    @std.Json(rename: "Result")
+    result: str
+    @std.Json(rename: "AlreadyRestored")
+    already_restored: bool
+    @std.Json(rename: "Paths")
+    paths: Vec<str>
+    @std.Json(rename: "Errors")
+    errors: Vec<str>
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+fn run_sweep(args: Args, report: curfew.model.ScanReport, symlinks: Vec<curfew.model.SymlinkFact>, ctx: curfew.model.ScanContext) -> u8 needs {
+    std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock
+} {
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), ctx.home.clone())
+    } else {
+        curfew.exec.store_of_home(ctx.home.clone())
+    }
+    let sel = curfew.exec.Selection { ids: args.ids.clone(), apps: args.apps.clone() }
+    let raw_plan = curfew.exec.plan_sweep(report.clone(), ctx.clone(), symlinks.clone(), sel)
+    // Fixture-corpus plans are previews: fixture pids are not live processes,
+    // so live reap identity is captured only for real scans.
+    let plan = if args.use_fixtures { raw_plan.clone() } else { curfew.exec.enrich_plan(raw_plan.clone(), ctx.clone()) }
+    let junction = curfew.exec.journal_path(store.clone())
+    let apply_mode = args.yes && !args.dry_run
+    if !apply_mode {
+        let doc = SweepDoc {
+            mode: "dry-run".clone(), entries: plan.entries.clone(), refused: plan.refused.clone(),
+            notes: plan.notes.clone(), applied: 0u64, failed: 0u64, outcomes: Vec.new<curfew.exec.Outcome>(),
+            recovered: 0u64, journal: junction.clone(), errors: Vec.new<str>(),
+        }
+        if args.json {
+            say("${std.json.encode(doc)}\n")
+        } else {
+            for line in curfew.exec.describe_plan(plan.clone()) { say("${line}\n") }
+            say("dry-run: no journal written (${junction})\n")
+        }
+        if plan.refused.len() > 0u64 { return 4u8 }
+        if report.scan != "complete" { return 1u8 }
+        return 0u8
+    }
+    let res = curfew.exec.apply_plan(store.clone(), ctx.clone(), plan.clone(), 2000u64)
+    let doc = SweepDoc {
+        mode: "applied".clone(), entries: plan.entries.clone(), refused: plan.refused.clone(),
+        notes: plan.notes.clone(), applied: res.applied, failed: res.failed, outcomes: res.outcomes.clone(),
+        recovered: res.recovered, journal: junction.clone(), errors: res.errors.clone(),
+    }
+    if args.json {
+        say("${std.json.encode(doc)}\n")
+    } else {
+        for line in curfew.exec.describe_apply(res.clone()) { say("${line}\n") }
+        for r in plan.refused { say("  refused: ${r}\n") }
+        say("journal: ${junction}\n")
+    }
+    let journal_failure = res.errors.len() > 0u64 && res.applied == 0u64 && res.failed == 0u64 && res.refused == 0u64 && res.recovered == 0u64
+    if journal_failure { return 5u8 }
+    if res.failed > 0u64 { return 1u8 }
+    if plan.refused.len() > 0u64 || res.refused > 0u64 { return 4u8 }
+    if report.scan != "complete" { return 1u8 }
+    0u8
+}
+
+fn run_restore(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if args.rest.len() != 1u64 {
+        usage()
+        return 4u8
+    }
+    let id = args.rest[0].clone()
+    let home = std.sys.Env.var("HOME") ?? "/Users/unknown"
+    let ctx = curfew.model.ScanContext { home: home.clone(), caller_uid: 0u32, temp_root: "/tmp".clone() }
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    let r = curfew.exec.restore_by_id(store, id.clone(), ctx, 2000u64)
+    let doc = RestoreDoc {
+        id: id.clone(), result: r.result.clone(), already_restored: r.already_restored,
+        paths: r.restored_paths.clone(), errors: r.errors.clone(), notes: r.notes.clone(),
+    }
+    if args.json {
+        say("${std.json.encode(doc)}\n")
+    } else {
+        say("restore ${id}: ${r.result}\n")
+        for p in r.restored_paths { say("  restored: ${p}\n") }
+        for n in r.notes { say("  note: ${n}\n") }
+        for e in r.errors { say("  error: ${e}\n") }
+    }
+    if r.ok { return 0u8 }
+    if r.code == "not-found" { return 2u8 }
+    if r.code == "invalid" || r.code == "refused" || r.code == "conflict" { return 4u8 }
+    if r.code == "journal-unreadable" { return 5u8 }
+    if r.code == "failed" { return 1u8 }
+    6u8
 }
 
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
@@ -98,35 +295,41 @@ pub fn main() -> u8 needs {
         }
         return 0u8
     }
-    if !args.ok || args.verb != "scan" || args.rest.len() > 0u64 {
+    if !args.ok {
+        usage()
+        return 4u8
+    }
+    if args.verb == "restore" {
+        return run_restore(args)
+    }
+    let is_scan = args.verb == "scan"
+    let is_sweep = args.verb == "sweep"
+    if !is_scan && !is_sweep {
+        usage()
+        return 4u8
+    }
+    if is_scan && (args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64) {
+        usage()
+        return 4u8
+    }
+    if is_sweep && (args.rest.len() > 0u64 || (args.dry_run && args.yes)) {
         usage()
         return 4u8
     }
     let timer = std.time.Timer.start()
-    let corpus = curfew.model.Corpus {}
-    if args.use_fixtures {
-        let dir = if args.fixtures.len() == 0u64 { "fixtures".clone() } else { args.fixtures.clone() }
-        let loaded = try { curfew.cli.fixtures.load(dir.clone())? } catch {
-            std.sys.IoError { .. } => {
-                err("curfew scan: cannot read fixture corpus (${args.fixtures})\n")
-                return 5u8
-            }
-            std.Malformed { .. } => {
-                err("curfew scan: malformed fixture corpus\n")
-                return 5u8
-            }
-            std.json.Bad { .. } => {
-                err("curfew scan: invalid fixture JSON\n")
-                return 5u8
-            }
-        }
-        corpus = loaded
-    } else {
-        corpus = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
-            curfew.scan.collect(args.fresh)
-        }
+    let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh)
     }
-    let report = curfew.model.build_report(corpus)
+    if !loaded.ok {
+        err("curfew ${args.verb}: ${loaded.msg}\n")
+        return loaded.code
+    }
+    let corpus = loaded.corpus
+    let report = curfew.model.build_report(corpus.clone())
+    if is_sweep {
+        let ctx = curfew.model.context_of(corpus.meta.clone())
+        return run_sweep(args, report, corpus.symlinks.clone(), ctx)
+    }
     let ms = timer.elapsed_ms()
     let complete = report.scan == "complete"
     if args.json {
