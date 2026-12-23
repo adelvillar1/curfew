@@ -1,0 +1,301 @@
+/// M2 Memory view tests (no UI): the read-only Memory view's pure helpers over the
+/// memory fixture corpus + witness history fixtures (pressure/state words, atlas
+/// segments, app/proc state words, history headline/fields/trend, restart-path
+/// metadata), the QA fixture history selection whitelist, the empty/error snapshot,
+/// and source-safety assertions that the Memory path never mutates, signals, calls a
+/// model/network or writes the store. Fixing the UI is `curfew.app/views4.blood`;
+/// these tests pin the derivations it renders and the boundaries it must not cross.
+namespace curfew.tests
+
+fn mv2_read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path.clone())?
+}
+
+fn mv2_doc(history: str) -> curfew.memory.MemoryDoc needs { std.sys.Fs } {
+    let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+    let recs = curfew.scan.read_memory_history_selection("fixtures/memory".clone(), history.clone())
+    curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, recs)
+}
+
+fn mv2_app(doc: curfew.memory.MemoryDoc, name: str) -> curfew.memory.MemoryAppRow fails { MissingItem } {
+    for a in doc.apps.clone() {
+        if a.name == name { return a.clone() }
+    }
+    fail MissingItem {}
+}
+
+fn mv2_has_flag(flags: Vec<str>, name: str) -> bool {
+    for f in flags { if f == name { return true } }
+    false
+}
+
+fn mv2_growing_count(doc: curfew.memory.MemoryDoc) -> u64 {
+    let n = 0u64
+    for a in doc.apps.clone() {
+        if mv2_has_flag(a.flags.clone(), curfew.memory.FLAG_GROWING) { n += 1u64 }
+    }
+    n
+}
+
+test "memory view: default fixture drives pressure line, metrics and atlas (no history)" {
+    provide { std.sys.Host } {
+        let doc = mv2_doc("none".clone())
+        // Pressure: amber + model reason, word carried in text (never colour-only).
+        assert doc.pressure.state == "amber"
+        assert curfew.memory.mem_view_state_word(doc.pressure.state.clone()) == "amber"
+        let line = curfew.memory.mem_view_state_line(doc.clone())
+        assert line.starts_with("Memory is under pressure — ")
+        assert line.contains("swap used 66% >= 30% (amber)")
+        assert curfew.memory.mem_view_pressure_word("red".clone()) == "Memory pressure is critical"
+        assert curfew.memory.mem_view_pressure_word("green".clone()) == "Memory pressure is normal"
+        // Metrics from measured fields.
+        assert doc.total_ram == 17179869184u64
+        assert curfew.memory.mem_view_pages(doc.clone()) == 1048576u64
+        assert curfew.memory.mem_view_page_kb(doc.clone()) == 16u64
+        assert curfew.memory.mem_view_pct_tenths(doc.swap.used, doc.swap.total) == 660u64
+        assert curfew.memory.mem_view_tenths_str(660u64) == "66.0"
+        match doc.pressure.free_pct.clone() {
+            .Some(f) => assert f == 54u64,
+            .None => assert false,
+        }
+        assert curfew.memory.mem_view_free_source("memory_pressure".clone()) == "memory_pressure"
+        assert curfew.memory.mem_view_free_source("vm_stat-proxy".clone()) == "vm_stat proxy (not memory_pressure)"
+        // Apps: Aurora 1120 MB, Hermes 600 MB, Beacon 550 MB, Tiny 30 MB; 2+2+2+1 procs.
+        assert doc.apps.len() == 4u64
+        assert curfew.memory.mem_view_apps_rss(doc.clone()) == 2411724800u64
+        assert curfew.memory.mem_view_apps_procs(doc.clone()) == 7u64
+        // Atlas: 4 app segments + other processes + free (54% of 16 GiB).
+        let segs = curfew.memory.mem_view_atlas(doc.clone(), 5u64)
+        assert segs.len() == 6u64
+        assert segs[0].kind == "app" && segs[0].name == "Aurora" && segs[0].row == 0u64
+        assert segs[0].slot == 0u64 && segs[1].slot == 1u64 && segs[3].slot == 3u64
+        assert segs[4].kind == "other" && segs[4].name == "Other processes" && segs[4].bytes > 0u64
+        assert segs[5].kind == "free" && segs[5].name == "Free / reclaimable"
+        assert segs[5].bytes == doc.total_ram * 54u64 / 100u64
+        let total = curfew.memory.mem_view_atlas_total(segs.clone())
+        let sum = 0u64
+        for s in segs.clone() { sum += s.bytes }
+        assert total == sum
+        let segs2 = curfew.memory.mem_view_atlas(doc.clone(), 2u64)
+        assert segs2.len() == 4u64 && segs2[2].kind == "other"
+        // App state word/chips.
+        let aurora = mv2_app(doc.clone(), "Aurora".clone())?
+        assert curfew.memory.mem_view_app_state_word(aurora.flags.clone()) == "Restart candidate"
+        assert curfew.memory.mem_view_app_state_short(aurora.flags.clone()) == "Restart candidate"
+        assert curfew.memory.mem_view_app_state_kind(aurora.flags.clone()) == "candidate"
+        let hermes = mv2_app(doc.clone(), "Hermes Agent".clone())?
+        assert curfew.memory.mem_view_app_state_word(hermes.flags.clone()) == "Watch"
+        assert curfew.memory.mem_view_app_state_kind(hermes.flags.clone()) == "watch"
+        let tiny = mv2_app(doc.clone(), "Tiny".clone())?
+        assert curfew.memory.mem_view_app_state_word(tiny.flags.clone()) == "Normal"
+        assert curfew.memory.mem_view_app_state_kind(tiny.flags.clone()) == "normal"
+        assert curfew.memory.mem_view_app_sub(tiny.clone()) == "no bundle metadata"
+        assert curfew.memory.mem_view_app_sub(aurora.clone()) == "com.example.aurora · 4.2.1"
+        assert curfew.memory.mem_view_restart_path(aurora.restart_kind.clone(), aurora.restart_target.clone()) == "app:com.example.aurora"
+        assert curfew.memory.mem_view_restart_path(tiny.restart_kind.clone(), tiny.restart_target.clone()) == "app (no target)"
+        // No history: no growth claimed anywhere.
+        assert curfew.memory.mem_view_history_phase(doc.history.clone()) == "none"
+        assert curfew.memory.mem_view_history_headline(doc.history.clone()) == "No history yet — start `curfew witness` for trends"
+        assert curfew.memory.mem_view_history_fields(doc.history.clone()) == "Available false · Ready false · Samples 0 · Span 0s · LatestAge 0s · Window 86400s"
+        assert curfew.memory.mem_view_app_trend_line(aurora.clone(), doc.history.clone()) == "No history"
+        assert mv2_growing_count(doc.clone()) == 0u64
+        // Processes: app match by bundle, protected Hermes word, standalone, restart path.
+        let aidx = curfew.memory.mem_view_app_proc_indices(doc.clone(), aurora.clone())
+        assert aidx.len() == 2u64
+        let hidx = curfew.memory.mem_view_app_proc_indices(doc.clone(), hermes.clone())
+        assert hidx.len() == 2u64
+        let tidx = curfew.memory.mem_view_app_proc_indices(doc.clone(), tiny.clone())
+        assert tidx.len() == 1u64
+        let omp = doc.processes[0].clone()
+        assert omp.pid == 3100u32 && omp.app == ""
+        assert curfew.memory.mem_view_proc_source(omp.clone()) == "standalone process"
+        assert curfew.memory.mem_view_proc_state_word(omp.flags.clone(), omp.protected, omp.app.clone()) == "High"
+        assert curfew.memory.mem_view_proc_state_kind(omp.flags.clone(), omp.protected) == "high"
+        assert curfew.memory.mem_view_restart_path(omp.restart_kind.clone(), omp.restart_target.clone()) == "none (inspect only)"
+        let hproc = doc.processes[hidx[0]].clone()
+        assert hproc.protected
+        assert curfew.memory.mem_view_proc_state_word(hproc.flags.clone(), hproc.protected, hproc.app.clone()) == "Protected · Hermes"
+        assert curfew.memory.mem_view_proc_state_kind(hproc.flags.clone(), hproc.protected) == "protected"
+    }
+}
+
+test "memory view: ready history shows growing only with Ready (ready_growing / below_threshold / missing_app)" {
+    provide { std.sys.Host } {
+        let ready = mv2_doc("ready_growing".clone())
+        assert ready.history.available && ready.history.ready
+        assert ready.history.samples == 3u64 && ready.history.span_secs == 7200u64 && ready.history.latest_age_secs == 600u64
+        assert curfew.memory.mem_view_history_phase(ready.history.clone()) == "ready"
+        assert curfew.memory.mem_view_history_headline(ready.history.clone()) == "Witness armed · 3 samples"
+        assert curfew.memory.mem_view_history_fields(ready.history.clone()) == "Available true · Ready true · Samples 3 · Span 7200s · LatestAge 600s · Window 86400s"
+        let aurora = mv2_app(ready.clone(), "Aurora".clone())?
+        assert mv2_has_flag(aurora.flags.clone(), curfew.memory.FLAG_GROWING)
+        assert mv2_has_flag(aurora.flags.clone(), curfew.memory.FLAG_APP_CANDIDATE)
+        assert curfew.memory.mem_view_app_state_word(aurora.flags.clone()) == "Restart candidate · growing"
+        assert curfew.memory.mem_view_app_state_short(aurora.flags.clone()) == "Restart candidate"
+        let trend = curfew.memory.mem_view_app_trend_line(aurora.clone(), ready.history.clone())
+        assert trend.starts_with("Growing · witness history (3 samples, span 7200s)")
+        let hermes = mv2_app(ready.clone(), "Hermes Agent".clone())?
+        assert !mv2_has_flag(hermes.flags.clone(), curfew.memory.FLAG_GROWING)
+        let htrend = curfew.memory.mem_view_app_trend_line(hermes.clone(), ready.history.clone())
+        assert htrend.starts_with("Ready · no growth flagged (3 samples, span 7200s)")
+        assert mv2_growing_count(ready.clone()) == 1u64
+
+        // Ready but below the growth thresholds: never shown as growing.
+        let below = mv2_doc("below_threshold".clone())
+        assert below.history.ready
+        assert mv2_growing_count(below.clone()) == 0u64
+        let baur = mv2_app(below.clone(), "Aurora".clone())?
+        assert curfew.memory.mem_view_app_state_word(baur.flags.clone()) == "Restart candidate"
+        assert curfew.memory.mem_view_app_state_short(baur.flags.clone()) == "Restart candidate"
+        let btrend = curfew.memory.mem_view_app_trend_line(baur.clone(), below.history.clone())
+        assert btrend.starts_with("Ready · no growth flagged")
+        assert !btrend.contains("Growing")
+
+        // Missing app from the oldest sample: only Aurora carries the growing flag.
+        let miss = mv2_doc("missing_app".clone())
+        assert miss.history.ready
+        assert mv2_growing_count(miss.clone()) == 1u64
+        let maur = mv2_app(miss.clone(), "Aurora".clone())?
+        assert mv2_has_flag(maur.flags.clone(), curfew.memory.FLAG_GROWING)
+        let mbea = mv2_app(miss.clone(), "Beacon".clone())?
+        assert !mv2_has_flag(mbea.flags.clone(), curfew.memory.FLAG_GROWING)
+    }
+}
+
+test "memory view: not-ready history is labelled honestly and never claims growth" {
+    provide { std.sys.Host } {
+        let cases = ["two_samples".clone(), "three_short".clone(), "one_sample".clone(), "old_ignored".clone(), "duplicate_newest".clone()]
+        for c in cases {
+            let doc = mv2_doc(c.clone())
+            assert doc.history.available
+            assert !doc.history.ready
+            assert curfew.memory.mem_view_history_phase(doc.history.clone()) == "not-ready"
+            let head = curfew.memory.mem_view_history_headline(doc.history.clone())
+            assert head.starts_with("Witness armed · ")
+            assert head.contains("not ready (need ≥ 3 samples over ≥ 1800 s)")
+            let fields = curfew.memory.mem_view_history_fields(doc.history.clone())
+            assert fields.contains("Available true · Ready false")
+            assert mv2_growing_count(doc.clone()) == 0u64
+            for a in doc.apps.clone() {
+                assert !mv2_has_flag(a.flags.clone(), curfew.memory.FLAG_GROWING)
+                let w = curfew.memory.mem_view_app_state_word(a.flags.clone())
+                assert !w.contains("growing")
+                let t = curfew.memory.mem_view_app_trend_line(a.clone(), doc.history.clone())
+                assert t.starts_with("History not ready · ")
+                assert !t.contains("Growing")
+            }
+        }
+        // Specific honest labels.
+        let one = mv2_doc("one_sample".clone())
+        assert one.history.samples == 1u64
+        assert curfew.memory.mem_view_history_headline(one.history.clone()).starts_with("Witness armed · 1 sample · not ready")
+        let dup = mv2_doc("duplicate_newest".clone())
+        assert dup.history.samples == 2u64 && !dup.history.ready
+        let old = mv2_doc("old_ignored".clone())
+        assert old.history.samples == 1u64 && !old.history.ready
+        let short = mv2_doc("three_short".clone())
+        assert short.history.samples == 3u64 && !short.history.ready && short.history.span_secs < 1800u64
+    }
+}
+
+test "memory view: fixture history selection is whitelisted and default/empty stays no-history" {
+    provide { std.sys.Host } {
+        let none = curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "none".clone())
+        assert none.len() == 0u64
+        // Default (empty selection) reads <dir>/witness_samples.jsonl, absent in fixtures/memory.
+        let def = curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "".clone())
+        assert def.len() == 0u64
+        let ready = curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "ready_growing".clone())
+        assert ready.len() == 3u64
+        // Path-like or non-whitelisted selections never read a file (no host history).
+        assert curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "../ready_growing".clone()).len() == 0u64
+        assert curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "history/ready_growing".clone()).len() == 0u64
+        assert curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "READY_GROWING".clone()).len() == 0u64
+        assert curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "ready.growing".clone()).len() == 0u64
+        assert curfew.scan.read_memory_history_selection("fixtures/memory".clone(), "no_such_case".clone()).len() == 0u64
+    }
+}
+
+test "memory view: missing fixture dir yields the empty/error snapshot (no invented data)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m2-empty")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let empty = td.path()
+        let cap = curfew.scan.collect_memory_fixture(empty.clone())
+        let doc = curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, curfew.scan.read_memory_history_selection(empty.clone(), "none".clone()))
+        // The view's empty/error branch keys on totals.processes == 0 || total_ram == 0.
+        assert doc.totals.processes == 0u64
+        assert doc.total_ram == 0u64
+        assert doc.errors.len() > 0u64
+        assert doc.apps.len() == 0u64 && doc.processes.len() == 0u64
+        assert !doc.history.available && !doc.history.ready
+        assert curfew.memory.mem_view_history_headline(doc.history.clone()) == "No history yet — start `curfew witness` for trends"
+        assert curfew.memory.mem_view_atlas(doc.clone(), 5u64).len() == 0u64
+    }
+}
+
+test "memory view: source safety — no restart/advice/mutation/network in the Memory path" {
+    provide { std.sys.Host } {
+        let views = mv2_read("packages/curfew.app/views4.blood".clone())?
+        // Must be the real Memory view module.
+        assert views.contains("pub fn view_memory")
+        assert views.contains("mem_view_atlas")
+        assert views.contains("Read-only inspector")
+        // No action wiring, no exec/advisor/cli dependency, no subprocess, no FS write, no network.
+        let forbidden = [
+            "curfew.exec".clone(), "curfew.advise".clone(), "curfew.cli".clone(),
+            "std.sys.Process".clone(), "std.sys.Fs".clone(), "run_tool".clone(), "Process.run".clone(),
+            "osascript".clone(), "launchctl".clone(), "kickstart -k".clone(), "kill".clone(),
+            "SIGTERM".clone(), "SIGKILL".clone(), "/bin/kill".clone(),
+            "write_text".clone(), "write_atomic".clone(), "append_line".clone(), "Fs.write".clone(), "create_dir".clone(),
+            "http://".clone(), "https://".clone(), "openai".clone(), "OPENCODE".clone(), "completions".clone(),
+            "ConfirmRestart".clone(), "Restart app".clone(), "Restart service".clone(), "Regenerate".clone(),
+            "AI suggestion".clone(), "Better-citizen".clone(), "restart_modal".clone(), "want_restart".clone(),
+            "curfew.witness.".clone(), "journal".clone(), "quarantine".clone(),
+        ]
+        for tok in forbidden {
+            assert !views.contains(tok.clone())
+        }
+        // Only the two Inspect-in-Processes buttons exist; no restart/advisor button label.
+        assert views.contains("btn(mut v, \"a_proc\", p, \"Inspect in Processes\"")
+        assert views.contains("btn(mut v, \"p_inspect\", p, \"Inspect in Processes\"")
+        assert !views.contains("Restart app")
+
+        // Loader: read-only fixture/live path; no write, no journal, no witness run, no tool call.
+        let load = mv2_read("packages/curfew.app/load.blood".clone())?
+        let at = std.text.find_sub_in(load.clone(), 0u64, load.len(), "pub fn load_memory".clone())
+        assert at is .Some(_)
+        let start = match at { .Some(x) => x, .None => 0u64 }
+        let end_at = std.text.find_sub_in(load.clone(), start, load.len(), "Reveal a plist".clone())
+        let end = match end_at { .Some(x) => x, .None => load.len() }
+        let memload = load[start..end].clone()
+        assert memload.contains("collect_memory_fixture")
+        assert memload.contains("read_memory_history_selection")
+        assert memload.contains("read_memory_history_dir")
+        assert memload.contains("memory_doc_with_history")
+        assert memload.contains("no memory fixture dir")
+        let load_bad = ["write_text".clone(), "append_line".clone(), "write_atomic".clone(), "journal".clone(),
+            "quarantine".clone(), "run_tool".clone(), "Process.run".clone(), "osascript".clone(),
+            "launchctl".clone(), "kickstart".clone(), "curfew.advise".clone(), "http".clone(), "witness --once".clone()]
+        for tok in load_bad { assert !memload.contains(tok.clone()) }
+
+        // Env + shell wiring: 10-item nav, memory fixture overrides, no extra action.
+        let main = mv2_read("packages/curfew.app/main.blood".clone())?
+        assert main.contains("CURFEW_MEMORY_FIXTURES")
+        assert main.contains("CURFEW_MEMORY_HISTORY")
+        assert main.contains("state.view = .Memory")
+        let state = mv2_read("packages/curfew.app/state.blood".clone())?
+        assert state.contains("pub enum ViewKind")
+        assert state.contains("Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep")
+        assert state.contains("PickMemApp") && state.contains("PickMemProc")
+        assert state.contains("MemAppInProcesses") && state.contains("MemProcInProcesses")
+        let q = std.text.from_scalar(34u32)
+        assert state.contains(".Memory => ${q}Memory${q}.clone()")
+        let draw = mv2_read("packages/curfew.app/draw.blood".clone())?
+        assert draw.contains("nav_row(mut v, p, sk, ${q}n2${q}, ${q}Memory${q}")
+        assert draw.contains("nav_row(mut v, p, sk, ${q}n9${q}, ${q}Sweep${q}")
+        assert draw.contains("msg(.Go, 2u64)") && draw.contains("msg(.Go, 9u64)")
+        assert draw.contains(".Memory => view_memory(mut v, s, p, sk, cw, wide)")
+        assert draw.contains("ch: 48u32")
+    }
+}

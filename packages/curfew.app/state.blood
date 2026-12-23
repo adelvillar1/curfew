@@ -5,7 +5,7 @@
 namespace curfew.app
 
 @derive(Copy, Eq)
-pub enum ViewKind { Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep }
+pub enum ViewKind { Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep }
 
 @derive(Copy, Eq)
 pub struct Msg {
@@ -70,6 +70,10 @@ pub enum MsgKind {
     RevealStartup
     OpenSettings
     RevealMcpConfigs
+    PickMemApp
+    PickMemProc
+    MemAppInProcesses
+    MemProcInProcesses
 }
 
 /// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
@@ -79,34 +83,38 @@ pub struct AppNote {
     ok: bool = false
 }
 
+/// Index → view: the 10-item shell (Overview, Processes, Memory, Ports, Disk,
+/// Sessions, Startup, MCP, Apps, Sweep). Index `i` matches the palette row `i`.
 pub fn view_of(i: u64) -> ViewKind {
-    if i == 1u64 { .Processes } else if i == 2u64 { .Ports } else if i == 3u64 { .Disk } else if i == 4u64 { .Sessions } else if i == 5u64 { .Startup } else if i == 6u64 { .MCP } else if i == 7u64 { .Apps } else if i == 8u64 { .Sweep } else { .Overview }
+    if i == 1u64 { .Processes } else if i == 2u64 { .Memory } else if i == 3u64 { .Ports } else if i == 4u64 { .Disk } else if i == 5u64 { .Sessions } else if i == 6u64 { .Startup } else if i == 7u64 { .MCP } else if i == 8u64 { .Apps } else if i == 9u64 { .Sweep } else { .Overview }
 }
 
 pub fn view_index(k: ViewKind) -> u64 {
     match k {
         .Overview => 0u64
         .Processes => 1u64
-        .Ports => 2u64
-        .Disk => 3u64
-        .Sessions => 4u64
-        .Startup => 5u64
-        .MCP => 6u64
-        .Apps => 7u64
-        .Sweep => 8u64
+        .Memory => 2u64
+        .Ports => 3u64
+        .Disk => 4u64
+        .Sessions => 5u64
+        .Startup => 6u64
+        .MCP => 7u64
+        .Apps => 8u64
+        .Sweep => 9u64
     }
 }
 
-/// Move to palette destination `i` (clamped to 0..8), close the palette and clear the query.
+/// Move to palette destination `i` (clamped to 0..9), close the palette and clear the query.
 pub fn palette_go(mut s: State, i: u64) {
     s.palette_open = false
     s.palette_query = "".clone()
     s.uninstall_open = false
-    let ix = if i > 8u64 { 8u64 } else { i }
+    let ix = if i > 9u64 { 9u64 } else { i }
     let v = view_of(ix)
     if v is .Disk { s.disk_drill = "".clone() }
     if v is .Sweep { s.want_store_load = true }
     if (v is .Startup || v is .MCP) && s.loaded && !s.views_loaded { s.want_views_load = true }
+    if v is .Memory { s.want_memory_load = true }
     s.view = v
 }
 
@@ -114,6 +122,7 @@ pub fn view_title(k: ViewKind) -> str {
     match k {
         .Overview => "Overview".clone()
         .Processes => "Processes".clone()
+        .Memory => "Memory".clone()
         .Ports => "Ports".clone()
         .Disk => "Disk".clone()
         .Sessions => "Sessions".clone()
@@ -277,6 +286,18 @@ pub struct State {
     qa_install: bool = false
     qa_stop: bool = false
     qa_views_applied: bool = false
+    // M2: read-only Memory view model (curfew.memory.MemoryDoc). Fixture mode loads
+    // fixtures/memory (+ optional history selection) with no subprocess, no store
+    // write, no witness; live mode reads the memory collector and witness history
+    // read-only. No restart/advice action exists in M2 (M3/M4).
+    memory_doc: curfew.memory.MemoryDoc = curfew.memory.MemoryDoc {}
+    memory_loaded: bool = false
+    want_memory_load: bool = false
+    memory_from_fixture: bool = false
+    memory_fixture_dir: str = ""
+    memory_history: str = ""
+    selected_mem_app: u64 = 0
+    selected_mem_proc: u64 = 0
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -513,6 +534,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if v is .Disk { s.disk_drill = "".clone() }
             if v is .Sweep { s.want_store_load = true }
             if (v is .Startup || v is .MCP) && s.loaded && !s.views_loaded { s.want_views_load = true }
+            if v is .Memory { s.want_memory_load = true }
             s.view = v
         }
         .PickTile => { s.selected_tile = msg.a }
@@ -896,6 +918,59 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.want_open = true
             } else {
                 s.open_note = "no Login Items settings deep link reported (${s.startup_doc.btm.reason})".clone()
+            }
+        }
+        .PickMemApp => { s.selected_mem_app = msg.a }
+        .PickMemProc => { s.selected_mem_proc = msg.a }
+        .MemAppInProcesses => {
+            // Navigate to the Processes view with the app's largest (or first) pid
+            // selected when the scan report carries it; nothing is signalled.
+            if s.memory_loaded && s.memory_doc.apps.len() > 0u64 {
+                let sel = selected_index(s.selected_mem_app, s.memory_doc.apps.len())
+                let a = s.memory_doc.apps[sel].clone()
+                let pid = if a.largest_pid > 0u32 { a.largest_pid } else if a.pids.len() > 0u64 { a.pids[0] } else { 0u32 }
+                let allp = proc_indices(s.report, 0u64, "".clone())
+                let idx = 0u64
+                let found = false
+                if pid > 0u32 {
+                    for i in 0..allp.len() {
+                        if !found {
+                            match s.report.items[allp[i]].evidence.pid {
+                                .Some(p) => if p == pid { idx = i; found = true },
+                                .None => (),
+                            }
+                        }
+                    }
+                }
+                s.selected_proc = idx
+                s.proc_filter = 0u64
+                s.proc_session = "".clone()
+                s.view = .Processes
+                s.palette_open = false
+            }
+        }
+        .MemProcInProcesses => {
+            if s.memory_loaded && s.memory_doc.processes.len() > 0u64 {
+                let sel = selected_index(s.selected_mem_proc, s.memory_doc.processes.len())
+                let p = s.memory_doc.processes[sel].clone()
+                let allp = proc_indices(s.report, 0u64, "".clone())
+                let idx = 0u64
+                let found = false
+                if p.pid > 0u32 {
+                    for i in 0..allp.len() {
+                        if !found {
+                            match s.report.items[allp[i]].evidence.pid {
+                                .Some(x) => if x == p.pid { idx = i; found = true },
+                                .None => (),
+                            }
+                        }
+                    }
+                }
+                s.selected_proc = idx
+                s.proc_filter = 0u64
+                s.proc_session = "".clone()
+                s.view = .Processes
+                s.palette_open = false
             }
         }
         .RevealMcpConfigs => {

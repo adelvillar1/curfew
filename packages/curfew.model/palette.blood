@@ -67,13 +67,14 @@ pub fn palette_first(q: str, names: Vec<str>, kbds: Vec<str>) -> Option<u64> {
 }
 
 /// The ⌘K destination list: the single source for the palette rows and the text filter.
-/// Index `i` selects view `i` (`curfew.app.view_of`), so the order is Overview, Processes,
-/// Ports, Disk, Sessions, Startup, MCP, Apps, Sweep. `Sweep · preview` is the ⌘⏎ row
-/// (and ⌘9). The Memory view is not built in this tree (separate plan), hence 9 items.
+/// Index `i` selects view `i` (`curfew.app.view_of`), so the order is the 10-item shell:
+/// Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep.
+/// `Sweep · preview` is the last row (⌘0 and ⌘⏎).
 pub fn palette_names() -> Vec<str> {
     let out = Vec.new<str>()
     out.push("Overview".clone())
     out.push("Processes".clone())
+    out.push("Memory".clone())
     out.push("Ports".clone())
     out.push("Disk".clone())
     out.push("Sessions".clone())
@@ -95,5 +96,6 @@ pub fn palette_kbds() -> Vec<str> {
     out.push("⌘7".clone())
     out.push("⌘8".clone())
     out.push("⌘9".clone())
+    out.push("⌘0".clone())
     out
 }

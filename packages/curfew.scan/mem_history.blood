@@ -61,3 +61,23 @@ pub fn read_memory_history_file(path: str) -> Vec<curfew.memory.MemoryRecord> ne
     }
     curfew.memory.parse_memory_records(text)
 }
+
+/// QA fixture history selection (M2, `CURFEW_MEMORY_HISTORY`): `none` → no
+/// records; empty → the fixture-root `witness_samples.jsonl` (same rule as
+/// `curfew memory --fixtures`); otherwise `<dir>/history/<selection>.jsonl`.
+/// The selection must be a plain name (`[a-z0-9_]+`); anything else (path
+/// separators, dots, unknown names) yields no records — never host history.
+pub fn read_memory_history_selection(dir: str, selection: str) -> Vec<curfew.memory.MemoryRecord> needs { std.sys.Fs } {
+    if selection.len() == 0u64 { return read_memory_history_fixture(dir) }
+    if selection == "none" { return Vec.new<curfew.memory.MemoryRecord>() }
+    let ok = true
+    for c in selection.chars() {
+        let cc: u32 = c
+        let digit = cc >= 48u32 && cc <= 57u32
+        let lower = cc >= 97u32 && cc <= 122u32
+        let under = cc == 95u32
+        if !(digit || lower || under) { ok = false }
+    }
+    if !ok || selection.len() > 64u64 { return Vec.new<curfew.memory.MemoryRecord>() }
+    read_memory_history_file("${dir}/history/${selection}.jsonl".clone())
+}

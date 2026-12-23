@@ -1,0 +1,310 @@
+/// Memory view helpers (Memory plan, M2): pure label/state/selection derivations
+/// shared by the read-only Memory view in `curfew.app` and its tests.
+///
+/// No I/O, no subprocess, no model, no network, no mutation: every value is
+/// derived from the measured `MemoryDoc` fields. Rules stay in `curfew.memory`
+/// (`memory.blood`); these helpers only choose words, ordering and chart
+/// segments — they never re-decide a threshold or fabricate history.
+namespace curfew.memory
+
+/// Ten tenths of a percent: 660 = 66.0%, 96 = 9.6% (floored, never rounded up).
+pub fn mem_view_pct_tenths(part: u64, whole: u64) -> u64 {
+    if whole == 0u64 { return 0u64 }
+    part * 1000u64 / whole
+}
+
+/// "66.0" from 660.
+pub fn mem_view_tenths_str(t: u64) -> str {
+    "${t / 10u64}.${t % 10u64}"
+}
+
+pub fn mem_view_bool(b: bool) -> str {
+    if b { "true".clone() } else { "false".clone() }
+}
+
+/// Header state word by pressure state — colour is never the only carrier.
+pub fn mem_view_pressure_word(state: str) -> str {
+    if state == PV_RED { "Memory pressure is critical".clone() }
+    else if state == PV_AMBER { "Memory is under pressure".clone() }
+    else if state == PV_GREEN { "Memory pressure is normal".clone() }
+    else { "Memory pressure unknown".clone() }
+}
+
+/// Header state line: state word + the model's `Pressure.Reasons` (if any).
+pub fn mem_view_state_line(doc: MemoryDoc) -> str {
+    let word = mem_view_pressure_word(doc.pressure.state.clone())
+    if doc.pressure.reasons.len() == 0u64 { return word }
+    let rs = std.text.join(doc.pressure.reasons.clone(), "; ")
+    "${word} — ${rs}".clone()
+}
+
+/// Pressure state word for the Free metric subline: `amber` / `red` / `green`.
+pub fn mem_view_state_word(state: str) -> str {
+    if state == PV_RED { "red".clone() }
+    else if state == PV_AMBER { "amber".clone() }
+    else if state == PV_GREEN { "green".clone() }
+    else { "unknown".clone() }
+}
+
+/// Free % source label (`memory_pressure` or the `vm_stat-proxy` note).
+pub fn mem_view_free_source(source: str) -> str {
+    if source == "vm_stat-proxy" { "vm_stat proxy (not memory_pressure)".clone() }
+    else if source == "memory_pressure" { "memory_pressure".clone() }
+    else if source == "none" { "unavailable".clone() }
+    else { source.clone() }
+}
+
+/// Physical pages count (`TotalRam / PageSize`) and page size in KiB.
+pub fn mem_view_pages(doc: MemoryDoc) -> u64 {
+    if doc.page_size == 0u64 { return 0u64 }
+    doc.total_ram / doc.page_size
+}
+
+pub fn mem_view_page_kb(doc: MemoryDoc) -> u64 {
+    doc.page_size / 1024u64
+}
+
+/// Summed RSS of the shown app rows (top apps) and their process count.
+pub fn mem_view_apps_rss(doc: MemoryDoc) -> u64 {
+    let t = 0u64
+    for a in doc.apps.clone() { t += a.rss }
+    t
+}
+
+pub fn mem_view_apps_procs(doc: MemoryDoc) -> u64 {
+    let t = 0u64
+    for a in doc.apps.clone() { t += a.procs }
+    t
+}
+
+/// One segment of the memory atlas bar.
+pub struct MemAtlasSeg {
+    /// Stable UI key: `app<row>`, `other`, `free`.
+    key: str = ""
+    /// Legend label (app name or `Other processes` / `Free / reclaimable`).
+    name: str = ""
+    /// Measured bytes represented (app summed RSS, other summed RSS, or free bytes).
+    bytes: u64 = 0
+    /// `app` | `other` | `free`.
+    kind: str = ""
+    /// Index into `doc.apps` for `app` segments (0 otherwise).
+    row: u64 = 0
+    /// Colour slot 0..4 for app segments (5+ otherwise).
+    slot: u64 = 5u64
+}
+
+fn mem_view_app_name(a: MemoryAppRow) -> str {
+    if a.name.len() > 0u64 { return a.name.clone() }
+    if a.bundle_id.len() > 0u64 { return a.bundle_id.clone() }
+    if a.path.len() > 0u64 { return a.path.clone() }
+    "unnamed app".clone()
+}
+
+/// Atlas segments: top `max_apps` apps by summed RSS (doc order, largest first),
+/// then `Other processes` (all-process summed RSS minus the shown apps) and
+/// `Free / reclaimable` (`free_pct`% of total RAM when the collector reported
+/// one). Missing values omit the segment rather than inventing one.
+pub fn mem_view_atlas(doc: MemoryDoc, max_apps: u64) -> Vec<MemAtlasSeg> {
+    let out = Vec.new<MemAtlasSeg>()
+    let cap = if doc.apps.len() > max_apps { max_apps } else { doc.apps.len() }
+    let shown_rss = 0u64
+    let slot = 0u64
+    for i in 0..cap {
+        let a = doc.apps[i].clone()
+        if a.rss == 0u64 { continue }
+        out.push(MemAtlasSeg {
+            key: "app${i}".clone(),
+            name: mem_view_app_name(a.clone()),
+            bytes: a.rss,
+            kind: "app".clone(),
+            row: i,
+            slot,
+        })
+        shown_rss += a.rss
+        slot += 1u64
+    }
+    if doc.totals.rss > shown_rss {
+        out.push(MemAtlasSeg {
+            key: "other".clone(),
+            name: "Other processes".clone(),
+            bytes: doc.totals.rss - shown_rss,
+            kind: "other".clone(),
+            row: 0u64,
+            slot: 5u64,
+        })
+    }
+    match doc.pressure.free_pct.clone() {
+        .Some(pct) => {
+            if doc.total_ram > 0u64 && pct > 0u64 {
+                out.push(MemAtlasSeg {
+                    key: "free".clone(),
+                    name: "Free / reclaimable".clone(),
+                    bytes: doc.total_ram * pct / 100u64,
+                    kind: "free".clone(),
+                    row: 0u64,
+                    slot: 5u64,
+                })
+            }
+        }
+        .None => (),
+    }
+    out
+}
+
+/// Atlas segment total bytes (width denominator; 0 = no bar to draw).
+pub fn mem_view_atlas_total(segs: Vec<MemAtlasSeg>) -> u64 {
+    let t = 0u64
+    for s in segs { t += s.bytes }
+    t
+}
+
+fn mem_view_has_flag(flags: Vec<str>, name: str) -> bool {
+    for f in flags { if f == name { return true } }
+    false
+}
+
+pub fn mem_view_app_flag(flags: Vec<str>, name: str) -> bool {
+    mem_view_has_flag(flags, name)
+}
+
+/// App state word for the table/inspector chip. `mem.growing` is only ever
+/// present when the history was Ready (rules own that); it is still named when
+/// present so a growing candidate is never shown as a plain candidate.
+pub fn mem_view_app_state_word(flags: Vec<str>) -> str {
+    let cand = mem_view_has_flag(flags.clone(), FLAG_APP_CANDIDATE)
+    let grow = mem_view_has_flag(flags.clone(), FLAG_GROWING)
+    let watch = mem_view_has_flag(flags.clone(), FLAG_APP_WATCH)
+    if cand && grow { return "Restart candidate · growing".clone() }
+    if cand { return "Restart candidate".clone() }
+    if grow { return "Growing".clone() }
+    if watch { return "Watch".clone() }
+    "Normal".clone()
+}
+
+/// Short app state word for the top-apps table chip (the growing flag is shown
+/// as its own `mem.growing` line there, the inspector chip uses the full word).
+pub fn mem_view_app_state_short(flags: Vec<str>) -> str {
+    if mem_view_has_flag(flags.clone(), FLAG_APP_CANDIDATE) { return "Restart candidate".clone() }
+    if mem_view_has_flag(flags.clone(), FLAG_GROWING) { return "Growing".clone() }
+    if mem_view_has_flag(flags.clone(), FLAG_APP_WATCH) { return "Watch".clone() }
+    "Normal".clone()
+}
+
+/// Colour key for the app state word: `candidate` (rust), `watch` (amber),
+/// `normal` (sage).
+pub fn mem_view_app_state_kind(flags: Vec<str>) -> str {
+    let cand = mem_view_has_flag(flags.clone(), FLAG_APP_CANDIDATE)
+    let grow = mem_view_has_flag(flags.clone(), FLAG_GROWING)
+    let watch = mem_view_has_flag(flags.clone(), FLAG_APP_WATCH)
+    if cand || grow { return "candidate".clone() }
+    if watch { return "watch".clone() }
+    "normal".clone()
+}
+
+/// Joined measured flags for the inspector (`none` when empty).
+pub fn mem_view_flags_text(flags: Vec<str>) -> str {
+    if flags.len() == 0u64 { return "none".clone() }
+    std.text.join(flags, " · ")
+}
+
+/// Process state word: protected Hermes rows are named (never hidden), high /
+/// watch flags use the model flag names; otherwise `—`.
+pub fn mem_view_proc_state_word(flags: Vec<str>, protected: bool, app: str) -> str {
+    if protected {
+        if app.contains("Hermes") { return "Protected · Hermes".clone() }
+        return "Protected".clone()
+    }
+    if mem_view_has_flag(flags.clone(), FLAG_PROC_HIGH) { return "High".clone() }
+    if mem_view_has_flag(flags.clone(), FLAG_PROC_WATCH) { return "Watch".clone() }
+    "—".clone()
+}
+
+/// Colour key for the process state word: `protected`, `high`, `watch`, `none`.
+pub fn mem_view_proc_state_kind(flags: Vec<str>, protected: bool) -> str {
+    if protected { return "protected".clone() }
+    if mem_view_has_flag(flags.clone(), FLAG_PROC_HIGH) { return "high".clone() }
+    if mem_view_has_flag(flags.clone(), FLAG_PROC_WATCH) { return "watch".clone() }
+    "none".clone()
+}
+
+/// App / source cell for a process row (`standalone process` when no bundle app).
+pub fn mem_view_proc_source(p: MemoryProcRow) -> str {
+    if p.app.len() > 0u64 { return p.app.clone() }
+    "standalone process".clone()
+}
+
+/// Restart path metadata only (`app:<bundle>` / `service:<label>` / none).
+pub fn mem_view_restart_path(kind: str, target: Option<str>) -> str {
+    match target {
+        .Some(t) => t.clone(),
+        .None => if kind == "none" || kind == "" { "none (inspect only)".clone() } else { "${kind} (no target)".clone() },
+    }
+}
+
+/// History phase: `none` (no witness memory samples), `not-ready` (samples
+/// exist but fewer than 3 observations or span < 1800 s), `ready`.
+pub fn mem_view_history_phase(h: HistoryDoc) -> str {
+    if !h.available { return "none".clone() }
+    if h.ready { return "ready".clone() }
+    "not-ready".clone()
+}
+
+fn mem_view_samples_word(n: u64) -> str {
+    if n == 1u64 { "1 sample".clone() } else { "${n} samples".clone() }
+}
+
+/// History headline: "Witness armed · N samples" when available, or the
+/// no-history instruction; never claims readiness or growth without history.
+pub fn mem_view_history_headline(h: HistoryDoc) -> str {
+    let phase = mem_view_history_phase(h.clone())
+    if phase == "none" { return "No history yet — start `curfew witness` for trends".clone() }
+    let base = "Witness armed · ${mem_view_samples_word(h.samples)}"
+    if phase == "ready" { return base }
+    "${base} · not ready (need ≥ 3 samples over ≥ 1800 s)".clone()
+}
+
+/// All History contract fields on one line (Available/Ready/Samples/Span/LatestAge/Window).
+pub fn mem_view_history_fields(h: HistoryDoc) -> str {
+    "Available ${mem_view_bool(h.available)} · Ready ${mem_view_bool(h.ready)} · Samples ${h.samples} · Span ${h.span_secs}s · LatestAge ${h.latest_age_secs}s · Window ${h.window_secs}s".clone()
+}
+
+/// Inspector Trend/History line for an app row. Without Ready history it never
+/// claims growth; `mem.growing` is the only growth source.
+pub fn mem_view_app_trend_line(app: MemoryAppRow, h: HistoryDoc) -> str {
+    let phase = mem_view_history_phase(h.clone())
+    if phase == "none" { return "No history".clone() }
+    if phase == "not-ready" {
+        return "History not ready · ${mem_view_samples_word(h.samples)}, span ${h.span_secs}s (need ≥ 3 samples over ≥ 1800 s)".clone()
+    }
+    if mem_view_has_flag(app.flags.clone(), FLAG_GROWING) {
+        return "Growing · witness history (${mem_view_samples_word(h.samples)}, span ${h.span_secs}s)".clone()
+    }
+    "Ready · no growth flagged (${mem_view_samples_word(h.samples)}, span ${h.span_secs}s)".clone()
+}
+
+/// Process rows in `doc.processes` that belong to `app`: bundle id match when
+/// both sides carry one, else name match (same identity rule as the model's
+/// per-app aggregation). Returns indices into `doc.processes`, in doc order.
+pub fn mem_view_app_proc_indices(doc: MemoryDoc, app: MemoryAppRow) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..doc.processes.len() {
+        let p = doc.processes[i].clone()
+        if app.bundle_id.len() > 0u64 && p.app_bundle_id.len() > 0u64 {
+            if p.app_bundle_id == app.bundle_id { out.push(i) }
+        } else if app.name.len() > 0u64 && p.app == app.name {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// The app row's own summary line: `bundle · version` or the most specific
+/// measured field available (`no bundle metadata` when the plist was unreadable).
+pub fn mem_view_app_sub(a: MemoryAppRow) -> str {
+    let bid = a.bundle_id.clone()
+    let ver = a.version.clone()
+    if bid.len() > 0u64 && ver.len() > 0u64 { return "${bid} · ${ver}".clone() }
+    if bid.len() > 0u64 { return bid }
+    if ver.len() > 0u64 { return "version ${ver}".clone() }
+    "no bundle metadata".clone()
+}

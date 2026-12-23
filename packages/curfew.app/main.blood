@@ -101,6 +101,7 @@ fn run_scan(mut s: State) needs {
     s.preview_sig = "".clone()
     s.preview_plan = curfew.exec.Plan {}
     s.want_views_load = true
+    s.want_memory_load = true
     log("curfew: scan done ${s.last_scan_ms} ms (${s.report.items.len()} items, ${s.report.apps.len()} apps)\n")
 }
 
@@ -383,6 +384,7 @@ fn drive(mut s: State) -> bool needs {
         if s.want_apply { did = true; do_apply(mut s) }
         if s.want_restore { did = true; do_restore(mut s) }
         if s.want_views_load { did = true; load_views(mut s) }
+        if s.want_memory_load { did = true; load_memory(mut s) }
         if s.want_startup_plan { did = true; do_startup_plan(mut s) }
         if s.want_startup_apply { did = true; do_startup_apply(mut s) }
         if s.want_mcp_plan { did = true; do_mcp_plan(mut s) }
@@ -426,6 +428,7 @@ pub fn main() -> u8 needs {
     }
     if std.sys.Env.var_non_empty("CURFEW_VIEW") is .Some(v) {
         if v == "processes" { state.view = .Processes }
+        else if v == "memory" { state.view = .Memory }
         else if v == "ports" { state.view = .Ports }
         else if v == "disk" { state.view = .Disk }
         else if v == "sessions" { state.view = .Sessions }
@@ -470,6 +473,19 @@ pub fn main() -> u8 needs {
     } else if state.fixtures_dir != "" {
         let cand = "${state.fixtures_dir}/mcp".clone()
         if fs_exists(cand.clone()) { state.mcp_fixture_dir = cand.clone() }
+    }
+    // M2 Memory fixtures: explicit dir, else <CURFEW_FIXTURES>/memory when present.
+    // History case selection: empty → <dir>/witness_samples.jsonl (none in fixtures),
+    // `none` → no history, else <dir>/history/<name>.jsonl. Deterministic fixtures
+    // only: no subprocess, no store read/write, no witness writes.
+    if std.sys.Env.var_non_empty("CURFEW_MEMORY_FIXTURES") is .Some(d) {
+        state.memory_fixture_dir = d.clone()
+    } else if state.fixtures_dir != "" {
+        let cand = "${state.fixtures_dir}/memory".clone()
+        if fs_exists(cand.clone()) { state.memory_fixture_dir = cand.clone() }
+    }
+    if std.sys.Env.var_non_empty("CURFEW_MEMORY_HISTORY") is .Some(h) {
+        state.memory_history = h.clone()
     }
     if state.fixture && state.store_override != "" {
         state.qa_mode = true

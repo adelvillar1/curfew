@@ -374,7 +374,7 @@ test "mcp QA fixture home: TempDir home gives the fixture counts and a real N3 u
 
 test "app copy: no (s)/(es)/(ies) plural placeholders left in packages/curfew.app" {
     provide { std.sys.Host } {
-        let files = ["draw".clone(), "load".clone(), "main".clone(), "modals".clone(), "prep".clone(), "state".clone(), "tokens".clone(), "views".clone(), "views2".clone(), "views3".clone(), "widgets".clone()]
+        let files = ["draw".clone(), "load".clone(), "main".clone(), "modals".clone(), "prep".clone(), "state".clone(), "tokens".clone(), "views".clone(), "views2".clone(), "views3".clone(), "views4".clone(), "widgets".clone()]
         let words = [
             "port(s)".clone(), "proc(s)".clone(), "pid(s)".clone(), "row(s)".clone(), "line(s)".clone(),
             "path(s)".clone(), "config(s)".clone(), "candidate(s)".clone(), "action(s)".clone(), "item(s)".clone(),

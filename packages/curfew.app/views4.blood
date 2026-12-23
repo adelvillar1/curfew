@@ -1,0 +1,552 @@
+/// M2 Memory view: read-only memory pressure, metrics, memory atlas, top apps,
+/// selected-app inspector, top processes and witness history state, matching the
+/// approved memory mockup (night/paper tokens). Fixture or live `curfew memory`
+/// model only. No restart button, no AI advisor, no mutation of any kind — those
+/// are M3 (restart actions) and M4 (AI alternatives); this file never imports the
+/// exec package, never signals, never writes.
+namespace curfew.app
+
+// ---------------------------------------------------------------- helpers
+
+fn mem_state_color(p: Pal, state: str) -> ui.Color {
+    if state == "red" { p.rust } else if state == "amber" { p.amber } else if state == "green" { p.sage } else { p.slate }
+}
+
+fn mem_atlas_color(p: Pal, sg: curfew.memory.MemAtlasSeg) -> ui.Color {
+    if sg.kind == "free" { return p.bg2 }
+    if sg.kind == "other" { return p.panel3 }
+    if sg.slot == 0u64 { return p.rust }
+    if sg.slot == 1u64 { return p.amber }
+    if sg.slot == 2u64 { return p.accent }
+    if sg.slot == 3u64 { return p.diagram }
+    p.slate
+}
+
+fn mem_app_state_color(p: Pal, flags: Vec<str>) -> ui.Color {
+    let k = curfew.memory.mem_view_app_state_kind(flags)
+    if k == "candidate" { p.rust } else if k == "watch" { p.amber } else { p.sage }
+}
+
+fn mem_proc_state_color(p: Pal, kind: str) -> ui.Color {
+    if kind == "high" { p.rust } else if kind == "watch" { p.amber } else { p.slate }
+}
+
+fn mem_clock_hms(epoch: u64) -> str {
+    if epoch == 0u64 { return "—".clone() }
+    let sec = (epoch % 60u64).to_u8()
+    "${fmt_hm(epoch)}:${two(sec)}"
+}
+
+fn mem_chars(w: f32, reserve: f32) -> u64 {
+    let c = ((w - reserve) / 6.2).to_u64()
+    if c < 14u64 { 14u64 } else { c }
+}
+
+fn mem_mb(b: u64) -> u64 {
+    b / (1024u64 * 1024u64)
+}
+
+fn mem_track_bar(mut v: ui.View<Msg>, key: str, p: Pal, frac: f32, w: f32, h: f32, col: ui.Color) {
+    let track = v.style(ui.Style {
+        bg: .Some(p.tile), border_w: 1.0, border: .Some(p.line_soft), radius: h / 2.0, pad: ui.Insets.zero(),
+    })
+    v.row(key, ui.Box { style: track, w: .Fixed(w), h: .Fixed(h), gap: 0.0 }) { mut v =>
+        let fw = w * frac
+        if frac > 0.0 && fw < 2.0 { fw = 2.0 }
+        if fw > w - 2.0 { fw = w - 2.0 }
+        if fw > 0.0 {
+            let fs = v.style(ui.Style { bg: .Some(col), radius: h / 2.0 })
+            v.rect("f", ui.Box { style: fs, w: .Fixed(fw), h: .Fixed(h - 2.0) })
+        } else {
+            v.rect("f", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed(0.0), h: .Fixed(h - 2.0) })
+        }
+    }
+}
+
+fn mem_hero_body(doc: curfew.memory.MemoryDoc) -> str {
+    let swap_part = if doc.swap.total > 0u64 {
+        "${fmt_bytes(doc.swap.used)} of ${fmt_bytes(doc.swap.total)} swap in use.".clone()
+    } else {
+        "Swap usage unavailable.".clone()
+    }
+    let app_rss = curfew.memory.mem_view_apps_rss(doc.clone())
+    let app_procs = curfew.memory.mem_view_apps_procs(doc.clone())
+    let apps_part = "${numer(doc.apps.len(), "top app")} hold ${fmt_bytes(app_rss)} across ${numer(app_procs, "proc")} (summed RSS).".clone()
+    "${swap_part} ${apps_part} Shared pages are counted per process — app totals are not physical memory.".clone()
+}
+
+fn mem_capture_note(doc: curfew.memory.MemoryDoc, home: str) -> str {
+    for n in doc.notes.clone() {
+        if n.starts_with("capture:") { return pretty_rel(n.clone(), home) }
+    }
+    "".clone()
+}
+
+// ---------------------------------------------------------------- view
+
+pub fn view_memory(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide: bool) {
+    if !s.memory_loaded {
+        v.col("memload", ui.Box { style: panel_st(mut v, p), w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text("t", "Reading memory…", sk.body_bold)
+            v.text("b", "Process table, swap and pressure counters and witness memory history; nothing is changed by this read.", sk.small_muted)
+        }
+        return
+    }
+    let doc = s.memory_doc.clone()
+
+    // Empty / error state: no usable snapshot (fixture dir missing or collector
+    // failed). Nothing is guessed — collector errors and notes are shown as-is.
+    if doc.totals.processes == 0u64 || doc.total_ram == 0u64 {
+        v.text("h1e", "Memory", sk.h1)
+        v.spacer("ge", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        v.col("memerr", ui.Box { style: panel_st(mut v, p), w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text("t", "No memory snapshot available", sk.body_bold)
+            v.text("b", "The memory collector returned no RAM/process facts. Nothing is guessed; run `curfew memory` in a terminal to see the collector errors.", sk.small_muted)
+            let ec = mem_chars(cw, 50.0)
+            for i in 0..doc.errors.len() { v.text("e${i}", ellip("error: ${doc.errors[i]}", ec), st(mut v, 10.5, ui.FACE_MONO, p.rust)) }
+            for i in 0..doc.notes.len() { v.text("n${i}", ellip("note: ${doc.notes[i]}", ec), sk.tiny_muted) }
+        }
+        return
+    }
+
+    let pr = doc.pressure.clone()
+    let state_col = mem_state_color(p, pr.state.clone())
+    let state_line = curfew.memory.mem_view_state_line(doc.clone())
+    let state_word = curfew.memory.mem_view_state_word(pr.state.clone())
+    let under_pressure = pr.state != "green" && pr.state != ""
+    let body = mem_hero_body(doc.clone())
+    let body_chars = if ((cw - 240.0) / 6.3).to_u64() < 45u64 { 45u64 } else { ((cw - 240.0) / 6.3).to_u64() }
+
+    // Hero: title, state line (word + model reasons, never colour-only), body, stamp.
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Memory", sk.h1)
+            v.row("state", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                dot(mut v, "d", state_col, 7.5)
+                v.text("t", state_line.clone(), st(mut v, 12.5, ui.FACE_SEMIBOLD, state_col))
+            }
+            hero_body(mut v, sk, body, body_chars)
+        }
+        v.col("stamp", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
+            v.text("s1", "sampled ${mem_clock_hms(doc.captured_at)}", sk.mono_muted)
+            v.text("s2", if s.memory_from_fixture { "memory fixture · deterministic" } else { "live read · curfew memory model" }, sk.tiny_muted)
+            v.text("s3", "RSS shared pages counted per process", sk.tiny_muted)
+        }
+    }
+    if doc.errors.len() > 0u64 {
+        v.spacer("ge0", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        info_box(mut v, p, "mem_errors", "Collector errors (${doc.errors.len()}): ${doc.errors[0]}", mem_chars(cw, 60.0), true)
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // Metrics: Physical / App memory (summed RSS) / Swap used / Free.
+    let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let sub_c = metric_sub_chars(cw)
+    let pages = curfew.memory.mem_view_pages(doc.clone())
+    let page_kb = curfew.memory.mem_view_page_kb(doc.clone())
+    let app_rss = curfew.memory.mem_view_apps_rss(doc.clone())
+    let app_procs = curfew.memory.mem_view_apps_procs(doc.clone())
+    let swap_val = if doc.swap.total > 0u64 { fmt_bytes(doc.swap.used) } else { "—".clone() }
+    let swap_sub = if doc.swap.total > 0u64 {
+        let t = curfew.memory.mem_view_pct_tenths(doc.swap.used, doc.swap.total)
+        "of ${fmt_bytes(doc.swap.total)} · ${curfew.memory.mem_view_tenths_str(t)}%".clone()
+    } else { "swap usage unavailable".clone() }
+    let free_val = match pr.free_pct.clone() {
+        .Some(f) => "${f}%".clone(),
+        .None => "—".clone(),
+    }
+    let free_sub = "${curfew.memory.mem_view_free_source(pr.free_source.clone())} · ${state_word}".clone()
+    v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
+        metric_card(mut v, p, sk, "m0", "Physical", fmt_bytes(doc.total_ram), "${pages} pages · ${page_kb} KB", p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m1", "App memory", fmt_bytes(app_rss), "${numer(doc.apps.len(), "app")} · ${numer(app_procs, "proc")}", p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m2", "Swap used", swap_val, swap_sub, if under_pressure { state_col } else { p.slate }, under_pressure, sub_c)
+        metric_card(mut v, p, sk, "m3", "Free", free_val, free_sub, p.slate, false, sub_c)
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    mem_atlas(mut v, s, p, sk, doc.clone(), cw)
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+
+    // Two columns: top apps table + selected-app inspector (stacked at 1024).
+    let iw = if wide { 340.0 } else { cw }
+    if wide {
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            mem_apps_table(mut v, s, p, sk, doc.clone(), cw - 18.0 - 340.0)
+            mem_inspector(mut v, s, p, sk, doc.clone(), iw)
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            mem_apps_table(mut v, s, p, sk, doc.clone(), cw)
+            mem_inspector(mut v, s, p, sk, doc.clone(), iw)
+        }
+    }
+    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    mem_procs_table(mut v, s, p, sk, doc.clone(), cw, wide)
+    v.spacer("g5", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    mem_history_panel(mut v, p, sk, doc.clone(), cw)
+
+    let note = mem_capture_note(doc.clone(), s.ctx.home.clone())
+    if note.len() > 0u64 {
+        v.spacer("g6", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+        v.text("capnote", ellip(note, mem_chars(cw, 40.0)), sk.tiny_muted)
+    }
+    foot_note(mut v, sk, "Summed RSS counts shared pages per process — app totals are not physical memory. Read-only view: no restart, no service kickstart, no AI call and no write exist in this build. Witness history comes from `curfew witness` memory samples; no history is fabricated.")
+}
+
+// ---------------------------------------------------------------- memory atlas
+
+fn mem_atlas(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, cw: f32) {
+    let _ = s
+    let pan = panel_st(mut v, p)
+    let pad = ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 }
+    let segs = curfew.memory.mem_view_atlas(doc.clone(), 5u64)
+    let total = curfew.memory.mem_view_atlas_total(segs.clone())
+    let inner_w = cw - 28.0
+    v.col("atlas", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0, pad }) { mut v =>
+        v.row("aph", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "Memory atlas", sk.h2)
+            v.space()
+            v.text("m", "top apps by summed RSS · select a legend or segment to inspect", sk.tiny_muted)
+        }
+        v.spacer("ag", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        if segs.len() == 0u64 || total == 0u64 {
+            v.text("none", "No app or memory segments in this snapshot.", sk.small_muted)
+            return
+        }
+        let n = segs.len()
+        let gaps = (n - 1u64).to_f32() * 2.0
+        let usable = inner_w - gaps
+        let track = v.style(ui.Style { bg: .Some(p.bg2), border_w: 1.0, border: .Some(p.line), radius: 4.0 })
+        v.row("abar", ui.Box { style: track, w: .Fill, h: .Fixed(14.0), gap: 2.0, align: .Center, pad: ui.Insets.zero() }) { mut v =>
+            for i in 0..n {
+                let sg = segs[i].clone()
+                let mut_w = usable * sg.bytes.to_f32() / total.to_f32()
+                if mut_w < 1.0 { mut_w = 1.0 }
+                let seg_st = v.style(ui.Style {
+                    bg: .Some(mem_atlas_color(p, sg.clone())),
+                    border_w: 1.0,
+                    border: .Some(p.line),
+                    radius: 3.0,
+                })
+                v.row("seg${i}", ui.Box { style: seg_st, w: .Fixed(mut_w), h: .Fixed(12.0), gap: 0.0 }) { mut v =>
+                    if sg.kind == "app" { v.on_click(msg(.PickMemApp, sg.row)) }
+                    v.text("sp", " ", sk.mono_tiny)
+                }
+            }
+        }
+        v.spacer("ag2", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        // Legend wraps greedily to the inner width (no clipping at 1024).
+        let row_of = Vec.new<u64>()
+        let item_w = Vec.new<f32>()
+        let cur_row = 0u64
+        let cur_w = 10.0f32
+        for i in 0..n {
+            let sg = segs[i].clone()
+            let label_len = if sg.kind == "app" { sg.name.len() + 1u64 + fmt_bytes(sg.bytes).len() } else { sg.name.len() }
+            let w_i = 14.0 + label_len.to_f32() * 6.2
+            if cur_row > 0u64 || row_of.len() > 0u64 {
+                if cur_w + 10.0 + w_i > inner_w {
+                    cur_row = cur_row + 1u64
+                    cur_w = 10.0
+                }
+            }
+            cur_w += w_i
+            row_of.push(cur_row)
+            item_w.push(w_i)
+        }
+        let nrows = cur_row + 1u64
+        for r in 0..nrows {
+            v.row("lg${r}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                for i in 0..n {
+                    if row_of[i] != r { continue }
+                    let sg = segs[i].clone()
+                    v.row("lgi${r}_${i}", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        if sg.kind == "app" { v.on_click(msg(.PickMemApp, sg.row)) }
+                        let sw = v.style(ui.Style {
+                            bg: .Some(mem_atlas_color(p, sg.clone())),
+                            border_w: if sg.kind == "free" { 1.0 } else { 0.0 },
+                            border: .Some(p.line),
+                            radius: 2.0,
+                        })
+                        v.rect("sw", ui.Box { style: sw, w: .Fixed(8.0), h: .Fixed(8.0) })
+                        let lbl = if sg.kind == "app" {
+                            "${sg.name} ${fmt_bytes(sg.bytes)}".clone()
+                        } else if sg.kind == "other" {
+                            "Other processes ${fmt_bytes(sg.bytes)}".clone()
+                        } else {
+                            "Free / reclaimable ${fmt_bytes(sg.bytes)}".clone()
+                        }
+                        v.text("lb", lbl, sk.tiny_muted)
+                    }
+                }
+            }
+        }
+        v.spacer("ag3", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+        v.text("anote", "Segments are independent measures: summed RSS (top apps, other processes) and the free % of RAM. They are not a physical-memory accounting.", sk.tiny_muted)
+    }
+}
+
+// ---------------------------------------------------------------- top apps table
+
+fn mem_apps_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, w: f32) {
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 5] = [
+        ui.GridTrack.Fr { n: 1.3 }, ui.GridTrack.Fixed { pt: 150.0 }, ui.GridTrack.Fixed { pt: 44.0 },
+        ui.GridTrack.Fixed { pt: 54.0 }, ui.GridTrack.Fixed { pt: 166.0 },
+    ]
+    let n = doc.apps.len()
+    let sel = selected_index(s.selected_mem_app, n)
+    let app_c = mem_chars(w, 470.0)
+    let max_rss = 0u64
+    for a in doc.apps.clone() { if a.rss > max_rss { max_rss = a.rss } }
+    let note_chars = mem_chars(w, 40.0)
+    v.col("mtbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Top apps", sk.h2)
+            v.space()
+            v.text("m", "restart candidates when ≥ 1 GB, ≥ 8% RAM, or growing ≥ 25%", sk.tiny_muted)
+        }
+        hairline(mut v, "ahr", p)
+        v.grid("acols", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text("c0", "App", sk.tiny_muted)
+            v.text("c1", "Memory · summed RSS", sk.tiny_muted)
+            v.text_box("c2", "Procs", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
+            v.text_box("c3", "Oldest", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
+            v.text("c4", "State", sk.tiny_muted)
+        }
+        hairline(mut v, "ahr2", p)
+        if n == 0u64 {
+            v.col("aempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("t", "No app bundles in this snapshot.", sk.body_bold)
+                v.text("b", "No process ran from an app bundle in this capture; standalone processes are listed below.", sk.small_muted)
+            }
+        }
+        for i in 0..n {
+            let a = doc.apps[i].clone()
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let st_word = curfew.memory.mem_view_app_state_short(a.flags.clone())
+            let st_col = mem_app_state_color(p, a.flags.clone())
+            let frac = if max_rss > 0u64 { a.rss.to_f32() / max_rss.to_f32() } else { 0.0f32 }
+            v.grid("arow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickMemApp, i))
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(a.name.clone(), app_c), st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                    v.text("sb", ellip_mid(curfew.memory.mem_view_app_sub(a.clone()), app_c), sk.mono_tiny)
+                }
+                v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("rss", fmt_bytes(a.rss), st(mut v, 11.0, ui.FACE_MONO, p.ink))
+                    mem_track_bar(mut v, "bar", p, frac, 118.0, 6.0, st_col)
+                }
+                v.text_box("c2", "${a.procs}", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c3", fmt_age(a.oldest_secs), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.col("c4", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    chip(mut v, "st", 10.5, p, st_word, st_col)
+                    if curfew.memory.mem_view_app_flag(a.flags.clone(), curfew.memory.FLAG_GROWING) {
+                        v.text("grow", "mem.growing", sk.mono_tiny)
+                    }
+                }
+            }
+            hairline(mut v, "ahr_${i}", p)
+        }
+        let shown_rss = curfew.memory.mem_view_apps_rss(doc.clone())
+        let other = if doc.totals.rss > shown_rss { doc.totals.rss - shown_rss } else { 0u64 }
+        let note = "App memory is the sum of every process under its bundle (helpers and plugins included). Other processes: ${fmt_bytes(other)}. Summed RSS counts shared pages per process — app totals are not physical memory."
+        v.col("anote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            let lines = wrap_lines(note.clone(), note_chars)
+            for j in 0..lines.len() { v.text("l${j}", lines[j].clone(), sk.tiny_muted) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- inspector
+
+fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, iw: f32) {
+    let pan = panel_st(mut v, p)
+    let n = doc.apps.len()
+    let sel = selected_index(s.selected_mem_app, n)
+    let chars = if ((iw - 40.0) / 6.2).to_u64() < 20u64 { 20u64 } else { ((iw - 40.0) / 6.2).to_u64() }
+    let kv_c = if ((iw - 40.0 - 92.0) / 6.6).to_u64() < 18u64 { 18u64 } else { ((iw - 40.0 - 92.0) / 6.6).to_u64() }
+    v.col("minsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected app", "none")
+            v.col("mi0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+            return
+        }
+        let a = doc.apps[sel].clone()
+        detail_head(mut v, p, sk, "Selected app · ${ellip(a.name.clone(), 18u64)}", "${numer(a.procs, "process")} · ${fmt_bytes(a.rss)}")
+        v.col("mi1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } }) { mut v =>
+            v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                v.col("nmw", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(a.name.clone(), chars), st(mut v, 13.5, ui.FACE_SEMIBOLD, p.ink))
+                    let sub = if a.path.len() > 0u64 && a.version.len() > 0u64 {
+                        "${pretty(a.path.clone())} · ${a.version}".clone()
+                    } else if a.path.len() > 0u64 {
+                        pretty(a.path.clone())
+                    } else {
+                        curfew.memory.mem_view_app_sub(a.clone())
+                    }
+                    v.text("sb", ellip_mid(sub, chars), sk.mono_tiny)
+                }
+            }
+            v.row("strow", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                chip(mut v, "st", 11.0, p, curfew.memory.mem_view_app_state_word(a.flags.clone()), mem_app_state_color(p, a.flags.clone()))
+            }
+            if a.protected {
+                info_box(mut v, p, "prot", "Protected runtime (Hermes / Curfew) — shown for review; restart guards refuse it. No action exists in this build.", chars, true)
+            }
+            let pct = curfew.memory.mem_view_tenths_str(curfew.memory.mem_view_pct_tenths(a.rss, doc.total_ram))
+            kv_row(mut v, "k1", p, "Total RSS", "${mem_mb(a.rss)} MB · ${pct}% of RAM", kv_c)
+            kv_row(mut v, "k2", p, "Oldest", fmt_age(a.oldest_secs), kv_c)
+            kv_wrap(mut v, "k3", p, sk, "History", curfew.memory.mem_view_app_trend_line(a.clone(), doc.history.clone()), kv_c, 3u64)
+            let largest = if a.largest_name.len() > 0u64 { "${a.largest_name} · ${fmt_bytes(a.largest_rss)}" } else { "—".clone() }
+            kv_row(mut v, "k4", p, "Largest", largest, kv_c)
+            kv_row(mut v, "k5", p, "Restart path", curfew.memory.mem_view_restart_path(a.restart_kind.clone(), a.restart_target.clone()), kv_c)
+            kv_row(mut v, "k6", p, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c)
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let has_pid = a.largest_pid > 0u32 || a.pids.len() > 0u64
+                btn(mut v, "a_proc", p, "Inspect in Processes", false, has_pid, msg0(.MemAppInProcesses))
+            }
+            v.text("ronly", "Read-only inspector · restart actions and AI alternatives are not in this build.", sk.tiny_muted)
+            sec_label(mut v, sk, p, "Processes")
+            let idxs = curfew.memory.mem_view_app_proc_indices(doc.clone(), a.clone())
+            v.row("ph", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("t", "Top processes in this app", sk.tiny_muted)
+                v.space()
+                v.text("c", "${idxs.len()} shown of ${a.procs}", sk.mono_tiny)
+            }
+            let capr = if idxs.len() > 3u64 { 3u64 } else { idxs.len() }
+            if capr == 0u64 {
+                v.text("none", "No process rows for this app in the top-process list.", sk.tiny_muted)
+            }
+            let plist_st = v.style(ui.Style { border_w: 1.0, border: .Some(p.line_soft), radius: 8.0, pad: ui.Insets.zero() })
+            if capr > 0u64 {
+                v.col("plist", ui.Box { style: plist_st, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                    for j in 0..capr {
+                        let pr = doc.processes[idxs[j]].clone()
+                        let pc = mem_chars(iw, 150.0)
+                        v.row("pr${j}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
+                            v.col("pl", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                v.text("nm", ellip(pr.name.clone(), pc), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                                v.text("pid", "pid ${pr.pid}", sk.mono_tiny)
+                            }
+                            v.text("rss", fmt_bytes(pr.rss), st(mut v, 10.5, ui.FACE_MONO, p.ink2))
+                        }
+                        if j + 1u64 < capr { hairline(mut v, "phr_${j}", p) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- top processes
+
+fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, cw: f32, wide: bool) {
+    let _ = wide
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 7] = [
+        ui.GridTrack.Fixed { pt: 46.0 }, ui.GridTrack.Fr { n: 1.4 }, ui.GridTrack.Fixed { pt: 96.0 },
+        ui.GridTrack.Fixed { pt: 62.0 }, ui.GridTrack.Fixed { pt: 50.0 }, ui.GridTrack.Fixed { pt: 126.0 },
+        ui.GridTrack.Fixed { pt: 126.0 },
+    ]
+    let n = doc.processes.len()
+    let sel = selected_index(s.selected_mem_proc, n)
+    let proc_c = mem_chars(cw, 610.0)
+    let src_c = 16u64
+    let rp_c = 22u64
+    let note_chars = mem_chars(cw, 40.0)
+    v.col("mprocs", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Top processes", sk.h2)
+            v.text("m", "RSS · age · flags · restart path metadata", sk.tiny_muted)
+            v.space()
+            btn(mut v, "p_inspect", p, "Inspect in Processes", false, n > 0u64, msg0(.MemProcInProcesses))
+        }
+        hairline(mut v, "phr", p)
+        v.grid("pcols", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text_box("c0", "PID", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
+            v.text("c1", "Process", sk.tiny_muted)
+            v.text("c2", "App / source", sk.tiny_muted)
+            v.text_box("c3", "RSS", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
+            v.text_box("c4", "Age", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
+            v.text("c5", "Flags", sk.tiny_muted)
+            v.text("c6", "Restart path", sk.tiny_muted)
+        }
+        hairline(mut v, "phr2", p)
+        if n == 0u64 {
+            v.col("pempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("t", "No process rows in this snapshot.", sk.body_bold)
+            }
+        }
+        for i in 0..n {
+            let pr = doc.processes[i].clone()
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let pkind = curfew.memory.mem_view_proc_state_kind(pr.flags.clone(), pr.protected)
+            let pword = curfew.memory.mem_view_proc_state_word(pr.flags.clone(), pr.protected, pr.app.clone())
+            let pcol = mem_proc_state_color(p, pkind.clone())
+            v.grid("prow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickMemProc, i))
+                v.text_box("c0", "${pr.pid}", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(pr.name.clone(), proc_c), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                    let tiny = if pr.app_bundle_id.len() > 0u64 { pr.app_bundle_id.clone() } else { "standalone process".clone() }
+                    v.text("sb", ellip_mid(tiny, proc_c), sk.mono_tiny)
+                }
+                v.text("c2", ellip(curfew.memory.mem_view_proc_source(pr.clone()), src_c), sk.small_muted)
+                v.text_box("c3", fmt_bytes(pr.rss), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.text_box("c4", fmt_age(pr.age_secs), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                v.col("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                    if pkind == "none" {
+                        v.text("dash", "—", sk.tiny_muted)
+                    } else {
+                        chip(mut v, "fl", 10.5, p, pword, pcol)
+                    }
+                }
+                v.text("c6", ellip(curfew.memory.mem_view_restart_path(pr.restart_kind.clone(), pr.restart_target.clone()), rp_c), sk.mono_tiny)
+            }
+            hairline(mut v, "phr_${i}", p)
+        }
+        let note = "Processes that belong to an app share the app's restart path. The Restart path column is metadata only — this build has no restart button. Standalone processes show `none (inspect only)`. Summed RSS counts shared pages per process."
+        v.col("pnote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            let lines = wrap_lines(note.clone(), note_chars)
+            for j in 0..lines.len() { v.text("l${j}", lines[j].clone(), sk.tiny_muted) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- memory history
+
+fn mem_history_panel(mut v: ui.View<Msg>, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, cw: f32) {
+    let pan = panel_st(mut v, p)
+    let chars = mem_chars(cw, 50.0)
+    let h = doc.history.clone()
+    let phase = curfew.memory.mem_view_history_phase(h.clone())
+    let col: ui.Color = if phase == "ready" { p.sage } else if phase == "not-ready" { p.amber } else { p.slate }
+    let head = curfew.memory.mem_view_history_headline(h.clone())
+    let fields = curfew.memory.mem_view_history_fields(h.clone())
+    v.col("mhist", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        detail_head(mut v, p, sk, "Memory history", "witness memory samples · 24 h window · read-only")
+        v.col("mhib", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            v.row("hrow", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                dot(mut v, "d", col, 7.0)
+                v.text("t", head, st(mut v, 11.5, ui.FACE_SEMIBOLD, col))
+            }
+            v.text("f", fields, sk.mono_tiny)
+            if phase == "none" {
+                v.text("nn", "No witness memory samples in this window — growth (`mem.growing`) is never guessed.", sk.tiny_muted)
+            }
+            if h.note.len() > 0u64 {
+                let lines = wrap_lines(h.note.clone(), chars)
+                let capn = if lines.len() > 3u64 { 3u64 } else { lines.len() }
+                for j in 0..capn { v.text("n${j}", lines[j].clone(), sk.tiny_muted) }
+                if lines.len() > capn { v.text("n_more", "… +${numer(lines.len() - capn, "line")}", sk.tiny_muted) }
+            }
+        }
+    }
+}

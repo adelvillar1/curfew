@@ -294,6 +294,36 @@ pub fn do_mcp_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.C
     s.want_views_load = true
 }
 
+/// M2 Memory view loader (read-only). Fixture mode reads `fixtures/memory` (or
+/// `CURFEW_MEMORY_FIXTURES`) plus the optional `CURFEW_MEMORY_HISTORY` case from
+/// `<dir>/history/<name>.jsonl` — no subprocess, no store read/write, no witness.
+/// Live mode reads the bounded memory collector and the witness memory history
+/// under `<store>/witness` (read-only). Never writes, never signals, never
+/// fabricates history; a missing fixture dir yields an explicit empty/error doc.
+pub fn load_memory(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    s.want_memory_load = false
+    let cap = curfew.memory.MemoryCapture {}
+    let records = Vec.new<curfew.memory.MemoryRecord>()
+    if s.memory_fixture_dir != "" {
+        cap = curfew.scan.collect_memory_fixture(s.memory_fixture_dir.clone())
+        records = curfew.scan.read_memory_history_selection(s.memory_fixture_dir.clone(), s.memory_history.clone())
+        s.memory_from_fixture = true
+    } else if s.fixture {
+        cap.notes.push("no memory fixture dir: set CURFEW_MEMORY_FIXTURES or point CURFEW_FIXTURES at the fixtures directory (run from the repo root)".clone())
+        s.memory_from_fixture = true
+    } else {
+        cap = curfew.scan.collect_memory(s.store_override.clone())
+        let wdir = curfew.witness.witness_dir(s.store.root.clone())
+        let now = if cap.captured_at > 0u64 { cap.captured_at } else { curfew.scan.now_secs() }
+        records = curfew.scan.read_memory_history_dir(wdir, now)
+        s.memory_from_fixture = false
+    }
+    s.memory_doc = curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, records)
+    s.memory_loaded = true
+    if s.selected_mem_app >= s.memory_doc.apps.len() { s.selected_mem_app = 0u64 }
+    if s.selected_mem_proc >= s.memory_doc.processes.len() { s.selected_mem_proc = 0u64 }
+}
+
 /// Reveal a plist / config in Finder or open the Login Items settings deep link with
 /// `/usr/bin/open` (bounded 3 s). Never runs in fixture/QA mode: the note says so and
 /// no Finder/Settings window opens during captures.
