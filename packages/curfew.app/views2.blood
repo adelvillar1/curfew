@@ -910,7 +910,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
     let pan2 = panel_st(mut v, p)
     v.col("journal", ui.Box { style: pan2, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         let open_n = curfew.exec.unresolved(s.journal.clone()).len()
-        detail_head(mut v, p, sk, "Sweep log", if s.journal_ok { "${s.journal.len()} record(s) · ${open_n} open intent(s)" } else { "unreadable" })
+        detail_head(mut v, p, sk, "Sweep log", if s.journal_ok { "${s.journal.len()} records · ${open_n} open" } else { "unreadable" })
         v.col("jin", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 15.0, top: 10.0, right: 15.0, bottom: 12.0 } }) { mut v =>
             if s.store_root.len() > 0u64 { v.text("sp", ellip("store ${pretty(s.store_root.clone())} · journal.jsonl", 110u64), sk.mono_tiny) }
             if !s.journal_ok {
