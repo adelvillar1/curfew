@@ -171,7 +171,7 @@ fn disk_list_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest,
                     }
                     v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         v.text("t", "$$TMPDIR scratch (${dg.temp_count} items)", sk.body_bold)
-                        v.text("s", ellip("temp root · 48h+ · no owner", if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
+                        v.text("s", ellip("temp · 48h+ · no owner", if sub_c < 16u64 { 16u64 } else { sub_c }), sk.tiny_muted)
                     }
                     v.text_box("c2", fmt_bytes(dg.temp_bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                     v.text_box("c3", "2d+", .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))

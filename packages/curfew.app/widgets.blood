@@ -189,9 +189,13 @@ fn tile_at(mut v: ui.View<Msg>, p: Pal, key: str, t: TileV, w: f32, h: f32, sele
             v.space()
             if h >= 30.0 {
                 // KI-86: a tile too short for a separate verdict row folds the verdict word
-                // into the size line, so the verdict is never carried by color alone.
+                // into the size line, so the verdict is never carried by color alone. When the
+                // pair does not fit, the complete verdict word wins over a truncated one.
                 if w >= 96.0 && h < 56.0 {
-                    v.text("szv", ellip("${t.size} · ${verdict_word(t.verdict)}", chars), vd_st)
+                    let vw = verdict_word(t.verdict).clone()
+                    let both = "${t.size} · ${vw}".clone()
+                    if both.len() <= chars { v.text("szv", both, vd_st) }
+                    else { v.text("szv", ellip(vw, chars), vd_st) }
                 } else {
                     v.text("sz", t.size, sz_st)
                 }
