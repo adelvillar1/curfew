@@ -49,7 +49,7 @@ fn tag(mut v: ui.View<Msg>, key: str, p: Pal, word: str, col: ui.Color, filled: 
     }
 }
 
-fn metric_card(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, value: str, sub: str, col: ui.Color, hot: bool) {
+fn metric_card(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, value: str, sub: str, col: ui.Color, hot: bool, sub_max: u64) {
     let pan = panel_st(mut v, p)
     let pad = ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 9.0 }
     v.col(key, ui.Box { style: pan, w: .Fill, h: .Hug, gap: 1.0, pad }) { mut v =>
@@ -58,8 +58,16 @@ fn metric_card(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, val
             v.text("l", label, sk.tiny_muted)
         }
         v.text("v", value, st(mut v, 21.0, ui.FACE_MEDIUM, p.ink))
-        v.text("s", ellip(sub, 36u64), sk.tiny_muted)
+        let lines = wrap_lines(sub.clone(), sub_max)
+        let cap = if lines.len() > 2u64 { 2u64 } else { lines.len() }
+        for i in 0..cap { v.text("s${i}", lines[i].clone(), sk.tiny_muted) }
+        if lines.len() > cap { v.text("s_more", "…", sk.tiny_muted) }
     }
+}
+
+fn metric_sub_chars(cw: f32) -> u64 {
+    let c = (((cw - 30.0) / 4.0 - 24.0) / 6.0).to_u64()
+    if c < 18u64 { 18u64 } else if c > 36u64 { 36u64 } else { c }
 }
 
 fn search_box(mut v: ui.View<Msg>, p: Pal, sk: Skins, query: str, hint: str) {
@@ -256,11 +264,12 @@ pub fn view_startup(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, w
     let mw = cw
     let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
     let _ = mw
+    let sub_c = metric_sub_chars(cw)
     v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
-        metric_card(mut v, p, sk, "m0", "Startup items", "${n_total}", "${n_user} user · ${n_system} system · ${n_login} login", p.slate, false)
-        metric_card(mut v, p, sk, "m1", "Running now", "${n_running}", "${holding_procs} procs · ${fmt_bytes(holding_rss)} RSS", p.sage, false)
-        metric_card(mut v, p, sk, "m2", "Holding", fmt_bytes(holding_rss), "${holding_procs} procs · ${holding_ports} port(s)", p.slate, false)
-        metric_card(mut v, p, sk, "m3", "Need review", "${n_review}", "${n_retired} retired · ${n_orphan} orphaned · ${n_loop} loop", p.amber, n_review > 0u64)
+        metric_card(mut v, p, sk, "m0", "Startup items", "${n_total}", "${n_user} user · ${n_system} system · ${n_login} login", p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m1", "Running now", "${n_running}", "${holding_procs} procs · ${fmt_bytes(holding_rss)} RSS", p.sage, false, sub_c)
+        metric_card(mut v, p, sk, "m2", "Holding", fmt_bytes(holding_rss), "${holding_procs} procs · ${holding_ports} port(s)", p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m3", "Need review", "${n_review}", "${n_retired} retired · ${n_orphan} orphaned · ${n_loop} loop", p.amber, n_review > 0u64, sub_c)
     }
     v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
@@ -273,7 +282,12 @@ pub fn view_startup(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, w
         filter_chip(mut v, p, "f4", "Running · ${n_running}", s.startup_filter == 4u64, msg(.StartupFilter, 4u64))
         filter_chip(mut v, p, "f5", "Review · ${n_review}", s.startup_filter == 5u64, msg(.StartupFilter, 5u64))
         filter_chip(mut v, p, "f6", "Disabled · ${n_disabled}", s.startup_filter == 6u64, msg(.StartupFilter, 6u64))
-        v.space()
+        if wide {
+            v.space()
+            search_box(mut v, p, sk, s.startup_query.clone(), "Search…".clone())
+        }
+    }
+    if !wide {
         search_box(mut v, p, sk, s.startup_query.clone(), "Search…".clone())
     }
     if s.startup_query.len() > 0u64 {
@@ -515,7 +529,7 @@ fn mcp_config_label(e: curfew.model.McpServerEntry) -> str {
         if out.len() == 0u64 { out = h.clone() } else if !out.contains(h.clone()) { out = "${out} + ${h}" }
     }
     if out.len() > 0u64 { return out }
-    if e.used_by.len() > 0u64 { return "observed only".clone() }
+    if e.used_by.len() > 0u64 { return "observed".clone() }
     "—".clone()
 }
 
@@ -628,11 +642,12 @@ pub fn view_mcp(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide:
     v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
     let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let sub_c = metric_sub_chars(cw)
     v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
-        metric_card(mut v, p, sk, "m0", "Running servers", "${c.running_servers}", "${c.running} procs · ${fmt_bytes(mcp_rss_sum(doc.servers.clone()))} RSS · ${c.app_managed} app/launchd", p.sage, false)
-        metric_card(mut v, p, sk, "m1", "Harnesses", "${c.harnesses}", mcp_harness_counts(doc.servers.clone()), p.slate, false)
-        metric_card(mut v, p, sk, "m2", "Review", "${c.review}", "${c.disabled} disabled · ${c.orphaned} orphaned · ${c.broken} broken", p.amber, c.review > 0u64)
-        metric_card(mut v, p, sk, "m3", "Config entries", "${c.config_entries}", mcp_config_counts(doc.config_entries.clone()), p.slate, false)
+        metric_card(mut v, p, sk, "m0", "Running servers", "${c.running_servers}", "${c.running} procs · ${fmt_bytes(mcp_rss_sum(doc.servers.clone()))} RSS", p.sage, false, sub_c)
+        metric_card(mut v, p, sk, "m1", "Harnesses", "${c.harnesses}", mcp_harness_counts(doc.servers.clone()), p.slate, false, sub_c)
+        metric_card(mut v, p, sk, "m2", "Review", "${c.review}", "${c.disabled} disabled · ${c.orphaned} orphaned · ${c.broken} broken", p.amber, c.review > 0u64, sub_c)
+        metric_card(mut v, p, sk, "m3", "Config entries", "${c.config_entries}", mcp_config_counts(doc.config_entries.clone()), p.slate, false, sub_c)
     }
     v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
@@ -643,7 +658,12 @@ pub fn view_mcp(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide:
         filter_chip(mut v, p, "f3", "Review · ${n_review}", s.mcp_filter == 3u64, msg(.McpFilter, 3u64))
         filter_chip(mut v, p, "f4", "Configured idle · ${n_idle}", s.mcp_filter == 4u64, msg(.McpFilter, 4u64))
         filter_chip(mut v, p, "f5", "Disabled · ${n_disabled}", s.mcp_filter == 5u64, msg(.McpFilter, 5u64))
-        v.space()
+        if wide {
+            v.space()
+            search_box(mut v, p, sk, s.mcp_query.clone(), "Search…".clone())
+        }
+    }
+    if !wide {
         search_box(mut v, p, sk, s.mcp_query.clone(), "Search…".clone())
     }
     if s.mcp_query.len() > 0u64 {
