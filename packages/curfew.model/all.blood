@@ -437,6 +437,7 @@ fn group_for(rows: [AllProcessRow], kind: str, name: str) -> AllSourceGroup {
 }
 
 /// One group per source (`Type` + `Name`), largest first, then by type/name.
+/// Each group is built once; ordering is a selection over the built groups.
 pub fn all_summary(rows: Vec<AllProcessRow>) -> Vec<AllSourceGroup> {
     let kinds = Vec.new<str>()
     let names = Vec.new<str>()
@@ -449,34 +450,38 @@ pub fn all_summary(rows: Vec<AllProcessRow>) -> Vec<AllSourceGroup> {
             names.push(r.source_name.clone())
         }
     }
+    let groups = Vec.new<AllSourceGroup>()
+    for i in 0..keys.len() {
+        groups.push(group_for(rows.clone(), kinds[i].clone(), names[i].clone()))
+    }
     let out = Vec.new<AllSourceGroup>()
     let taken = Vec.new<str>()
     let step = 0u64
     while step < keys.len() {
         let bi = 0u64
-        let bkey = 0u64
+        let bcount = 0u64
         let found = false
         for i in 0..keys.len() {
             if taken.contains(keys[i].clone()) { continue }
-            let g = group_for(rows.clone(), kinds[i].clone(), names[i].clone())
-            let ok = if !found {
+            let option_count = groups[i].count
+            let better = if !found {
                 true
-            } else if g.count > bkey {
+            } else if option_count > bcount {
                 true
-            } else if g.count == bkey {
+            } else if option_count == bcount {
                 std.text.cmp(keys[i].clone(), keys[bi].clone()) is .Less
             } else {
                 false
             }
-            if ok {
+            if better {
                 bi = i
-                bkey = g.count
+                bcount = option_count
                 found = true
             }
         }
         if !found { break }
         taken.push(keys[bi].clone())
-        out.push(group_for(rows.clone(), kinds[bi].clone(), names[bi].clone()))
+        out.push(groups[bi].clone())
         step += 1u64
     }
     out
