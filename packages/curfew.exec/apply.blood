@@ -102,7 +102,8 @@ fn canonicalize_entry(entry: PlanEntry, ctx: curfew.model.ScanContext) -> (PlanE
 }
 
 /// Delete one Reclaim entry: canonicalize live, refuse symlink escape and
-/// protected paths, then remove without following links and verify gone.
+/// protected paths, preserve write-held subtrees (KI-9), then remove without
+/// following links and verify.
 pub fn do_reclaim(entry: PlanEntry, ctx: curfew.model.ScanContext) -> Outcome needs { std.sys.Fs } {
     if !reclaim_allowed(entry.rule.clone()) {
         return outcome_of(entry, false, false, "refused:not-clear-or-regenerable")
@@ -111,20 +112,52 @@ pub fn do_reclaim(entry: PlanEntry, ctx: curfew.model.ScanContext) -> Outcome ne
     if why != "" {
         return outcome_of(entry, false, false, "refused:${why}")
     }
+    let keep = Vec.new<str>()
+    for h in entry.held_paths {
+        let (rh, whyh) = safe_target(h.clone(), ctx.clone())
+        if whyh != "" {
+            return outcome_of(entry, false, false, "refused:held-path-${whyh}")
+        }
+        if rh == resolved.clone() {
+            return outcome_of(entry, false, false, "refused:held-path-is-target")
+        }
+        if !curfew.model.path_under(rh.clone(), resolved.clone()) {
+            return outcome_of(entry, false, false, "refused:held-path-outside-target")
+        }
+        if lexists(rh.clone()) && !keep.contains(rh.clone()) { keep.push(rh.clone()) }
+    }
     if !lexists(resolved.clone()) {
         return outcome_of(entry, true, true, "already-gone")
     }
-    let removed = remove_tree_no_follow(resolved.clone())
-    let gone = !lexists(resolved.clone())
-    if removed && gone {
-        return outcome_of(entry, true, true, "deleted")
+    if keep.len() == 0u64 {
+        let removed = remove_tree_no_follow(resolved.clone())
+        let gone = !lexists(resolved.clone())
+        if removed && gone {
+            return outcome_of(entry, true, true, "deleted")
+        }
+        return outcome_of(entry, false, false, "failed:delete-failed")
     }
-    outcome_of(entry, false, false, "failed:delete-failed")
+    let removed = remove_tree_keeping(resolved.clone(), keep.clone())
+    let kept_ok = true
+    for h in keep {
+        if !lexists(h.clone()) { kept_ok = false }
+    }
+    if removed && kept_ok {
+        if !lexists(resolved.clone()) {
+            return outcome_of(entry, true, true, "deleted")
+        }
+        return outcome_of(entry, true, true, "deleted-siblings-kept-held")
+    }
+    outcome_of(entry, false, false, "failed:delete-kept-held-failed")
 }
 
 /// Quarantine (or uninstall) one entry: canonicalize, then move every path to
 /// quarantine, write the manifest, and verify each stored path exists.
+/// A write-held subtree must never move (KI-9): refuse before any journal move.
 pub fn do_quarantine(store: Store, entry: PlanEntry, ctx: curfew.model.ScanContext, now_s: u64, now_ns: u64) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+    if entry.held_paths.len() > 0u64 {
+        return outcome_of(entry, false, false, "refused:held-subtree-must-not-move")
+    }
     let (canon, why) = canonicalize_entry(entry.clone(), ctx.clone())
     if why != "" {
         return outcome_of(entry, false, false, "refused:${why}")

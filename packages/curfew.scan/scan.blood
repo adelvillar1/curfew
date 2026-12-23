@@ -245,7 +245,14 @@ pub fn collect_store(fresh: bool, store: str) -> curfew.model.Corpus needs {
     }
 
     let owners = session_owners(c.plans)
-    let disk = disk_facts(facts_roots, m, now, c.lf, owners)
+    let held_roots = held_measure_roots(facts_roots.clone(), c.lf.clone())
+    let held_kb = Map.new<str, u64>()
+    if held_roots.len() > 0u64 {
+        let mh = measure_roots(held_roots, Vec.new<CacheEntry>())
+        for x in mh.measured { held_kb.insert(x.path.clone(), x.kb) }
+        for e in mh.errors { if errors.len() < 300u64 { errors.push(e.clone()) } }
+    }
+    let disk = disk_facts(facts_roots, m, now, c.lf, owners, held_kb)
     let wts = worktree_facts(c.wt_facts, m)
     let sessions = session_facts(c.plans, m)
     let apps = app_facts(c.drafts, m.measured)

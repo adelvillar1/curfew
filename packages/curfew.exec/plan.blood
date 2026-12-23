@@ -31,6 +31,8 @@ pub struct PlanEntry {
     /// refusal reason when a requested entry cannot be planned
     reason: str = ""
     paths: Vec<PathMove> = []
+    /// write-held subtrees preserved when a Reclaim deletes the parent (KI-9)
+    held_paths: Vec<str> = []
 }
 
 @derive(Eq, std.Json)
@@ -141,6 +143,7 @@ fn reclaim_entry(item: curfew.model.ResidueItem) -> PlanEntry {
         reversible: false,
         rule: item.rule.clone(),
         evidence: item.evidence.note.clone(),
+        held_paths: item.evidence.held_paths.clone(),
     }
 }
 
@@ -155,6 +158,7 @@ fn quarantine_entry(item: curfew.model.ResidueItem) -> PlanEntry {
         rule: item.rule.clone(),
         evidence: item.evidence.note.clone(),
         paths: [PathMove { orig: path, bytes: item.bytes }],
+        held_paths: item.evidence.held_paths.clone(),
     }
 }
 
@@ -281,6 +285,10 @@ fn add_selected_id(move plan: Plan, report: curfew.model.ScanReport, ctx: curfew
     }
     if (it.action is .Quarantine) {
         let path = item_path(it.clone())
+        if it.evidence.held_paths.len() > 0u64 {
+            plan.refused.push("item ${id}: refused (write-held subtree must not move: ${it.evidence.held_paths[0]})")
+            return plan
+        }
         if path != "" && curfew.model.path_is_safe(path.clone(), ctx.clone()) {
             plan.entries.push(quarantine_entry(it.clone()))
             return plan

@@ -177,6 +177,48 @@ pub fn remove_tree_no_follow(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
 }
 
+fn held_is(held: [str], path: str) -> bool {
+    for h in held {
+        if h == path { return true }
+    }
+    false
+}
+
+fn held_at_or_under(held: [str], path: str) -> bool {
+    for h in held {
+        if curfew.model.path_under(h.clone(), path.clone()) { return true }
+    }
+    false
+}
+
+/// Delete the siblings of held paths while preserving every held path (and the
+/// directories on the way to it). No symlink is followed. Returns false when any
+/// non-held entry could not be removed.
+pub fn remove_tree_keeping(path: str, held: [str]) -> bool needs { std.sys.Fs } {
+    if held_is(held, path.clone()) { return true }
+    let st = try { std.Option<std.sys.Stat>.Some(std.sys.Fs.lstat(path.clone())?) } catch { std.sys.IoError { .. } => std.Option<std.sys.Stat>.None }
+    if st is .None { return true }
+    let s = st.unwrap_or(std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, inode_hi: 0, mode: 0, dev: 0, changed: std.time.Timestamp { ns: 0 } })
+    if s.kind is .Dir {
+        let entries = try { std.sys.Fs.list(path.clone())? } catch { std.sys.IoError { .. } => return false }
+        let ok = true
+        for e in entries {
+            let child = "${path}/${e.name}"
+            if held_at_or_under(held, child.clone()) {
+                if !remove_tree_keeping(child.clone(), held) { ok = false }
+            } else {
+                if !remove_tree_no_follow(child.clone()) { ok = false }
+            }
+        }
+        if held_at_or_under(held, path.clone()) {
+            // An ancestor of a held path stays (it contains the preserved child).
+            return ok
+        }
+        return ok && remove_tree_no_follow(path.clone())
+    }
+    remove_tree_no_follow(path.clone())
+}
+
 pub struct MoveRes {
     ok: bool = false
     method: str = ""

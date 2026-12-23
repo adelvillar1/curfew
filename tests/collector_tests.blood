@@ -361,3 +361,104 @@ test "KI-14: hung Apple media cache dirs are detected and skipped with an error,
         assert mut_note
     }
 }
+
+test "KI-9: read-only holder stays Regenerable/selectable; write holder carves held path Keep and rest Reclaimable; holder closes -> Regenerable; missing mode fails safe" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ki9-liveheld")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let root = "${base}/.cache/uv"
+        let held = "${root}/held.lock"
+        let read = "${root}/read.txt"
+        plant(held.clone(), "held-write-intent")
+        plant(read.clone(), "read-only")
+        plant("${root}/pkg/a.txt".clone(), "sibling")
+
+        let roots = Vec.new<curfew.scan.FactRoot>()
+        roots.push(curfew.scan.FactRoot { id: "disk-test".clone(), path: root.clone(), label: "uv-cache".clone() })
+        let m = curfew.scan.DiskMeasure {}
+        m.measured.push(curfew.scan.Measured { key: "disk-test".clone(), path: root.clone(), kb: 10u64, ok: true })
+        let owners = Map.new<str, str>()
+
+        // 1. Read-only (ar) holder: advisory only, root stays Regenerable and selectable.
+        let ro_text = "p700\ncReader\nf5\nar\nn${read}\n"
+        let ro_lf = curfew.scan.parse_lsof_files(ro_text)
+        let ro_facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, ro_lf, owners.clone(), Map.new<str, u64>())
+        assert ro_facts.len() == 1u64
+        assert !ro_facts[0].live_held && ro_facts[0].held_paths.len() == 0u64
+        assert ro_facts[0].write_holders.len() == 0u64 && ro_facts[0].read_holders.len() == 1u64 && ro_facts[0].read_holders[0] == 700u32
+        let ro_corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: ro_facts.clone() }
+        let ro_rep = curfew.model.build_report(ro_corpus)
+        let ro_item = need_item(ro_rep.clone(), "disk-test")?
+        assert ro_item.verdict is .Regenerable && ro_item.rule == "disk.regenerable"
+        assert ro_item.evidence.note.contains("held open read by pid 700")
+        assert ro_item.evidence.note.contains("advisory, not write intent")
+        assert curfew.model.is_selectable(ro_item, [], temp_ctx(base.clone()))
+
+        // 2. Write holder (aw) + read holder: held path carved Keep; root rest Regenerable,
+        //    selectable, held_paths carried to the plan.
+        let wr_text = "p500\ncWriter\nf3\naw\nn${held}\np700\ncReader\nf5\nar\nn${read}\n"
+        let wr_lf = curfew.scan.parse_lsof_files(wr_text)
+        let held_roots = curfew.scan.held_measure_roots(roots.clone(), wr_lf.clone())
+        assert held_roots.len() == 1u64 && held_roots[0].path == held
+        let held_kb = Map.new<str, u64>()
+        held_kb.insert(held.clone(), 1u64)
+        let wr_facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, wr_lf, owners.clone(), held_kb)
+        assert wr_facts.len() == 2u64
+        assert wr_facts[0].id == "disk-test" && !wr_facts[0].live_held
+        assert wr_facts[0].bytes == 9u64 * 1024u64
+        assert wr_facts[0].held_paths.len() == 1u64 && wr_facts[0].held_paths[0] == held
+        assert wr_facts[0].write_holders.len() == 1u64 && wr_facts[0].write_holders[0] == 500u32
+        assert wr_facts[1].id == "disk-test:held:0" && wr_facts[1].path == held
+        assert wr_facts[1].live_held && wr_facts[1].bytes == 1024u64
+        let wr_corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: wr_facts.clone() }
+        let wr_rep = curfew.model.build_report(wr_corpus)
+        let wr_root = need_item(wr_rep.clone(), "disk-test")?
+        assert wr_root.verdict is .Regenerable && wr_root.rule == "disk.regenerable"
+        assert wr_root.evidence.held_paths.len() == 1u64 && wr_root.evidence.held_paths[0] == held
+        assert wr_root.evidence.note.contains("write-held subtree(s) preserved")
+        assert wr_root.evidence.note.contains("held open write by pid 500")
+        assert wr_root.evidence.note.contains("held open read by pid 700")
+        assert curfew.model.is_selectable(wr_root, [], temp_ctx(base.clone()))
+        let wr_held = need_item(wr_rep.clone(), "disk-test:held:0")?
+        assert wr_held.verdict is .Keep && wr_held.rule == "disk.protected:live-held"
+        assert wr_held.evidence.note.contains("held open write by pid 500")
+        assert wr_held.evidence.note.contains(held.clone())
+        assert !curfew.model.is_selectable(wr_held, [], temp_ctx(base.clone()))
+        let plan = curfew.exec.plan_sweep(wr_rep.clone(), temp_ctx(base.clone()), [], curfew.exec.Selection {})
+        assert plan.entries.len() == 1u64 && plan.entries[0].id == "disk-test"
+        assert plan.entries[0].held_paths.len() == 1u64 && plan.entries[0].held_paths[0] == held
+
+        // 3. Holder closes: next fact has no write holder and no carve -> Regenerable full bytes.
+        let closed_lf = curfew.scan.parse_lsof_files("p700\ncReader\nf5\nar\nn${read}\n")
+        let closed_facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, closed_lf, owners.clone(), Map.new<str, u64>())
+        assert closed_facts.len() == 1u64
+        assert !closed_facts[0].live_held && closed_facts[0].held_paths.len() == 0u64
+        assert closed_facts[0].bytes == 10u64 * 1024u64
+        let closed_corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: closed_facts }
+        let closed_rep = curfew.model.build_report(closed_corpus)
+        let closed_item = need_item(closed_rep, "disk-test")?
+        assert closed_item.verdict is .Regenerable && closed_item.rule == "disk.regenerable"
+
+        // 4. Missing access mode (`a` absent) fails safe as write intent.
+        let missing_text = "p500\ncWriter\nf3\nn${held}\n"
+        let missing_lf = curfew.scan.parse_lsof_files(missing_text)
+        assert missing_lf.modes.len() == 1u64 && missing_lf.modes[0] == "?"
+        let missing_kb = Map.new<str, u64>()
+        missing_kb.insert(held.clone(), 1u64)
+        let missing_facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, missing_lf, owners.clone(), missing_kb)
+        assert missing_facts.len() == 2u64
+        assert missing_facts[0].held_paths.len() == 1u64 && missing_facts[0].held_paths[0] == held
+        assert missing_facts[1].live_held && missing_facts[1].path == held
+
+        // 5. Unscoped write intent (reported path no longer exists) falls back to whole root Keep.
+        let gone_text = "p500\ncWriter\nf3\naw\nn${root}/missing.lock\n"
+        let gone_lf = curfew.scan.parse_lsof_files(gone_text)
+        let gone_facts = curfew.scan.disk_facts(roots.clone(), m.clone(), 1000000u64, gone_lf, owners.clone(), Map.new<str, u64>())
+        assert gone_facts.len() == 1u64 && gone_facts[0].live_held && gone_facts[0].held_paths.len() == 0u64
+        let gone_corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: gone_facts }
+        let gone_rep = curfew.model.build_report(gone_corpus)
+        let gone_item = need_item(gone_rep, "disk-test")?
+        assert gone_item.verdict is .Keep && gone_item.rule == "disk.protected:live-held"
+    }
+}

@@ -69,37 +69,151 @@ fn combined_holders(hs: HolderScan) -> Vec<u32> {
 }
 
 /// Disk facts joined with measured bytes, lstat age and live file holders.
-/// Write holders keep the root; read-only/mapped holders are advisory only.
-pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles, session_owner: Map<str, str>) -> Vec<curfew.model.DiskFact> needs { std.sys.Fs } {
+/// Write holders keep the held subtree (carved to Keep rows, KI-9) while the rest
+/// of the root stays reclaimable; read-only/mapped holders are advisory only.
+pub fn disk_facts(roots: Vec<FactRoot>, m: DiskMeasure, now: u64, lf: LsofFiles, session_owner: Map<str, str>, held_kb: Map<str, u64>) -> Vec<curfew.model.DiskFact> needs { std.sys.Fs } {
     let out = Vec.new<curfew.model.DiskFact>()
     let kb_by_key = Map.new<str, u64>()
     for x in m.measured { kb_by_key.insert(x.key.clone(), x.kb) }
     for r in roots {
         let kb = match kb_by_key.lookup(r.id.clone()) { .Some(v) => v, .None => 0u64 }
         let (mtime, _len) = lstat_secs(r.path.clone())
-        let hs = scan_holders_for(r.path.clone(), lf)
+        let hs = scan_holders_for(r.path.clone(), lf.clone())
         let holders = combined_holders(hs.clone())
         let owner = match session_owner.lookup(r.id.clone()) { .Some(v) => v.clone(), .None => r.owner.clone() }
-        // Only write intent (w/u or missing mode) keeps the root; read-only is advisory.
-        let live = hs.write_pids.len() > 0u64
+        let root_bytes = kb * 1024u64
+        let scoped = scoped_held_paths(r.path.clone(), hs.write_paths.clone())
+        let whole = hs.write_pids.len() > 0u64
+            && (scoped.len() == 0u64 || scoped.len() > 16u64 || scoped.contains(r.path.clone()))
+        if hs.write_pids.len() == 0u64 || whole {
+            // No write intent: normal root, read holders advisory. Whole-root fallback
+            // (write intent with no scoped existing path, path == root, or >16 subtrees):
+            // keep the root Keep rather than delete an unscoped held subtree.
+            out.push(curfew.model.DiskFact {
+                id: r.id.clone(),
+                path: r.path.clone(),
+                bytes: root_bytes,
+                age_secs: if now > mtime && mtime > 0u64 { now - mtime } else { 0u64 },
+                owner: owner.clone(),
+                label: r.label.clone(),
+                mtime,
+                repo_last_commit: r.repo_last_commit,
+                uncommitted: r.uncommitted,
+                live_held: whole,
+                file_holders: holders,
+                write_holders: if whole { hs.write_pids.clone() } else { Vec.new<u32>() },
+                read_holders: hs.read_pids.clone(),
+                held_paths: if whole { capped_paths(scoped, 16u64) } else { Vec.new<str>() },
+                is_symlink: false,
+                symlink_target: "".clone(),
+            })
+            continue
+        }
+        // Carve the write-held paths out as Keep rows; the rest of the root stays
+        // reclaimable and the root item carries held_paths so safe-delete preserves them.
+        let carved_rows = Vec.new<curfew.model.DiskFact>()
+        let carved_bytes = 0u64
+        let i = 0u64
+        for p in scoped {
+            let pkb = held_kb.lookup(p.clone()) ?? 0u64
+            let (pmtime, plen) = lstat_secs(p.clone())
+            let pbytes = pkb * 1024u64
+            if pbytes == 0u64 && plen > 0u64 { pbytes = plen }
+            let phs = scan_holders_for(p.clone(), lf.clone())
+            let pholders = if phs.write_pids.len() > 0u64 { phs.write_pids.clone() } else { hs.write_pids.clone() }
+            carved_bytes += pbytes
+            carved_rows.push(curfew.model.DiskFact {
+                id: "${r.id}:held:${i}",
+                path: p.clone(),
+                bytes: pbytes,
+                age_secs: if now > pmtime && pmtime > 0u64 { now - pmtime } else { 0u64 },
+                owner: "".clone(),
+                label: r.label.clone(),
+                mtime: pmtime,
+                repo_last_commit: 0u64,
+                uncommitted: 0u64,
+                live_held: true,
+                file_holders: pholders.clone(),
+                write_holders: pholders,
+                read_holders: Vec.new<u32>(),
+                held_paths: Vec.new<str>(),
+                is_symlink: false,
+                symlink_target: "".clone(),
+            })
+            i += 1u64
+        }
+        let rest = if root_bytes > carved_bytes { root_bytes - carved_bytes } else { 0u64 }
         out.push(curfew.model.DiskFact {
             id: r.id.clone(),
             path: r.path.clone(),
-            bytes: kb * 1024u64,
+            bytes: rest,
             age_secs: if now > mtime && mtime > 0u64 { now - mtime } else { 0u64 },
             owner: owner.clone(),
             label: r.label.clone(),
             mtime,
             repo_last_commit: r.repo_last_commit,
             uncommitted: r.uncommitted,
-            live_held: live,
+            live_held: false,
             file_holders: holders,
             write_holders: hs.write_pids.clone(),
             read_holders: hs.read_pids.clone(),
-            held_paths: hs.write_paths.clone(),
+            held_paths: scoped.clone(),
             is_symlink: false,
             symlink_target: "".clone(),
         })
+        for row in carved_rows { out.push(row.clone()) }
+    }
+    out
+}
+
+fn capped_paths(paths: Vec<str>, max: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in paths {
+        if out.len() >= max { break }
+        out.push(p.clone())
+    }
+    out
+}
+
+fn path_exists_scan(path: str) -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.lstat(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Existing write-held paths under a root, coalesced to the smallest subtrees
+/// (an ancestor covers its descendants). A path equal to the root marks whole-root.
+fn scoped_held_paths(root: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for p in paths {
+        if p == root {
+            let one = Vec.new<str>()
+            one.push(p.clone())
+            return one
+        }
+        if !path_exists_scan(p.clone()) { continue }
+        let covered = false
+        for q in out { if curfew.model.path_under(p.clone(), q.clone()) { covered = true; break } }
+        if covered { continue }
+        let kept = Vec.new<str>()
+        for q in out { if !curfew.model.path_under(q.clone(), p.clone()) { kept.push(q.clone()) } }
+        out = kept
+        out.push(p.clone())
+    }
+    out
+}
+
+/// Held paths the walker must measure before disk_facts carves them.
+pub fn held_measure_roots(roots: Vec<FactRoot>, lf: LsofFiles) -> Vec<DiskRoot> needs { std.sys.Fs } {
+    let out = Vec.new<DiskRoot>()
+    for r in roots {
+        let hs = scan_holders_for(r.path.clone(), lf.clone())
+        if hs.write_pids.len() == 0u64 { continue }
+        let scoped = scoped_held_paths(r.path.clone(), hs.write_paths.clone())
+        if scoped.len() == 0u64 || scoped.len() > 16u64 || scoped.contains(r.path.clone()) { continue }
+        let i = 0u64
+        for p in scoped {
+            out.push(DiskRoot { key: "held:${r.id}:${i}", path: p.clone(), label: "" })
+            i += 1u64
+        }
     }
     out
 }

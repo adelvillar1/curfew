@@ -386,6 +386,93 @@ test "exec: protected set, outside roots and symlink escape are refused on delet
     }
 }
 
+test "KI-9: safe-delete preserves write-held paths (deletes siblings only), refuses unsafe held paths; quarantine of a held root is refused" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ki9-keptheld")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        let root = "${base}/tmp/scratch"
+        let held = "${root}/sub/held.lock"
+        plant(held.clone(), "held")
+        plant("${root}/sub/sibling.txt".clone(), "sib")
+        plant("${root}/top-sibling.txt".clone(), "top")
+        plant("${root}/other/file.txt".clone(), "other")
+
+        let helds = Vec.new<str>()
+        helds.push(held.clone())
+        let entry = curfew.exec.PlanEntry {
+            id: "disk:scratch".clone(), action: .Reclaim, target: root.clone(), bytes: 5u64,
+            reversible: false, rule: "disk.regenerable".clone(), held_paths: helds.clone(),
+        }
+        let o = curfew.exec.do_reclaim(entry, ctx.clone())
+        assert o.ok && o.verified
+        assert o.result == "deleted-siblings-kept-held"
+        assert curfew.exec.lexists(held.clone())
+        assert curfew.exec.lexists("${root}/sub")
+        assert !curfew.exec.lexists("${root}/sub/sibling.txt")
+        assert !curfew.exec.lexists("${root}/top-sibling.txt")
+        assert !curfew.exec.lexists("${root}/other/file.txt")
+
+        // Held path outside the target refuses the whole delete; nothing is removed.
+        let t2 = "${base}/tmp/scratch2"
+        let outside = "${base}/tmp/outside.txt"
+        plant("${t2}/sibling.txt".clone(), "sib")
+        plant(outside.clone(), "outside")
+        let h2 = Vec.new<str>()
+        h2.push(outside.clone())
+        let e2 = curfew.exec.PlanEntry {
+            id: "disk:scratch2".clone(), action: .Reclaim, target: t2.clone(), bytes: 5u64,
+            reversible: false, rule: "disk.regenerable".clone(), held_paths: h2,
+        }
+        let o2 = curfew.exec.do_reclaim(e2, ctx.clone())
+        assert !o2.ok && o2.result.contains("held-path-outside-target")
+        assert curfew.exec.lexists("${t2}/sibling.txt")
+        assert curfew.exec.lexists(outside.clone())
+
+        // Held path equal to the target refuses (a fully held root is not a delete).
+        let h3 = Vec.new<str>()
+        h3.push(t2.clone())
+        let e3 = curfew.exec.PlanEntry {
+            id: "disk:scratch2".clone(), action: .Reclaim, target: t2.clone(), bytes: 5u64,
+            reversible: false, rule: "disk.regenerable".clone(), held_paths: h3,
+        }
+        let o3 = curfew.exec.do_reclaim(e3, ctx.clone())
+        assert !o3.ok && o3.result == "refused:held-path-is-target"
+        assert curfew.exec.lexists("${t2}/sibling.txt")
+
+        // Quarantine must never move a write-held subtree: plan and apply both refuse.
+        let stale = "${base}/Projects/old-app/.next"
+        plant("${stale}/cache.bin".clone(), "cache")
+        let sf = disk_fact("d-stale-held", stale.clone(), 1000u64, 8640000u64, "build-output")
+        sf.mtime = 1795348800u64
+        sf.repo_last_commit = 1794484800u64
+        let h4 = Vec.new<str>()
+        h4.push("${stale}/cache.bin".clone())
+        sf.held_paths = h4
+        let w4 = Vec.new<u32>()
+        w4.push(500u32)
+        sf.write_holders = w4
+        let corpus = curfew.model.Corpus { meta: corpus_meta(base.clone()), disk: [sf] }
+        let rep = curfew.model.build_report(corpus)
+        let item = need_item(rep.clone(), "d-stale-held")?
+        assert item.verdict is .Review && item.action is .Quarantine && item.rule == "disk.build_stale"
+        assert item.evidence.held_paths.len() == 1u64
+        let sel = curfew.exec.Selection { ids: ["d-stale-held".clone()], apps: [] }
+        let plan = curfew.exec.plan_sweep(rep, ctx.clone(), [], sel)
+        assert plan.entries.len() == 0u64 && plan.refused.len() == 1u64
+        assert plan.refused[0].contains("write-held subtree must not move")
+        let store = curfew.exec.store_at("${base}/store".clone(), base.clone())
+        let qe = curfew.exec.PlanEntry {
+            id: "d-stale-held".clone(), action: .Quarantine, target: stale.clone(), bytes: 5u64,
+            reversible: true, rule: "disk.build_stale".clone(), held_paths: item.evidence.held_paths.clone(),
+        }
+        let qo = curfew.exec.do_quarantine(store, qe, ctx.clone(), 100u64, 100u64)
+        assert !qo.ok && qo.result == "refused:held-subtree-must-not-move"
+        assert curfew.exec.lexists("${stale}/cache.bin")
+    }
+}
+
 test "exec: uninstall eligibility refusals and bundle + certain residue quarantine/restore" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("m4a-uninstall")?

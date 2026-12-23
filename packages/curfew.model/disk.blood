@@ -184,7 +184,8 @@ fn paths_text(paths: Vec<str>) -> str {
 fn disk_evidence(d: DiskFact, resolved: str, source: Source, note: str) -> Evidence {
     let full = note.clone()
     if !d.live_held && d.held_paths.len() > 0u64 {
-        full = "${full}; write-held subtree(s) preserved: ${paths_text(d.held_paths.clone())}".clone()
+        let w = if d.write_holders.len() > 0u64 { " (held open write by pid ${pids_text(d.write_holders.clone())})".clone() } else { "".clone() }
+        full = "${full}; write-held subtree(s) preserved${w}: ${paths_text(d.held_paths.clone())}".clone()
     }
     if d.read_holders.len() > 0u64 {
         full = "${full}; held open read by pid ${pids_text(d.read_holders.clone())} (advisory, not write intent)".clone()
