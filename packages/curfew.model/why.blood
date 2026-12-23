@@ -340,10 +340,12 @@ pub fn why_file_holders(corpus: Corpus, path: str) -> Vec<u32> {
     out
 }
 
-/// `--app <name>`: running processes of the app bundle. App records supply the
-/// running pids; when none are recorded, a process whose executable or command
-/// sits under `/<name>.app` is the app's process. Pids gone from the process
-/// table are dropped.
+/// `--app <name>`: running processes of the app bundle, matched without regard
+/// to case. Ranking: exact app name / bundle id / bundle path, then substring
+/// of the app name, then a process executable or command under `/<name>.app`.
+/// `.appex` extension helpers belong to their parent app, not to the name: they
+/// are skipped while matching a parent app name and only match when the target
+/// itself names an extension (`KI-36`). Several genuine apps stay ambiguous.
 pub fn why_app_match(corpus: Corpus, name: str) -> WhyMatch {
     let m = WhyMatch { via: "app".clone() }
     let needle = name.trim().clone()
@@ -352,17 +354,23 @@ pub fn why_app_match(corpus: Corpus, name: str) -> WhyMatch {
         m.note = "empty app name".clone()
         return m
     }
+    let ln = lower_str(needle.clone())
+    let wants_ext = ln.contains(".appex".clone())
     let pids = Vec.new<u32>()
+    let ext_hit = false
     for a in corpus.apps {
-        if a.name == needle || a.bundle_id == needle || a.bundle_path == needle {
-            for pid in a.running_pids { add_pid(mut pids, pid) }
-            m.found = true
-            m.note = "app ${a.name} (${a.bundle_path})".clone()
-        }
+        let exact = lower_str(a.name.clone()) == ln || lower_str(a.bundle_id.clone()) == ln || lower_str(a.bundle_path.clone()) == ln
+        if !exact { continue }
+        // an exact ask for an extension helper record is honoured as given
+        if app_is_extension(a.clone()) { ext_hit = true }
+        for pid in a.running_pids { add_pid(mut pids, pid) }
+        m.found = true
+        m.note = "app ${a.name} (${a.bundle_path})".clone()
     }
     if !m.found {
         for a in corpus.apps {
-            if a.name.contains(needle.clone()) {
+            if app_is_extension(a.clone()) && !wants_ext { continue }
+            if lower_str(a.name.clone()).contains(ln.clone()) {
                 for pid in a.running_pids { add_pid(mut pids, pid) }
                 m.found = true
                 m.note = "app ${a.name} (${a.bundle_path})".clone()
@@ -370,24 +378,53 @@ pub fn why_app_match(corpus: Corpus, name: str) -> WhyMatch {
         }
     }
     if pids.len() == 0u64 {
+        // a `.appex` target names the helper bundle itself, so it matches the
+        // bundle directory anywhere in the path, not `/<name>.app`
+        let pat = if wants_ext { ln.clone() }
+            else if ln.ends_with(".app".clone()) { "/${ln}".clone() }
+            else { "/${ln}.app".clone() }
         for p in corpus.processes {
+            // an extension helper process is not the parent app (KI-36)
+            if proc_is_extension(p.clone()) && !wants_ext { continue }
             let hay = if p.exe != "" { p.exe.clone() } else { p.command.clone() }
-            if hay.contains("/${needle}.app") || p.command.contains("/${needle}.app") {
+            if lower_str(hay).contains(pat.clone()) || lower_str(p.command.clone()).contains(pat.clone()) {
                 add_pid(mut pids, p.pid)
                 m.found = true
-                if m.note == "" { m.note = "process under /${needle}.app".clone() }
+                if m.note == "" { m.note = "process under ${pat}".clone() }
             }
         }
     }
     let kept = Vec.new<u32>()
     for pid in pids {
         match find_proc(corpus.processes, pid) {
-            .Some(_) => kept.push(pid),
+            .Some(p) => {
+                // A parent app's running pids include the helpers that live under
+                // its bundle: an extension helper process is not the parent app.
+                // An exact ask for an extension record (or a target naming one)
+                // is honoured as given.
+                if !wants_ext && !ext_hit && proc_is_extension(p.clone()) { continue }
+                kept.push(pid)
+            }
             .None => ()
         }
     }
     m.pids = kept
     m
+}
+
+/// Case-insensitive comparison key (ASCII + Unicode lowercase).
+fn lower_str(s: str) -> str {
+    std.text.lower(s.clone())
+}
+
+/// An app record that describes an extension helper (`*.appex` bundle or name).
+fn app_is_extension(a: AppFact) -> bool {
+    lower_str(a.bundle_path.clone()).contains(".appex".clone()) || lower_str(a.name.clone()).contains(".appex".clone())
+}
+
+/// A process whose executable or command sits inside a `*.appex` helper bundle.
+fn proc_is_extension(p: ProcFact) -> bool {
+    lower_str(proc_exe_path(p.clone())).contains(".appex".clone()) || lower_str(p.command.clone()).contains(".appex".clone())
 }
 
 // ---------------------------------------------------------------- report

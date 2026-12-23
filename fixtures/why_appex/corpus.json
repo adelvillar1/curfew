@@ -37,7 +37,7 @@
     {
       "name": "Notes", "bundle_path": "/System/Applications/Notes.app", "bundle_id": "com.apple.Notes", "version": "4.11",
       "last_used": 1797930000, "bundle_bytes": 2097152, "residue": [],
-      "running_pids": [699], "system": true, "package_manager": false, "protected_app": false
+      "running_pids": [699, 55853], "system": true, "package_manager": false, "protected_app": false
     },
     {
       "name": "Notes.SpotlightIndexExtension", "bundle_path": "/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex", "bundle_id": "com.apple.Notes.SpotlightIndexExtension", "version": "4.11",
@@ -47,7 +47,7 @@
     {
       "name": "Tailscale", "bundle_path": "/Applications/Tailscale.app", "bundle_id": "io.tailscale.ipn.macos", "version": "1.78.1",
       "last_used": 1797930000, "bundle_bytes": 4194304, "residue": [],
-      "running_pids": [696], "system": false, "package_manager": false, "protected_app": false
+      "running_pids": [696, 1063], "system": false, "package_manager": false, "protected_app": false
     },
     {
       "name": "Notes Sync", "bundle_path": "/Applications/Notes Sync.app", "bundle_id": "dev.owner.notessync", "version": "1.2",

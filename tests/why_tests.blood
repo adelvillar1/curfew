@@ -384,6 +384,45 @@ test "why app: running pids from the app record, else the bundle path in the pro
     }
 }
 
+fn appex_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load_file("fixtures/why_appex/corpus.json")?
+}
+
+test "why app: case-insensitive match, .appex helpers belong to the parent app (KI-36)" {
+    provide { std.sys.SystemFs } {
+        let c = appex_fixture()?
+        // exact parent app; the Spotlight extension helper is not Notes
+        let notes = curfew.model.why_app_match(c.clone(), "Notes".clone())
+        assert notes.found && notes.pids.len() == 1u64 && notes.pids[0] == 699u32
+        assert notes.note.contains("/System/Applications/Notes.app")
+        assert !notes.pids.contains(55853u32)
+        // case-insensitive on name, bundle id and bundle path
+        let lower = curfew.model.why_app_match(c.clone(), "notes".clone())
+        assert lower.pids.len() == 1u64 && lower.pids[0] == 699u32
+        let upper = curfew.model.why_app_match(c.clone(), "TAILSCALE".clone())
+        assert upper.pids.len() == 1u64 && upper.pids[0] == 696u32
+        assert !upper.pids.contains(1063u32)
+        let by_id = curfew.model.why_app_match(c.clone(), "IO.Tailscale.IPN.MacOS".clone())
+        assert by_id.pids.len() == 1u64 && by_id.pids[0] == 696u32
+        let by_path = curfew.model.why_app_match(c.clone(), "/applications/tailscale.app".clone())
+        assert by_path.pids.len() == 1u64 && by_path.pids[0] == 696u32
+        // an extension is still reachable when the target names it
+        let helper = curfew.model.why_app_match(c.clone(), "Notes.SpotlightIndexExtension".clone())
+        assert helper.found && helper.pids.len() == 1u64 && helper.pids[0] == 55853u32
+        // process-only helper (no app record): parent name finds nothing, the .appex target resolves
+        let solo = curfew.model.why_app_match(c.clone(), "Solo".clone())
+        assert !solo.found && solo.pids.len() == 0u64
+        let ext = curfew.model.why_app_match(c.clone(), "Ext.appex".clone())
+        assert ext.found && ext.pids.len() == 1u64 && ext.pids[0] == 812u32
+        // a substring naming two genuine apps stays ambiguous
+        let amb = curfew.model.why_app_match(c.clone(), "note".clone())
+        assert amb.pids.len() == 2u64 && amb.pids.contains(699u32) && amb.pids.contains(811u32)
+        // a process-path match without any app record, matched case-insensitively
+        let am = curfew.model.why_app_match(c, "activity monitor".clone())
+        assert am.pids.len() == 1u64 && am.pids[0] == 702u32
+    }
+}
+
 // ---- tree / short ----
 
 test "why tree: children carry source and warnings; --short carries ppid and parent_exited" {
