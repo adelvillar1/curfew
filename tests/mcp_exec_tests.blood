@@ -1,0 +1,1094 @@
+/// N3 MCP uninstall/restore tests: config edit adapters (YAML/TOML/JSON),
+/// backup 0600 + quarantine 0700, journal intent/outcome, shared-server
+/// selection, guards, SIGTERM runner stub, install-dir boundary, restore round
+/// trip + hash-changed refusal, failure rollback, secrets redaction, store
+/// isolation and the exit matrix.
+///
+/// Every test works on a TempDir home/store and the injected `SimMcpTools`
+/// runner: no real harness config is edited and no real process is signalled.
+namespace curfew.tests
+
+// ---------------------------------------------------------------- tiny fs helpers (TempDir only)
+
+fn mx_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+}
+
+fn mx_mkdir_all(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn mx_write(path: str, text: str) needs { std.sys.Fs } {
+    let p = curfew.exec.parent_of(path.clone())
+    if p.len() > 0u64 { mx_mkdir_all(p.clone()) }
+    let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn mx_write_mode(path: str, text: str, mode: u32) needs { std.sys.Fs } {
+    mx_write(path.clone(), text)
+    let fd_opt = try { std.Option<std.os.Fd>.Some(std.sys.Fs.open(path.clone(), std.sys.OpenHow.WriteOnly)?) } catch { std.sys.IoError { .. } => std.Option<std.os.Fd>.None }
+    match fd_opt {
+        .Some(fd) => {
+            let _ = try { std.sys.set_file_mode(fd, mode)?; true } catch { std.sys.IoError { .. } => false }
+            std.sys.Fs.close_quiet(move fd)
+        }
+        .None => ()
+    }
+}
+
+fn mx_append(path: str, line: str) needs { std.sys.Fs } {
+    let cur = mx_read(path.clone())
+    mx_write(path.clone(), "${cur}${line}".clone())
+}
+
+fn mx_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for l in mx_read(path).lines() {
+        let t = l.trim().clone()
+        if t.len() > 0u64 { out.push(t.clone()) }
+    }
+    out
+}
+
+fn mx_line_has(path: str, want: str) -> bool needs { std.sys.Fs } {
+    for l in mx_lines(path) { if l == want { return true } }
+    false
+}
+
+fn mx_exists(path: str) -> bool needs { std.sys.Fs } {
+    curfew.exec.lexists(path)
+}
+
+fn mx_mode(path: str) -> u64 needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(path.clone())? } catch { std.sys.IoError { .. } => return 0u64 }
+    (st.mode & 511u16).to_u64()
+}
+
+fn mx_chmod(path: str, mode: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/chmod".clone())
+    std.sys.arg(mut cmd, mode.clone())
+    std.sys.arg(mut cmd, path.clone())
+    let _ = try { std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+struct MxEnv {
+    base: str = ""
+    home: str = ""
+    sim: str = ""
+    store: curfew.exec.Store = curfew.exec.Store {}
+}
+
+fn mx_setup(base_in: str) -> MxEnv needs { std.sys.Fs } {
+    let base = curfew.exec.resolve_live(base_in.clone())
+    let e = MxEnv {
+        base: base.clone(), home: "${base}/home".clone(), sim: "${base}/sim".clone(),
+        store: curfew.exec.store_at("${base}/store".clone(), "${base}/home".clone()),
+    }
+    mx_mkdir_all(e.home.clone())
+    mx_mkdir_all(e.sim.clone())
+    mx_write("${e.sim}/ps.txt".clone(), "1 0 0 1200 10:00:00 0:00.00 Ss ?? ?? /sbin/launchd\n".clone())
+    mx_write("${e.sim}/procs.tsv".clone(), "".clone())
+    mx_write("${e.sim}/calls.txt".clone(), "".clone())
+    e
+}
+
+// ---- process rows (full ps text + the sim identity table) ----
+
+fn mx_add_proc(e: MxEnv, pid: u32, ppid: u32, rss_kb: u64, command: str) needs { std.sys.Fs } {
+    mx_append("${e.sim}/ps.txt".clone(), "${pid} ${ppid} 501 ${rss_kb} 00:10 0:01.00 S ?? 0 ${command}\n".clone())
+    mx_append("${e.sim}/procs.tsv".clone(), "${pid}\t${command}\n".clone())
+}
+
+fn mx_procs_remove(e: MxEnv, pid: str) needs { std.sys.Fs } {
+    let out = "".clone()
+    for l in mx_lines("${e.sim}/procs.tsv".clone()) {
+        let parts = l.split("\t")
+        if parts.len() >= 2u64 && parts[0].trim() == pid { continue }
+        out.push("${l}\n")
+    }
+    mx_write("${e.sim}/procs.tsv".clone(), out)
+}
+
+fn mx_proc_set(e: MxEnv, pid: str, command: str) needs { std.sys.Fs } {
+    mx_procs_remove(e.clone(), pid.clone())
+    mx_append("${e.sim}/procs.tsv".clone(), "${pid}\t${command}\n".clone())
+}
+
+fn mx_proc_command(sim_dir: str, pid: str) -> str needs { std.sys.Fs } {
+    for l in mx_lines("${sim_dir}/procs.tsv".clone()) {
+        let parts = l.split("\t")
+        if parts.len() >= 2u64 && parts[0].trim() == pid { return parts[1].clone() }
+    }
+    "".clone()
+}
+
+fn mx_marker(f: MxEnv, name: str, pid: str) needs { std.sys.Fs } {
+    mx_append("${f.sim}/${name}".clone(), "${pid}\n".clone())
+}
+
+// ---- simulated runner (no real ps/kill) ----
+
+fn mx_ok(stdout: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: true, code: 0u64, stdout: stdout.clone(), stderr: "".clone() }
+}
+
+fn mx_fail(code: u64, stderr: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: false, code, stdout: "".clone(), stderr: stderr.clone() }
+}
+
+priv layer SimMcpTools(sim_dir: str): curfew.exec.McpTools needs { std.sys.Fs } {
+    fn run(program: str, args: Vec<str>) -> curfew.exec.CmdOut {
+        mx_append("${sim_dir}/calls.txt".clone(), "${program} ${std.text.join(args.clone(), " ".clone())}\n".clone())
+        if program == "/bin/ps" {
+            if args.len() == 0u64 { return mx_fail(1u64, "sim ps: missing args".clone()) }
+            let pid = args[args.len() - 1u64].clone()
+            let cmd = mx_proc_command(sim_dir.clone(), pid.clone())
+            if cmd.len() == 0u64 { return mx_fail(1u64, "ps: no such process ${pid}".clone()) }
+            return mx_ok("${cmd}\n".clone())
+        }
+        if program == "/bin/kill" {
+            if args.len() < 2u64 { return mx_fail(1u64, "sim kill: missing signal/pid".clone()) }
+            let sig = args[0].clone()
+            let pid = args[1].clone()
+            if sig != "-TERM" { return mx_fail(1u64, "sim kill: only -TERM is allowed (a SIGKILL attempt is a test failure)".clone()) }
+            if mx_line_has("${sim_dir}/kill_fail.txt".clone(), pid.clone()) { return mx_fail(1u64, "simulated kill failure".clone()) }
+            if !mx_line_has("${sim_dir}/kill_ignore.txt".clone(), pid.clone()) {
+                // process exits on SIGTERM: remove it from the identity table
+                let out = "".clone()
+                for l in mx_lines("${sim_dir}/procs.tsv".clone()) {
+                    let parts = l.split("\t")
+                    if parts.len() >= 2u64 && parts[0].trim() == pid { continue }
+                    out.push("${l}\n")
+                }
+                mx_write("${sim_dir}/procs.tsv".clone(), out)
+            }
+            return mx_ok("".clone())
+        }
+        mx_fail(127u64, "sim: unsupported tool ${program}".clone())
+    }
+}
+
+fn mx_calls(e: MxEnv) -> Vec<str> needs { std.sys.Fs } {
+    mx_lines("${e.sim}/calls.txt".clone())
+}
+
+fn mx_any_call(e: MxEnv, needle: str) -> bool needs { std.sys.Fs } {
+    for c in mx_calls(e.clone()) { if c.contains(needle.clone()) { return true } }
+    false
+}
+
+fn mx_call_count(e: MxEnv, needle: str) -> u64 needs { std.sys.Fs } {
+    let n = 0u64
+    for c in mx_calls(e.clone()) { if c.contains(needle.clone()) { n += 1u64 } }
+    n
+}
+
+// ---- fixture configs (fake secrets only) ----
+
+fn mx_hermes_yaml(cmd: str, secret: str) -> str {
+    "# Hermes MCP config fixture (N3 tests) — fake secrets only\nmodel:\n  provider: fake\nmcp_servers:\n  pdfcraft:\n    command: ${cmd}\n    args:\n      - mcp\n      - --compact\n    env:\n      API_TOKEN: ${secret}\n    enabled: true\n  keep:\n    command: /usr/bin/true\n    args:\n      - keep\n    enabled: true\nweb:\n  enabled: true\n"
+}
+
+fn mx_codex_toml(cmd: str, secret: str) -> str {
+    "# Codex MCP config fixture (N3 tests) — fake secrets only\nmodel = \"fake\"\n\n[mcp_servers.pdfcraft]\ncommand = \"${cmd}\"\nargs = [\"mcp\", \"--compact\"]\nenv_vars = [\"FAKE_CODEX_ENV\"]\n\n[mcp_servers.pdfcraft.env]\nFAKE_CODEX_ENV = \"${secret}\"\n\n[mcp_servers.keep]\ncommand = \"/usr/bin/true\"\nargs = [\"keep\"]\n"
+}
+
+fn mx_omp_json(cmd: str, secret: str) -> str {
+    "{\n  \"theme\": \"night\",\n  \"mcpServers\": {\n    \"pdfcraft\": {\n      \"command\": \"${cmd}\",\n      \"args\": [\"mcp\", \"--compact\"],\n      \"env\": {\"API_TOKEN\": \"${secret}\"}\n    },\n    \"keep\": {\n      \"command\": \"/usr/bin/true\"\n    }\n  },\n  \"other\": [1, 2]\n}\n"
+}
+
+fn mx_hermes_path(e: MxEnv) -> str { "${e.home}/.hermes/config.yaml".clone() }
+fn mx_codex_path(e: MxEnv) -> str { "${e.home}/.codex/config.toml".clone() }
+fn mx_omp_path(e: MxEnv) -> str { "${e.home}/.omp/agent/mcp.json".clone() }
+
+fn mx_install_dir(e: MxEnv) -> str { "${e.home}/.local/share/pdfcraft-cli/0.22.0".clone() }
+fn mx_install_cmd(e: MxEnv) -> str { "${e.home}/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli".clone() }
+
+/// Lay down a user-local versioned install dir with two files.
+fn mx_make_install(e: MxEnv) -> str needs { std.sys.Fs } {
+    let dir = mx_install_dir(e.clone())
+    mx_write("${dir}/pdfcraft-cli".clone(), "#!/bin/sh\necho fake-pdfcraft\n".clone())
+    mx_write("${dir}/lib/data.txt".clone(), "0123456789012345678901234567890123456789\n".clone())
+    dir
+}
+
+fn mx_put_hermes(e: MxEnv, secret: str) needs { std.sys.Fs } {
+    mx_write_mode(mx_hermes_path(e.clone()), mx_hermes_yaml(mx_install_cmd(e.clone()), secret), 384u32)
+}
+
+fn mx_put_codex(e: MxEnv, secret: str) needs { std.sys.Fs } {
+    mx_write(mx_codex_path(e.clone()), mx_codex_toml(mx_install_cmd(e.clone()), secret))
+}
+
+fn mx_put_omp(e: MxEnv, secret: str) needs { std.sys.Fs } {
+    mx_write(mx_omp_path(e.clone()), mx_omp_json(mx_install_cmd(e.clone()), secret))
+}
+
+/// Shared fixture: install dir + dsh/hermes parents + two pdfcraft pids.
+fn mx_pdfcraft_env(base: str, codex: bool, omp: bool) -> MxEnv needs { std.sys.Fs } {
+    let e = mx_setup(base)
+    let dir = mx_make_install(e.clone())
+    let cmd = "${dir}/pdfcraft-cli".clone()
+    mx_put_hermes(e.clone(), "FAKE-SECRET-HERMES-123".clone())
+    if codex { mx_put_codex(e.clone(), "FAKE-SECRET-CODEX-456".clone()) }
+    if omp { mx_put_omp(e.clone(), "FAKE-SECRET-OMP-789".clone()) }
+    mx_add_proc(e.clone(), 1316u32, 1u32, 300000u64, "/opt/homebrew/bin/node ${e.home}/Projects/deepseek-harness-main/apps/cli/lib/bin.js web --port 57801".clone())
+    mx_add_proc(e.clone(), 87724u32, 1u32, 90000u64, "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/tools/python3 -P -c import os,sys".clone())
+    mx_add_proc(e.clone(), 1423u32, 1316u32, 3744u64, "${cmd} mcp --compact --automation-read-root ${e.home}/Documents".clone())
+    mx_add_proc(e.clone(), 87750u32, 87724u32, 3984u64, "${cmd} mcp --compact".clone())
+    e
+}
+
+fn mx_capture(e: MxEnv) -> curfew.model.McpCapture needs { std.sys.Fs } {
+    mx_capture_pwd(e.clone(), "".clone())
+}
+
+fn mx_capture_pwd(e: MxEnv, pwd: str) -> curfew.model.McpCapture needs { std.sys.Fs } {
+    curfew.scan.collect_mcp_inputs(e.home.clone(), pwd, 501u32, 1797940800u64, "curfew-fixture-mac".clone(),
+        mx_read("${e.sim}/ps.txt".clone()), mx_read("${e.sim}/launchctl_list.txt".clone()))
+}
+
+fn mx_req(server: str, from: Vec<str>, all: bool, stop: bool, qi: bool) -> curfew.exec.McpUninstallReq {
+    curfew.exec.McpUninstallReq { server: server.clone(), from: from.clone(), all, stop, quarantine_install: qi }
+}
+
+fn mx_has(xs: Vec<str>, needle: str) -> bool {
+    for x in xs { if x.contains(needle.clone()) { return true } }
+    false
+}
+
+fn mx_journal(store: curfew.exec.Store) -> curfew.exec.JournalLoad needs { std.sys.Fs } {
+    curfew.exec.load_journal(store)
+}
+
+fn mx_dir_count(path: str) -> u64 needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(path.clone())? } catch { std.sys.IoError { .. } => return 0u64 }
+    entries.len()
+}
+
+fn mx_qdir_of(doc: curfew.exec.McpActionDoc) -> str {
+    // .../mcp-quarantine/<date>/<qid>/configs/<file> -> .../<qid>
+    if doc.backups.len() == 0u64 { return "".clone() }
+    let cfg_dir = curfew.exec.parent_of(doc.backups[0].backup.clone())
+    curfew.exec.parent_of(cfg_dir)
+}
+
+// ================================================================ 1. edit adapters
+
+test "mcp edit adapters: YAML/TOML/JSON remove only the named entry; unrelated entries, comments and formatting survive" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        // ---- Hermes YAML ----
+        let yaml = "# top comment\nmodel:\n  provider: fake\nmcp_servers:\n  pdfcraft:\n    command: /usr/bin/true\n    args:\n      - mcp\n      - --compact\n    env:\n      API_TOKEN: FAKE-SECRET-1\n    enabled: true\n  keep:\n    command: /usr/bin/true\n    args:\n      - keep\n    enabled: true\n# trailing comment\nweb:\n  enabled: true\n"
+        let ed = curfew.scan.mcp_edit_remove("hermes".clone(), yaml.clone(), "pdfcraft".clone())
+        assert ed.ok
+        assert !ed.text.contains("pdfcraft") && !ed.text.contains("API_TOKEN")
+        assert ed.text.contains("# top comment") && ed.text.contains("model:\n  provider: fake")
+        assert ed.text.contains("  keep:\n    command: /usr/bin/true\n    args:\n      - keep\n    enabled: true")
+        assert ed.text.contains("# trailing comment") && ed.text.contains("web:\n  enabled: true")
+        assert ed.removed_lines == 8u64
+        let (v, why) = curfew.scan.mcp_edit_validate("hermes".clone(), yaml.clone(), ed.text.clone(), "pdfcraft".clone())
+        assert v && why == ""
+        // removing the last entry keeps the section and the file tail
+        let ed2 = curfew.scan.mcp_edit_remove("hermes".clone(), yaml.clone(), "keep".clone())
+        assert ed2.ok && ed2.text.contains("pdfcraft:") && !ed2.text.contains("keep:") && ed2.text.contains("web:\n  enabled: true")
+        assert curfew.scan.mcp_edit_validate("hermes".clone(), yaml.clone(), ed2.text.clone(), "keep".clone()).0
+        // missing entry / missing section / DSH have no adapter (never guess)
+        assert !curfew.scan.mcp_edit_remove("hermes".clone(), yaml.clone(), "nope".clone()).ok
+        assert !curfew.scan.mcp_edit_remove("hermes".clone(), "model:\n  a: b\n".clone(), "x".clone()).ok
+        let dsh = curfew.scan.mcp_edit_remove("dsh".clone(), yaml.clone(), "pdfcraft".clone())
+        assert !dsh.ok && dsh.reason.contains("no edit adapter")
+
+        // ---- Codex TOML (entry + its nested sub-tables) ----
+        let toml = "# codex fixture\nmodel = \"fake\"\n\n[mcp_servers.pdfcraft]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\nenv_vars = [\"FAKE_CODEX\"]\n\n[mcp_servers.pdfcraft.env]\nFAKE_CODEX = \"***\"\n\n[mcp_servers.keep]\ncommand = \"/usr/bin/true\"\nargs = [\"keep\"]\n\n[other]\nkey = 1\n"
+        let td = curfew.scan.mcp_edit_remove("codex".clone(), toml.clone(), "pdfcraft".clone())
+        assert td.ok
+        assert !td.text.contains("pdfcraft") && !td.text.contains("FAKE_CODEX")
+        assert td.text.contains("# codex fixture\nmodel = \"fake\"")
+        assert td.text.contains("[mcp_servers.keep]\ncommand = \"/usr/bin/true\"\nargs = [\"keep\"]")
+        assert td.text.contains("[other]\nkey = 1")
+        assert curfew.scan.mcp_edit_validate("codex".clone(), toml.clone(), td.text.clone(), "pdfcraft".clone()).0
+        // keeping the sub-table but deleting a different entry is exact too
+        let td2 = curfew.scan.mcp_edit_remove("codex".clone(), toml.clone(), "keep".clone())
+        assert td2.ok && td2.text.contains("[mcp_servers.pdfcraft]") && td2.text.contains("[mcp_servers.pdfcraft.env]") && !td2.text.contains("keep")
+        assert curfew.scan.mcp_edit_validate("codex".clone(), toml.clone(), td2.text.clone(), "keep".clone()).0
+        assert !curfew.scan.mcp_edit_remove("codex".clone(), toml.clone(), "nope".clone()).ok
+
+        // ---- JSON (Claude/omp/ZCode root mcpServers, OpenCode root mcp) ----
+        let js = "{\n  \"theme\": \"night\",\n  \"mcpServers\": {\n    \"pdfcraft\": {\n      \"command\": \"/usr/bin/true\",\n      \"args\": [\"mcp\", \"--compact\"]\n    },\n    \"keep\": {\n      \"command\": \"/usr/bin/true\"\n    }\n  },\n  \"other\": [1, 2]\n}\n"
+        let j1 = curfew.scan.mcp_edit_remove("claude".clone(), js.clone(), "pdfcraft".clone())
+        assert j1.ok
+        assert !j1.text.contains("pdfcraft") && j1.text.contains("\"keep\"")
+        assert j1.text.contains("\"theme\": \"night\"") && j1.text.contains("\"other\": [1, 2]")
+        // formatting/indentation of the remaining member is untouched
+        assert j1.text.contains("  \"mcpServers\": {\n    \"keep\": {")
+        assert curfew.scan.mcp_edit_validate("claude".clone(), js.clone(), j1.text.clone(), "pdfcraft".clone()).0
+        let j2 = curfew.scan.mcp_edit_remove("omp".clone(), js.clone(), "keep".clone())
+        assert j2.ok && j2.text.contains("\"pdfcraft\"") && !j2.text.contains("keep")
+        assert j2.text.contains("\"theme\": \"night\"") && j2.text.contains("\"other\": [1, 2]")
+        assert curfew.scan.mcp_edit_validate("omp".clone(), js.clone(), j2.text.clone(), "keep".clone()).0
+        // OpenCode root key is `mcp`
+        let oc = "{\"mcp\":{\"railway\":{\"type\":\"local\",\"command\":[\"railway\",\"mcp\"]}},\"theme\":\"night\"}\n"
+        let j3 = curfew.scan.mcp_edit_remove("opencode".clone(), oc.clone(), "railway".clone())
+        assert j3.ok && j3.text == "{\"mcp\":{},\"theme\":\"night\"}\n"
+        assert curfew.scan.mcp_edit_validate("opencode".clone(), oc.clone(), j3.text.clone(), "railway".clone()).0
+        // entry not found / root key absent / malformed input never guess
+        assert !curfew.scan.mcp_edit_remove("claude".clone(), js.clone(), "nope".clone()).ok
+        assert !curfew.scan.mcp_edit_remove("claude".clone(), "{\"theme\": \"night\"}\n".clone(), "x".clone()).ok
+        let bad = curfew.scan.mcp_edit_remove("claude".clone(), "{\"mcpServers\": {\"x\": \"unterminated\n".clone(), "x".clone())
+        if bad.ok { assert !curfew.scan.mcp_edit_validate("claude".clone(), "{\"mcpServers\": {\"x\": \"unterminated\n".clone(), bad.text.clone(), "x".clone()).0 }
+        let (ok_b, _why_b) = curfew.scan.mcp_edit_validate("claude".clone(), "{not json".clone(), "{not json".clone(), "x".clone())
+        assert !ok_b
+        // the before/after comparison catches a wrong edit: replacing the whole document fails
+        let (ok_w, why_w) = curfew.scan.mcp_edit_validate("hermes".clone(), yaml.clone(), "model:\n  provider: fake\nmcp_servers:\n".clone(), "pdfcraft".clone())
+        assert !ok_w && why_w.len() > 0u64
+    }
+}
+
+// ================================================================ 2. dry-run preview
+
+test "mcp uninstall dry-run: exact configs, backups, pids, install dir, shared warning; no journal, no write, no signal" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-dry")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let cap = mx_capture(e.clone())
+        let req = mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false)
+        let doc = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), req.clone())
+        assert !doc.refused && doc.ok && doc.mode == "dry-run" && doc.result == "preview" && !doc.verified
+        assert doc.action == "Uninstall" && doc.server == "pdfcraft" && doc.status == "In use" && doc.rule == "mcp.in_use"
+        assert doc.harnesses == ["hermes".clone()]
+        assert doc.config_paths == [mx_hermes_path(e.clone())]
+        assert doc.backups.len() == 1u64
+        let b = doc.backups[0].clone()
+        assert b.harness == "hermes" && b.path == mx_hermes_path(e.clone())
+        assert b.backup.contains("mcp-quarantine") && b.backup.contains("configs/0_config.yaml")
+        assert b.pre_hash == curfew.exec.cmd_hash(mx_read(mx_hermes_path(e.clone())))
+        assert b.post_hash.len() == 16u64 && b.post_hash != b.pre_hash
+        assert b.mode == 384u64 && b.bytes > 0u64
+        // hermes pid selected, dsh pid not
+        assert doc.pids == [87750u32] && doc.processes.len() == 1u64
+        assert doc.processes[0].harness == "hermes" && doc.processes[0].command_hash.len() == 16u64
+        assert !doc.processes[0].signalled && !doc.processes[0].exited
+        // install dir preview (versioned user-local dir, opt-in flag off)
+        assert doc.install_dir == mx_install_dir(e.clone())
+        assert doc.install_bytes == curfew.exec.tree_bytes(mx_install_dir(e.clone()))
+        assert doc.install_source == "user-local (~/.local/share/pdfcraft-cli)" && !doc.install_quarantine
+        // shared warning names the harnesses that are left untouched
+        assert mx_has(doc.warnings.clone(), "shared by codex, dsh, hermes")
+        assert mx_has(doc.warnings.clone(), "leaves codex, dsh untouched")
+        assert mx_has(doc.notes.clone(), "dsh also runs this server")
+        assert mx_has(doc.notes.clone(), "new session in hermes")
+        assert mx_has(doc.notes.clone(), "no SIGKILL")
+        assert mx_has(doc.commands.clone(), "/bin/kill -TERM 87750")
+        assert mx_has(doc.commands.clone(), "remove entry 'pdfcraft'")
+        assert doc.reversible && doc.reversible_by.contains("curfew mcp restore")
+        // --quarantine-install previews the move too
+        let docq = curfew.exec.mcp_uninstall_plan(mx_capture(e.clone()), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, true))
+        assert docq.ok && docq.install_quarantine && mx_has(docq.commands.clone(), "move ${mx_install_dir(e.clone())}")
+        assert mx_has(docq.warnings.clone(), "MOVED (never deleted)")
+        // dry-run wrote nothing and ran no tool
+        assert !mx_exists(curfew.exec.journal_path(e.store.clone()))
+        assert !mx_exists("${e.store.root}/mcp-quarantine".clone())
+        assert mx_calls(e.clone()).len() == 0u64
+        // JSON round trip + renderer
+        let js = std.json.encode(doc.clone())
+        let dec = std.json.decode<curfew.exec.McpActionDoc>(js.clone())?
+        assert std.json.encode(dec.clone()) == js
+        assert js.contains("\"Result\":\"preview\"") && js.contains("\"InstallDir\":\"${mx_install_dir(e.clone())}\"")
+        assert js.contains("\"Action\":\"Uninstall\"") && js.contains("\"JournalID\":\"\"") && js.contains("\"QID\":\"\"")
+        let lines = curfew.cli.render_mcp_action(doc.clone())
+        let text = std.text.join(lines.clone(), "\n".clone())
+        assert text.contains("mcp uninstall: pdfcraft — dry-run") && text.contains("dry-run: no journal written")
+        assert text.contains("curfew mcp restore") && text.contains("mode 0600")
+        assert curfew.exec.mcp_action_exit_code(doc) == 0u8
+    }
+}
+
+// ================================================================ 3. apply (single harness)
+
+test "mcp uninstall apply: backup 0600, 0700 quarantine, config edit, journal intent+outcome, SIGTERM, verify" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-apply")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let hermes_before = mx_read(mx_hermes_path(e.clone()))
+        let codex_before = mx_read(mx_codex_path(e.clone()))
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.mode == "applied" && doc.ok && doc.verified && doc.result == "uninstalled"
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 0u8
+            assert doc.qid.len() > 0u64 && doc.journal_id == "mcp:uninstall:${doc.qid}"
+            // ---- config edited: only the named entry is gone, mode kept ----
+            let hermes_after = mx_read(mx_hermes_path(e.clone()))
+            assert !hermes_after.contains("pdfcraft") && !hermes_after.contains("FAKE-SECRET-HERMES-123")
+            assert hermes_after.contains("  keep:\n    command: /usr/bin/true") && hermes_after.contains("# Hermes MCP config fixture")
+            assert hermes_after.contains("model:\n  provider: fake") && hermes_after.contains("web:\n  enabled: true")
+            assert curfew.exec.cmd_hash(hermes_after.clone()) == doc.backups[0].post_hash
+            assert doc.backups[0].pre_hash == curfew.exec.cmd_hash(hermes_before.clone())
+            assert mx_mode(mx_hermes_path(e.clone())) == 384u64
+            // codex config (not selected) is untouched byte for byte
+            assert mx_read(mx_codex_path(e.clone())) == codex_before
+            // ---- backup: whole file, 0600, in a 0700 quarantine dir ----
+            let qdir = mx_qdir_of(doc.clone())
+            assert qdir.contains("mcp-quarantine") && qdir.contains(doc.qid.clone())
+            assert mx_mode(qdir.clone()) == 448u64
+            assert mx_mode("${qdir}/configs".clone()) == 448u64
+            let backup = doc.backups[0].backup.clone()
+            assert mx_exists(backup.clone()) && mx_mode(backup.clone()) == 384u64
+            let backup_text = mx_read(backup.clone())
+            assert backup_text == hermes_before
+            assert backup_text.contains("FAKE-SECRET-HERMES-123") // real whole-file copy (never printed)
+            assert mx_mode("${qdir}/mcp.json".clone()) == 384u64
+            let meta_text = mx_read("${qdir}/mcp.json".clone())
+            assert meta_text.contains(mx_hermes_path(e.clone())) && meta_text.contains(doc.backups[0].post_hash.clone())
+            assert !meta_text.contains("FAKE") && !meta_text.contains("API_TOKEN")
+            // ---- journal: intent then outcome, balanced ----
+            let jl = mx_journal(e.store.clone())
+            assert jl.ok && jl.records.len() == 2u64
+            assert jl.records[0].kind == "intent" && jl.records[0].action == "McpUninstall" && jl.records[0].entry_id == doc.journal_id
+            assert jl.records[1].kind == "outcome" && jl.records[1].result == "uninstalled" && jl.records[1].verified
+            assert jl.records[1].seq == 2u64 && curfew.exec.journal_balanced(jl.records.clone())
+            let journal_text = mx_read(curfew.exec.journal_path(e.store.clone()))
+            assert !journal_text.contains("FAKE") && !journal_text.contains("API_TOKEN")
+            // ---- process: identity check then -TERM only; only the hermes pid ----
+            assert mx_any_call(e.clone(), "/bin/ps -ww -o command= -p 87750")
+            assert mx_any_call(e.clone(), "/bin/kill -TERM 87750")
+            assert mx_call_count(e.clone(), "kill") == 1u64
+            assert !mx_any_call(e.clone(), "kill -TERM 1423") && !mx_any_call(e.clone(), "kill -KILL") && !mx_any_call(e.clone(), "kill -9")
+            assert doc.processes[0].pid == 87750u32 && doc.processes[0].signalled && doc.processes[0].exited
+            // dsh pid and the stray codex path are untouched
+            assert mx_proc_command(e.sim.clone(), "1423".clone()).len() > 0u64
+            // ---- JSON never carries secrets or config bytes ----
+            let js = std.json.encode(doc.clone())
+            assert !js.contains("FAKE") && !js.contains("API_TOKEN") && !js.contains("keep:\n")
+            assert js.contains("\"Result\":\"uninstalled\"") && js.contains("\"Verified\":true")
+            assert js.contains("\"QID\":\"${doc.qid}\"") && js.contains("\"Backups\":[")
+            assert !js.contains("#!/bin/sh")
+            // renderer output carries no secrets
+            let out = std.text.join(curfew.cli.render_mcp_action(doc.clone()), "\n".clone())
+            assert out.contains("mcp uninstall: pdfcraft — applied: uninstalled") && out.contains("applied: uninstalled")
+            assert out.contains("journal: ${curfew.exec.journal_path(e.store.clone())}")
+            assert !out.contains("FAKE") && !out.contains("API_TOKEN")
+        }
+    }
+}
+
+// ================================================================ 4. shared server selection
+
+test "mcp uninstall shared server: --from selects one config + its pid; --all removes every referencing config; missing selector refuses" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        // ---- refusals (no mutation) ----
+        let td = std.r#test.TempDir.with_prefix("n3-shared")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, true)
+        let cap = mx_capture(e.clone())
+        let no_sel = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, false))
+        assert no_sel.refused && no_sel.refusal == "refused:select-harness"
+        assert no_sel.reason.contains("codex, dsh, hermes, omp")
+        assert curfew.exec.mcp_action_exit_code(no_sel) == 4u8
+        let from_dsh = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["dsh".clone()], false, false, false))
+        assert from_dsh.refused && from_dsh.refusal == "refused:config-readonly" && from_dsh.reason.contains("read-only/manual")
+        assert curfew.exec.mcp_action_exit_code(from_dsh) == 4u8
+        let from_claude = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["claude".clone()], false, false, false))
+        assert from_claude.refused && from_claude.refusal == "refused:harness-not-referencing"
+        let from_bogus = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["bogus".clone()], false, false, false))
+        assert from_bogus.refused && from_bogus.refusal == "refused:unknown-harness"
+        assert !mx_exists(curfew.exec.journal_path(e.store.clone()))
+        assert mx_calls(e.clone()).len() == 0u64
+
+        // ---- --from hermes: only the Hermes config + Hermes pid ----
+        let codex_before = mx_read(mx_codex_path(e.clone()))
+        let omp_before = mx_read(mx_omp_path(e.clone()))
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(mx_capture(e.clone()), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled" && doc.harnesses == ["hermes".clone()]
+            assert !mx_read(mx_hermes_path(e.clone())).contains("pdfcraft")
+            assert mx_read(mx_codex_path(e.clone())) == codex_before
+            assert mx_read(mx_omp_path(e.clone())) == omp_before
+            assert doc.backups.len() == 1u64 && doc.config_paths.len() == 1u64
+            // only the hermes pid is signalled; the dsh pid keeps running
+            assert doc.pids == [87750u32] && doc.processes[0].harness == "hermes"
+            assert mx_any_call(e.clone(), "kill -TERM 87750") && !mx_any_call(e.clone(), "kill -TERM 1423")
+            assert mx_proc_command(e.sim.clone(), "1423".clone()).len() > 0u64
+            assert mx_has(doc.notes.clone(), "dsh also runs this server under its web parent pid(s) 1423")
+        }
+
+        // ---- --all in a fresh env: every referencing config, only hermes pid ----
+        let e2 = mx_pdfcraft_env("${e.base}/all".clone(), true, true)
+        provide { SimMcpTools(e2.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(mx_capture(e2.clone()), e2.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled"
+            assert doc.harnesses == ["codex".clone(), "hermes".clone(), "omp".clone()]
+            assert doc.backups.len() == 3u64 && doc.config_paths.len() == 3u64
+            assert !mx_read(mx_hermes_path(e2.clone())).contains("pdfcraft")
+            assert !mx_read(mx_codex_path(e2.clone())).contains("pdfcraft")
+            assert !mx_read(mx_omp_path(e2.clone())).contains("pdfcraft")
+            // other entries and unrelated keys survive in all three
+            assert mx_read(mx_hermes_path(e2.clone())).contains("  keep:") && mx_read(mx_hermes_path(e2.clone())).contains("web:\n  enabled: true")
+            assert mx_read(mx_codex_path(e2.clone())).contains("[mcp_servers.keep]") && !mx_read(mx_codex_path(e2.clone())).contains("mcp_servers.pdfcraft.env")
+            let omp_after = mx_read(mx_omp_path(e2.clone()))
+            assert omp_after.contains("\"theme\": \"night\"") && omp_after.contains("\"keep\"") && omp_after.contains("\"other\": [1, 2]")
+            // no codex/omp pid exists, the dsh pid is observed only: only hermes pid is signalled
+            assert doc.pids == [87750u32] && mx_call_count(e2.clone(), "kill") == 1u64
+            assert mx_proc_command(e2.sim.clone(), "1423".clone()).len() > 0u64
+            // three backups, all 0600 inside the 0700 quarantine dir
+            let qdir = mx_qdir_of(doc.clone())
+            assert mx_mode(qdir.clone()) == 448u64 && mx_dir_count("${qdir}/configs".clone()) == 3u64
+            for b in doc.backups.clone() { assert mx_mode(b.backup.clone()) == 384u64 }
+            assert mx_has(doc.warnings.clone(), "shared by codex, dsh, hermes, omp — removing from codex, hermes, omp leaves dsh untouched")
+        }
+    }
+}
+
+// ================================================================ 5. guards
+
+test "mcp uninstall guards: app-managed bridge/Open Design, project config, symlink config, non-regular config" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-guards")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_setup(td.path())
+        // launchd bridge + app-managed Open Design (ps + launchctl list rows)
+        mx_add_proc(e.clone(), 1137u32, 1u32, 1000u64, "/opt/homebrew/bin/node ${e.home}/Projects/dsh-salvage/bridge/bridge-mcp.mjs".clone())
+        mx_add_proc(e.clone(), 66813u32, 1u32, 3000u64, "/Applications/Open Design.app/Contents/MacOS/Open Design --headless --od-mcp-managed".clone())
+        mx_write("${e.sim}/launchctl_list.txt".clone(), "PID\tStatus\tLabel\n1137\t0\tdev.dsh.bridge\n66813\t0\tapplication.io.open-design.desktop.428227193\n".clone())
+        // a project .mcp.json for claude (pwd = project dir) and a symlinked omp config
+        let project = "${e.base}/project".clone()
+        mx_write("${project}/.mcp.json".clone(), "{\"mcpServers\": {\"proj\": {\"command\": \"/usr/bin/true\"}}}\n".clone())
+        mx_mkdir_all("${e.home}/.omp/agent".clone())
+        mx_write("${e.base}/elsewhere.json".clone(), "{\"mcpServers\": {\"ompone\": {\"command\": \"/usr/bin/true\"}}}\n".clone())
+        let _ = try { std.sys.Fs.symlink("${e.base}/elsewhere.json".clone(), "${e.home}/.omp/agent/mcp.json".clone())?; true } catch { std.sys.IoError { .. } => false }
+        // a directory where a config file is expected
+        mx_mkdir_all("${e.home}/.zcode/cli/config.json".clone())
+        let cap = mx_capture_pwd(e.clone(), project.clone())
+        let store = e.store.clone()
+
+        let bridge = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), mx_req("bridge".clone(), Vec.new<str>(), false, false, false))
+        assert bridge.refused && bridge.refusal == "refused:app-managed" && bridge.reason.contains("launchd")
+        assert curfew.exec.mcp_action_exit_code(bridge) == 4u8
+        let bridge_stop = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), mx_req("bridge".clone(), Vec.new<str>(), false, true, false))
+        assert bridge_stop.refused && bridge_stop.refusal == "refused:app-managed"
+        let od = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), mx_req("open-design".clone(), Vec.new<str>(), true, false, false))
+        assert od.refused && od.refusal == "refused:app-managed" && od.reason.contains("app-managed")
+        // project config: claude-only entry in a project .mcp.json is never edited
+        let proj = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), mx_req("proj".clone(), Vec.new<str>(), true, false, false))
+        assert proj.refused && proj.refusal == "refused:unsupported-config" && proj.reason.contains("outside the user home")
+        assert curfew.exec.mcp_action_exit_code(proj) == 4u8
+        // symlinked config path fails closed
+        let sym = curfew.exec.mcp_uninstall_plan(cap.clone(), store.clone(), mx_req("ompone".clone(), Vec.new<str>(), true, false, false))
+        assert sym.refused && sym.refusal == "refused:path-escape" && sym.reason.contains("symlink")
+        // no journal, no write, no signal for any refusal
+        assert !mx_exists(curfew.exec.journal_path(store.clone()))
+        assert mx_calls(e.clone()).len() == 0u64
+        assert mx_read("${project}/.mcp.json".clone()).contains("proj")
+        assert mx_read("${e.base}/elsewhere.json".clone()).contains("ompone")
+    }
+}
+
+// ================================================================ 6. claude JSON config end to end
+
+test "mcp uninstall claude JSON config: .claude.json mcpServers entry removed, other keys kept, no pids, no tools" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-claude")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_setup(td.path())
+        let claude = "${e.home}/.claude.json".clone()
+        let cfg = "{\n  \"numStartups\": 12,\n  \"mcpServers\": {\n    \"tinyfish\": {\n      \"type\": \"http\",\n      \"url\": \"https://agent.tinyfish.ai/v1/mcp?api_key=FAKE-CLAUDE-TOKEN\"\n    },\n    \"keep\": {\n      \"command\": \"/usr/bin/true\"\n    }\n  },\n  \"tips\": [\"a\", \"b\"]\n}\n"
+        mx_write_mode(claude.clone(), cfg.clone(), 420u32)
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("tinyfish".clone(), Vec.new<str>(), false, false, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled" && doc.harnesses == ["claude".clone()]
+            assert doc.status == "Remote idle" && doc.pids.len() == 0u64 && doc.processes.len() == 0u64
+            assert mx_call_count(e.clone(), "kill") == 0u64 && mx_call_count(e.clone(), "ps") == 0u64
+            let after = mx_read(claude.clone())
+            assert !after.contains("tinyfish") && !after.contains("FAKE-CLAUDE-TOKEN")
+            assert after.contains("\"numStartups\": 12") && after.contains("\"tips\": [\"a\", \"b\"]") && after.contains("\"keep\"")
+            assert mx_mode(claude.clone()) == 420u64 // original mode preserved (0644)
+            assert curfew.exec.cmd_hash(after.clone()) == doc.backups[0].post_hash
+            assert doc.reversible && doc.reversible_by.contains("curfew mcp restore")
+            // restore brings the exact original bytes back, token included
+            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), doc.qid.clone())
+            assert rr.ok && rr.verified && rr.result == "restored"
+            assert mx_read(claude.clone()) == cfg
+            assert mx_mode(claude.clone()) == 420u64
+        }
+    }
+}
+
+// ================================================================ 7. orphan stop only
+
+test "mcp uninstall orphan: --stop only for a verified Orphaned server; no config, not reversible; --stop on other servers refuses" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-orphan")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_setup(td.path())
+        // orphan: running mcp script, parent is launchd, no config, no owner
+        mx_add_proc(e.clone(), 9000u32, 1u32, 4096u64, "/opt/homebrew/bin/node ${e.home}/.local/bin/loop-mcp.mjs".clone())
+        // dsh-observed server with no config (read-only/manual, NOT orphaned)
+        mx_add_proc(e.clone(), 1316u32, 1u32, 300000u64, "/opt/homebrew/bin/node ${e.home}/Projects/deepseek-harness-main/apps/cli/lib/bin.js web --port 57801".clone())
+        mx_add_proc(e.clone(), 1416u32, 1316u32, 3472u64, "/opt/homebrew/bin/python3.15 -u ${e.home}/Projects/fleet/services/blend1/service/mcp_server.py".clone())
+        let cap = mx_capture(e.clone())
+        // without --stop the orphan cannot be uninstalled
+        let noflag = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("loop".clone(), Vec.new<str>(), false, false, false))
+        assert noflag.refused && noflag.refusal == "refused:no-config" && noflag.reason.contains("--stop")
+        assert curfew.exec.mcp_action_exit_code(noflag) == 4u8
+        // --stop on a non-orphan (dsh-observed, no editable config) refuses
+        let dsh = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("blend1".clone(), Vec.new<str>(), false, true, false))
+        assert dsh.refused && dsh.refusal == "refused:config-readonly"
+        // --stop preview for the orphan
+        let prev = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("loop".clone(), Vec.new<str>(), false, true, false))
+        assert !prev.refused && prev.ok && prev.result == "preview"
+        assert prev.pids == [9000u32] && prev.backups.len() == 0u64 && prev.config_paths.len() == 0u64
+        assert !prev.reversible && prev.reversible_by.contains("not reversible")
+        assert mx_has(prev.warnings.clone(), "orphaned process stop only")
+        assert mx_has(prev.commands.clone(), "/bin/kill -TERM 9000")
+        assert curfew.exec.mcp_action_exit_code(prev) == 0u8
+        // apply: config untouched, only the orphan signalled
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("loop".clone(), Vec.new<str>(), false, true, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled"
+            assert doc.processes[0].pid == 9000u32 && doc.processes[0].signalled && doc.processes[0].exited
+            assert mx_any_call(e.clone(), "kill -TERM 9000") && mx_call_count(e.clone(), "kill") == 1u64
+            assert mx_proc_command(e.sim.clone(), "1416".clone()).len() > 0u64
+            let jl = mx_journal(e.store.clone())
+            assert jl.ok && jl.records.len() == 2u64 && jl.records[0].action == "McpUninstall" && jl.records[1].result == "uninstalled"
+            assert doc.qid.len() > 0u64
+            // nothing to restore: the journal record exists but no config backup was made
+            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), doc.qid.clone())
+            assert !rr.ok && rr.result == "failed:missing-quarantine"
+            assert curfew.exec.mcp_action_exit_code(rr.clone()) == 5u8
+        }
+    }
+}
+
+// ================================================================ 8. pid identity + SIGTERM outcomes
+
+test "mcp pid identity: mismatch sends no signal; already-gone pid is fine; kill failure and still-running are partial" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        // ---- identity mismatch (pid reused after the capture) ----
+        let td = std.r#test.TempDir.with_prefix("n3-ident")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), false, false)
+        let cap = mx_capture(e.clone())
+        mx_proc_set(e.clone(), "87750".clone(), "/usr/bin/true something-else --reused-pid".clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.result == "partial:pid-identity" && !doc.verified && !doc.ok
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 1u8
+            assert mx_call_count(e.clone(), "kill") == 0u64
+            assert mx_any_call(e.clone(), "/bin/ps -ww -o command= -p 87750")
+            assert mx_has(doc.errors.clone(), "identity mismatch") && mx_has(doc.errors.clone(), "not signalled")
+            assert !doc.processes[0].signalled && !doc.processes[0].exited
+            assert mx_proc_command(e.sim.clone(), "87750".clone()).len() > 0u64
+            // the config edit still happened and is verified before the partial stop
+            assert !mx_read(mx_hermes_path(e.clone())).contains("pdfcraft")
+        }
+
+        // ---- already gone before signalling ----
+        let e2 = mx_pdfcraft_env("${e.base}/gone".clone(), false, false)
+        let cap2 = mx_capture(e2.clone())
+        mx_procs_remove(e2.clone(), "87750".clone())
+        provide { SimMcpTools(e2.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap2.clone(), e2.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled"
+            assert mx_call_count(e2.clone(), "kill") == 0u64
+            assert mx_has(doc.notes.clone(), "already gone before signalling")
+            assert doc.processes[0].exited && !doc.processes[0].signalled
+        }
+
+        // ---- kill failure (pid stays) ----
+        let e3 = mx_pdfcraft_env("${e.base}/kfail".clone(), false, false)
+        let cap3 = mx_capture(e3.clone())
+        mx_marker(e3.clone(), "kill_fail.txt".clone(), "87750".clone())
+        provide { SimMcpTools(e3.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap3.clone(), e3.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.result == "partial:kill-failed" && !doc.ok && !doc.verified
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 1u8
+            assert mx_has(doc.errors.clone(), "kill -TERM 87750 failed")
+            assert mx_proc_command(e3.sim.clone(), "87750".clone()).len() > 0u64
+        }
+
+        // ---- SIGTERM ignored: bounded 5 s wait, partial:still-running, no SIGKILL ----
+        let e4 = mx_pdfcraft_env("${e.base}/still".clone(), false, false)
+        let cap4 = mx_capture(e4.clone())
+        mx_marker(e4.clone(), "kill_ignore.txt".clone(), "87750".clone())
+        provide { SimMcpTools(e4.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap4.clone(), e4.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert doc.result == "partial:still-running" && !doc.ok && !doc.verified
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 1u8
+            assert doc.processes[0].signalled && !doc.processes[0].exited
+            assert mx_has(doc.warnings.clone(), "still running after SIGTERM")
+            assert mx_has(doc.warnings.clone(), "no SIGKILL is sent")
+            // one -TERM only; the bounded wait polled ps at most 11 times
+            assert mx_call_count(e4.clone(), "/bin/kill -TERM 87750") == 1u64
+            assert mx_call_count(e4.clone(), "kill") == 1u64
+            let ps_n = mx_call_count(e4.clone(), "/bin/ps -ww -o command= -p 87750")
+            assert ps_n <= 11u64 && ps_n >= 2u64
+            assert mx_proc_command(e4.sim.clone(), "87750".clone()).len() > 0u64
+            // the journal records the partial outcome
+            let jl = mx_journal(e4.store.clone())
+            assert jl.records[1].result == "partial:still-running" && !jl.records[1].verified
+        }
+    }
+}
+
+// ================================================================ 9. install dir quarantine boundary
+
+test "mcp install quarantine boundary: user-local versioned allowed and moved; project/system/Hermes/unversioned skipped; symlink escape refused" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-install")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), false, false)
+        let dir = mx_install_dir(e.clone())
+        let bytes = curfew.exec.tree_bytes(dir.clone())
+        let nodes = curfew.exec.tree_nodes(dir.clone())
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, true))
+            assert doc.ok && doc.verified && doc.result == "uninstalled" && doc.install_quarantine
+            // moved (never deleted), bytes/nodes preserved under the quarantine
+            assert !mx_exists(dir.clone())
+            let qdir = mx_qdir_of(doc.clone())
+            let stored = "${qdir}/install/0.22.0".clone()
+            assert mx_exists(stored.clone()) && curfew.exec.tree_bytes(stored.clone()) == bytes
+            assert curfew.exec.tree_nodes(stored.clone()) == nodes
+            assert mx_read("${stored}/pdfcraft-cli".clone()) == "#!/bin/sh\necho fake-pdfcraft\n"
+            let meta_text = mx_read("${qdir}/mcp.json".clone())
+            assert meta_text.contains("\"Present\":true") && meta_text.contains(dir.clone()) && meta_text.contains(stored.clone())
+            // restore moves it back
+            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), doc.qid.clone())
+            assert rr.ok && rr.verified && rr.result == "restored"
+            assert mx_exists(dir.clone()) && !mx_exists(stored.clone())
+            assert curfew.exec.tree_bytes(dir.clone()) == bytes && mx_read("${dir}/lib/data.txt".clone()).contains("0123")
+        }
+
+        // ---- project source: skipped with a clear note, uninstall still proceeds ----
+        let ep = mx_setup("${e.base}/proj".clone())
+        let pcmd = "${ep.home}/Projects/pdfcraft/src/pdfcraft-cli".clone()
+        mx_write(pcmd.clone(), "#!/bin/sh\necho proj\n".clone())
+        mx_write_mode(mx_hermes_path(ep.clone()), mx_hermes_yaml(pcmd.clone(), "FAKE-P".clone()), 384u32)
+        let pdoc = curfew.exec.mcp_uninstall_plan(mx_capture(ep.clone()), ep.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, true))
+        assert !pdoc.refused && pdoc.ok && !pdoc.install_quarantine
+        assert pdoc.install_dir == "" && pdoc.install_source == "project source"
+        assert mx_has(pdoc.warnings.clone(), "install quarantine skipped: project source")
+        assert mx_has(pdoc.notes.clone(), "install source: project source")
+        assert pdoc.backups.len() == 1u64
+
+        // ---- app bundle, Hermes runtime and unversioned user-local dirs are skipped ----
+        let ea = mx_setup("${e.base}/app".clone())
+        let acmd = "/Applications/PDFCraft.app/Contents/MacOS/pdfcraft-cli".clone()
+        mx_write_mode(mx_hermes_path(ea.clone()), mx_hermes_yaml(acmd.clone(), "FAKE-A".clone()), 384u32)
+        let adoc = curfew.exec.mcp_uninstall_plan(mx_capture(ea.clone()), ea.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, true))
+        assert adoc.ok && !adoc.install_quarantine && adoc.install_dir == "" && adoc.install_source == "app bundle"
+        assert mx_has(adoc.warnings.clone(), "install quarantine skipped: app bundle")
+        let eh = mx_setup("${e.base}/hermesrt".clone())
+        let hcmd = "${eh.home}/.hermes/runtime/pdfcraft-cli".clone()
+        mx_write(hcmd.clone(), "#!/bin/sh\necho rt\n".clone())
+        mx_write_mode(mx_hermes_path(eh.clone()), mx_hermes_yaml(hcmd.clone(), "FAKE-H".clone()), 384u32)
+        let hdoc = curfew.exec.mcp_uninstall_plan(mx_capture(eh.clone()), eh.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, true))
+        assert hdoc.ok && !hdoc.install_quarantine && hdoc.install_dir == "" && hdoc.install_source == "hermes runtime"
+        assert mx_has(hdoc.warnings.clone(), "install quarantine skipped: hermes runtime")
+        let eu = mx_setup("${e.base}/unver".clone())
+        let ucmd = "${eu.home}/.local/share/mytool/mytool-cli".clone()
+        mx_write(ucmd.clone(), "#!/bin/sh\necho unver\n".clone())
+        mx_write_mode(mx_hermes_path(eu.clone()), mx_hermes_yaml(ucmd.clone(), "FAKE-U".clone()), 384u32)
+        let udoc = curfew.exec.mcp_uninstall_plan(mx_capture(eu.clone()), eu.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, true))
+        assert !udoc.refused && udoc.ok && !udoc.install_quarantine && udoc.install_dir == ""
+        assert mx_has(udoc.warnings.clone(), "install quarantine applies only to a user-local versioned dir")
+
+        // ---- symlinked versioned dir: fail closed, refuse ----
+        let es = mx_setup("${e.base}/sym".clone())
+        let outside = "${es.base}/outside".clone()
+        mx_write("${outside}/pdfcraft-cli".clone(), "#!/bin/sh\necho outside\n".clone())
+        mx_mkdir_all("${es.home}/.local/share/pdfcraft-cli".clone())
+        let _ = try { std.sys.Fs.symlink(outside.clone(), "${es.home}/.local/share/pdfcraft-cli/0.22.0".clone())?; true } catch { std.sys.IoError { .. } => false }
+        let scmd = "${es.home}/.local/share/pdfcraft-cli/0.22.0/pdfcraft-cli".clone()
+        mx_write_mode(mx_hermes_path(es.clone()), mx_hermes_yaml(scmd.clone(), "FAKE-S".clone()), 384u32)
+        let sdoc = curfew.exec.mcp_uninstall_plan(mx_capture(es.clone()), es.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, true))
+        assert sdoc.refused && sdoc.refusal == "refused:path-escape" && sdoc.reason.contains("symlinked install directory")
+        assert curfew.exec.mcp_action_exit_code(sdoc) == 4u8
+        // without the flag the same symlinked dir is not quarantined (note only, config edit proceeds)
+        let sdoc2 = curfew.exec.mcp_uninstall_plan(mx_capture(es.clone()), es.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), false, false, false))
+        assert sdoc2.ok && !sdoc2.install_quarantine && sdoc2.install_dir == ""
+    }
+}
+
+// ================================================================ 10. restore
+
+test "mcp restore: preview writes nothing, apply restores exact bytes+mode, hash-changed refuses atomically, second restore is a no-op" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-restore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, false)
+        let hermes_before = mx_read(mx_hermes_path(e.clone()))
+        let codex_before = mx_read(mx_codex_path(e.clone()))
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert doc.ok && doc.verified && doc.result == "uninstalled" && doc.backups.len() == 2u64
+            let hermes_post = mx_read(mx_hermes_path(e.clone()))
+            let codex_post = mx_read(mx_codex_path(e.clone()))
+            let qid = doc.qid.clone()
+            assert mx_journal(e.store.clone()).records.len() == 2u64
+            // ---- preview: no writes, no journal, no marker ----
+            let prev = curfew.exec.mcp_restore_plan(e.store.clone(), qid.clone())
+            assert !prev.refused && prev.ok && prev.mode == "dry-run" && prev.result == "preview"
+            assert prev.action == "Restore" && prev.server == "pdfcraft" && prev.qid == qid
+            assert prev.backups.len() == 2u64 && prev.config_paths.len() == 2u64
+            assert mx_has(prev.notes.clone(), "no harness or gateway is restarted")
+            assert mx_has(prev.commands.clone(), "restore ${mx_hermes_path(e.clone())} from")
+            assert curfew.exec.mcp_action_exit_code(prev.clone()) == 0u8
+            assert mx_read(mx_hermes_path(e.clone())) == hermes_post && mx_read(mx_codex_path(e.clone())) == codex_post
+            assert mx_journal(e.store.clone()).records.len() == 2u64
+            let qdir = mx_qdir_of(doc.clone())
+            assert !mx_exists("${qdir}/restored".clone())
+            // ---- apply by prefixed journal id ----
+            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), "mcp:uninstall:${qid}".clone())
+            assert rr.ok && rr.verified && rr.result == "restored" && curfew.exec.mcp_action_exit_code(rr.clone()) == 0u8
+            assert rr.journal_id == "mcp:restore:${qid}"
+            assert mx_read(mx_hermes_path(e.clone())) == hermes_before
+            assert mx_read(mx_codex_path(e.clone())) == codex_before
+            assert mx_mode(mx_hermes_path(e.clone())) == 384u64
+            assert mx_exists("${qdir}/restored".clone())
+            assert mx_read("${qdir}/mcp.json".clone()).contains("\"RestoredAt\":")
+            let jl = mx_journal(e.store.clone())
+            assert jl.ok && jl.records.len() == 4u64 && curfew.exec.journal_balanced(jl.records.clone())
+            assert jl.records[2].kind == "intent" && jl.records[2].action == "McpRestore" && jl.records[2].entry_id == "mcp:restore:${qid}"
+            assert jl.records[3].kind == "outcome" && jl.records[3].result == "restored" && jl.records[3].verified
+            // no harness signal from a restore (no tools at all)
+            assert mx_call_count(e.clone(), "kill") == 1u64
+            // ---- second restore: already-restored no-op, journal unchanged ----
+            let again = curfew.exec.mcp_restore_apply(e.store.clone(), qid.clone())
+            assert again.ok && again.verified && again.result == "already-restored"
+            assert curfew.exec.mcp_action_exit_code(again) == 0u8
+            assert mx_journal(e.store.clone()).records.len() == 4u64
+            assert mx_read(mx_hermes_path(e.clone())) == hermes_before
+            // JSON round trip of the restore doc
+            let js = std.json.encode(rr.clone())
+            let dec = std.json.decode<curfew.exec.McpActionDoc>(js.clone())?
+            assert std.json.encode(dec.clone()) == js
+        }
+
+        // ---- hash changed since uninstall: refuse, write nothing (atomic across configs) ----
+        let e2 = mx_pdfcraft_env("${e.base}/changed".clone(), true, false)
+        let cap2 = mx_capture(e2.clone())
+        provide { SimMcpTools(e2.sim.clone()) } {
+            let d2 = curfew.exec.mcp_uninstall_apply(cap2.clone(), e2.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert d2.ok && d2.verified
+            let hermes_post = mx_read(mx_hermes_path(e2.clone()))
+            let codex_post = mx_read(mx_codex_path(e2.clone()))
+            // the user edits the codex config afterwards (second config in order)
+            mx_write(mx_codex_path(e2.clone()), "${codex_post}# user edit after uninstall\n".clone())
+            let changed = mx_read(mx_codex_path(e2.clone()))
+            let rr = curfew.exec.mcp_restore_apply(e2.store.clone(), d2.qid.clone())
+            assert rr.refused && rr.refusal == "refused:config-changed"
+            assert curfew.exec.mcp_action_exit_code(rr.clone()) == 4u8
+            assert rr.reason.contains("refusing to overwrite")
+            // atomic: the hermes config (first, unchanged since) was NOT restored either
+            assert mx_read(mx_hermes_path(e2.clone())) == hermes_post
+            assert mx_read(mx_codex_path(e2.clone())) == changed
+            assert !mx_exists("${mx_qdir_of(d2.clone())}/restored".clone())
+            assert mx_journal(e2.store.clone()).records.len() == 2u64
+            // unknown id / invalid id / wrong store
+            let missing = curfew.exec.mcp_restore_plan(e2.store.clone(), "deadbeef-1".clone())
+            assert missing.refused && missing.refusal == "refused:not-found" && curfew.exec.mcp_action_exit_code(missing) == 2u8
+            let badid = curfew.exec.mcp_restore_plan(e2.store.clone(), "a/b".clone())
+            assert badid.refused && badid.refusal == "refused:invalid-id" && curfew.exec.mcp_action_exit_code(badid) == 4u8
+            let other_store = curfew.exec.store_at("${e2.base}/store2".clone(), e2.home.clone())
+            let iso = curfew.exec.mcp_restore_plan(other_store.clone(), d2.qid.clone())
+            assert iso.refused && iso.refusal == "refused:not-found" && curfew.exec.mcp_action_exit_code(iso) == 2u8
+        }
+    }
+}
+
+// ================================================================ 11. rollback + fail closed
+
+test "mcp uninstall failure: quarantine dir mode fails closed before editing; a mid-edit failure rolls the original bytes back" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        // ---- fail closed: the quarantine dir cannot be 0700 ----
+        let td = std.r#test.TempDir.with_prefix("n3-rollback")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), false, false)
+        let hermes_before = mx_read(mx_hermes_path(e.clone()))
+        mx_mkdir_all("${e.store.root}".clone())
+        mx_write("${e.store.root}/mcp-quarantine".clone(), "not a directory\n".clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(mx_capture(e.clone()), e.store.clone(), mx_req("pdfcraft".clone(), ["hermes".clone()], false, false, false))
+            assert !doc.ok && !doc.verified && doc.result == "failed:quarantine-dir-mode"
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 5u8
+            assert mx_read(mx_hermes_path(e.clone())) == hermes_before
+            assert mx_call_count(e.clone(), "kill") == 0u64
+            // the intent + failed outcome are journaled
+            let jl = mx_journal(e.store.clone())
+            assert jl.ok && jl.records.len() == 2u64 && jl.records[1].result == "failed:quarantine-dir-mode" && !jl.records[1].verified
+        }
+
+        // ---- mid-edit failure: second config unwritable -> first edit rolled back ----
+        let e2 = mx_pdfcraft_env("${e.base}/midfail".clone(), true, false)
+        let h_before = mx_read(mx_hermes_path(e2.clone()))
+        let c_before = mx_read(mx_codex_path(e2.clone()))
+        let cap2 = mx_capture(e2.clone())
+        // after the capture, make the codex config directory read-only so write_atomic fails
+        mx_chmod("${e2.home}/.codex".clone(), "500".clone())
+        provide { SimMcpTools(e2.sim.clone()) } {
+            let doc = curfew.exec.mcp_uninstall_apply(cap2.clone(), e2.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert !doc.ok && !doc.verified && doc.result == "failed:config-edit"
+            assert curfew.exec.mcp_action_exit_code(doc.clone()) == 1u8
+            assert mx_has(doc.notes.clone(), "rollback: restored ${mx_hermes_path(e2.clone())}")
+            assert mx_has(doc.errors.clone(), "original bytes restored")
+            // hermes (edited first) is back to its exact original bytes + mode; codex untouched
+            assert mx_read(mx_hermes_path(e2.clone())) == h_before
+            assert mx_mode(mx_hermes_path(e2.clone())) == 384u64
+            assert mx_read(mx_codex_path(e2.clone())) == c_before
+            assert mx_call_count(e2.clone(), "kill") == 0u64
+            // the half-written quarantine for this qid is removed and the failure is journaled
+            let qdir2 = mx_qdir_of(doc.clone())
+            assert qdir2.contains("mcp-quarantine") && !mx_exists(qdir2.clone())
+            let jl = mx_journal(e2.store.clone())
+            assert jl.ok && jl.records.len() == 2u64 && jl.records[1].result == "failed:config-edit" && !jl.records[1].verified
+        }
+        mx_chmod("${e2.home}/.codex".clone(), "700".clone())
+    }
+}
+
+// ================================================================ 12. secrets + store isolation + exit matrix + safety
+
+test "mcp secrets and store isolation: no fake secret in doc/journal/render/meta; --store isolates journal and quarantine" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let td = std.r#test.TempDir.with_prefix("n3-secrets")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = mx_pdfcraft_env(td.path(), true, true)
+        let cap = mx_capture(e.clone())
+        provide { SimMcpTools(e.sim.clone()) } {
+            let plan = curfew.exec.mcp_uninstall_plan(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            let doc = curfew.exec.mcp_uninstall_apply(cap.clone(), e.store.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert doc.ok && doc.verified
+            // secrets live only in the backup files (whole-file copies) and the restored configs
+            let qdir = mx_qdir_of(doc.clone())
+            let any_secret = false
+            for b in doc.backups.clone() {
+                if mx_read(b.backup.clone()).contains("FAKE-SECRET-") { any_secret = true }
+            }
+            assert any_secret
+            // nothing printed or journaled carries a secret value
+            let js = std.json.encode(doc.clone())
+            let pjs = std.json.encode(plan.clone())
+            let journal_text = mx_read(curfew.exec.journal_path(e.store.clone()))
+            let meta_text = mx_read("${qdir}/mcp.json".clone())
+            let render = std.text.join(curfew.cli.render_mcp_action(doc.clone()), "\n".clone())
+            for txt in [js.clone(), pjs.clone(), journal_text.clone(), meta_text.clone(), render.clone()] {
+                assert !txt.contains("FAKE-SECRET-HERMES-123") && !txt.contains("FAKE-SECRET-CODEX-456") && !txt.contains("FAKE-SECRET-OMP-789")
+                assert !txt.contains("API_TOKEN") && !txt.contains("FAKE_CODEX_ENV")
+                assert !txt.contains("command: ") && !txt.contains("[mcp_servers") && !txt.contains("\"theme\": \"night\"")
+            }
+            // restore brings the configs (with their secrets) back exactly
+            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), doc.qid.clone())
+            assert rr.ok && rr.verified
+            assert mx_read(mx_hermes_path(e.clone())).contains("FAKE-SECRET-HERMES-123")
+            assert mx_read(mx_codex_path(e.clone())).contains("FAKE-SECRET-CODEX-456")
+            // store isolation: a different store has no journal and no quarantine
+            let store2 = curfew.exec.store_at("${e.base}/store2".clone(), e.home.clone())
+            assert !mx_exists(curfew.exec.journal_path(store2.clone()))
+            let d2 = curfew.exec.mcp_uninstall_plan(mx_capture(e.clone()), store2.clone(), mx_req("pdfcraft".clone(), Vec.new<str>(), true, false, false))
+            assert d2.ok
+            assert !d2.backups[0].backup.contains(qdir.clone()) && d2.backups[0].backup.contains("store2")
+            let iso = curfew.exec.mcp_restore_plan(store2.clone(), doc.qid.clone())
+            assert iso.refused && iso.refusal == "refused:not-found" && curfew.exec.mcp_action_exit_code(iso) == 2u8
+            assert !mx_exists(store2.root.clone())
+        }
+    }
+}
+
+test "mcp action exit matrix and source safety: no SIGKILL, no Process.kill, no network, edit adapters never write" {
+    provide { std.sys.SystemFs } {
+        // exit codes: 0 ok/dry-run/already-restored, 1 partial/failed, 2 not-found,
+        // 3 permission, 4 refusal/conflict, 5 journal/quarantine IO
+        let base = curfew.exec.McpActionDoc { action: "Uninstall".clone(), ok: true }
+        assert curfew.exec.mcp_action_exit_code(base.clone()) == 0u8
+        let d_notfound = base.clone()
+        d_notfound.refused = true
+        d_notfound.refusal = "refused:not-found".clone()
+        d_notfound.result = d_notfound.refusal.clone()
+        assert curfew.exec.mcp_action_exit_code(d_notfound.clone()) == 2u8
+        let d_perm = base.clone()
+        d_perm.refused = true
+        d_perm.refusal = "refused:permission-denied".clone()
+        d_perm.result = d_perm.refusal.clone()
+        assert curfew.exec.mcp_action_exit_code(d_perm.clone()) == 3u8
+        let d_refuse = base.clone()
+        d_refuse.refused = true
+        d_refuse.refusal = "refused:select-harness".clone()
+        d_refuse.result = d_refuse.refusal.clone()
+        assert curfew.exec.mcp_action_exit_code(d_refuse.clone()) == 4u8
+        let d_conflict = base.clone()
+        d_conflict.mode = "applied".clone()
+        d_conflict.refused = true
+        d_conflict.refusal = "refused:config-changed".clone()
+        d_conflict.result = d_conflict.refusal.clone()
+        assert curfew.exec.mcp_action_exit_code(d_conflict.clone()) == 4u8
+        let d_still = base.clone()
+        d_still.mode = "applied".clone()
+        d_still.ok = false
+        d_still.result = "partial:still-running".clone()
+        assert curfew.exec.mcp_action_exit_code(d_still.clone()) == 1u8
+        let d_failed = base.clone()
+        d_failed.mode = "applied".clone()
+        d_failed.ok = false
+        d_failed.result = "failed:config-edit".clone()
+        assert curfew.exec.mcp_action_exit_code(d_failed.clone()) == 1u8
+        let d_journal = base.clone()
+        d_journal.mode = "applied".clone()
+        d_journal.ok = false
+        d_journal.result = "journal-unreadable".clone()
+        assert curfew.exec.mcp_action_exit_code(d_journal.clone()) == 5u8
+        let d_qmode = base.clone()
+        d_qmode.mode = "applied".clone()
+        d_qmode.ok = false
+        d_qmode.result = "failed:quarantine-dir-mode".clone()
+        assert curfew.exec.mcp_action_exit_code(d_qmode.clone()) == 5u8
+        let d_already = base.clone()
+        d_already.mode = "applied".clone()
+        d_already.ok = true
+        d_already.verified = true
+        d_already.result = "already-restored".clone()
+        assert curfew.exec.mcp_action_exit_code(d_already.clone()) == 0u8
+        let d_done = base.clone()
+        d_done.mode = "applied".clone()
+        d_done.ok = true
+        d_done.verified = true
+        d_done.result = "uninstalled".clone()
+        assert curfew.exec.mcp_action_exit_code(d_done) == 0u8
+
+        // source safety: the action layer never force-kills, never signals by
+        // syscall, never reaches the network, never removes a config or dir
+        let exec_src = std.sys.Fs.read_text("packages/curfew.exec/mcp_actions.blood")?
+        assert exec_src.contains("\"/bin/kill\".clone()") && exec_src.contains("\"-TERM\".clone()")
+        assert !exec_src.contains("kill -KILL") && !exec_src.contains("\"-KILL\"") && !exec_src.contains("\"-9\"") && !exec_src.contains("-SIGKILL")
+        assert !exec_src.contains("Process.kill") && !exec_src.contains("std.sys.kill")
+        assert !exec_src.contains("std.http") && !exec_src.contains("web_extract") && !exec_src.contains("fetch(")
+        assert !exec_src.contains("sfltool") && !exec_src.contains("/bin/launchctl")
+        assert !exec_src.contains("remove_tree_no_follow(state.install_dir") && !exec_src.contains("remove_tree_no_follow(b.path")
+        assert !exec_src.contains("remove_tree_no_follow(install.dir")
+        assert exec_src.contains("/bin/ps") && exec_src.contains("mcp-quarantine")
+        // the edit adapters are pure text: no file write, no remove
+        let edit_src = std.sys.Fs.read_text("packages/curfew.scan/mcp_edit.blood")?
+        assert !edit_src.contains("write_atomic") && !edit_src.contains("Fs.write") && !edit_src.contains("Fs.remove") && !edit_src.contains("Fs.rename")
+        assert !edit_src.contains("std.http") && !edit_src.contains("Process")
+        // the N2 collector/model remain read-only (no kill, no write)
+        let scan_src = std.sys.Fs.read_text("packages/curfew.scan/mcp.blood")?
+        let model_src = std.sys.Fs.read_text("packages/curfew.model/mcp.blood")?
+        for src in [scan_src.clone(), model_src.clone()] {
+            assert !src.contains("SIGTERM") && !src.contains("/bin/kill") && !src.contains("McpTools")
+        }
+        // the N2 inventory renderer stays action-free; actions render separately
+        let mcp_cli = std.sys.Fs.read_text("packages/curfew.cli/mcp.blood")?
+        assert !mcp_cli.contains("uninstall") && !mcp_cli.contains("delete")
+        let act_cli = std.sys.Fs.read_text("packages/curfew.cli/mcp_actions.blood")?
+        assert act_cli.contains("render_mcp_action")
+        assert !act_cli.contains("write_atomic") && !act_cli.contains("Process.run") && !act_cli.contains("std.http")
+    }
+}
