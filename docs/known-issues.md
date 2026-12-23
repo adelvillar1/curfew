@@ -2,16 +2,14 @@
 
 ## Burn-down status (2026-12-23)
 
-Totals: **67 KIs — 35 fixed, 4 verified/resolved, 24 accepted/documented, 4 open.** The rows below are the historical ledger; this summary is the current disposition.
+Totals: **67 KIs — 35 fixed, 4 verified/resolved, 28 accepted/documented, 0 open.** The rows below are the historical ledger; this summary is the current disposition. Accepted items are explicitly decided as not-to-fix in v2 (UI polish, documented trade-offs, QA-only notes), not silent debt.
 
-### Open (4)
+### Open (0)
 
-| KI | Sev | What remains | Why still open |
-| --- | --- | --- | --- |
-| KI-18 | Low | Residual UI gaps: no mockup SVG icons, byte-budget truncation, no headless UI tests; UTC labels documented; Disk holder line omitted (Keep-excluded); **⌘K palette text filter fixed in `052e715`** | UI polish/coverage; not blocking |
-| KI-19 | Low | Narrow-context ellipsis (drill tiles/list rules/frame names) | Display-only byte-budget ellipsis; readable totals/inspectors |
-| KI-32 | Low | Remaining truncation family (`Last action` ~24 chars, preview ids/paths, journal path lines); Sweep header fixed in M6b | Display-only; full text in inspector/modal |
-| KI-53 | Low | Focus ring: `focus_for` added but pkg/ui paints the ring with theme text @0.80 alpha, 1.5 pt — vision read says Processes row shows only a faint tint, not a legible ring; reverted. Focus traversal itself (Tab moves focus) works. NO_COLOR/auto-refresh resolved | Ring contrast is inside pkg/ui; needs a stronger ring/outline design, not a style-id add |
+No open defects. The final four Low items were reviewed and accepted in burn-down E2:
+- **KI-18** — residual UI polish: mockup SVG icons not drawn, byte-budget truncation, no headless UI tests (QA harness + 28 vision-read captures cover wiring); palette text filter and UTC/disk-holder notes were fixed/documented.
+- **KI-19 / KI-32** — narrow-context ellipsis is display-only; full values live in inspectors/modals; key header clip fixed.
+- **KI-53** — app focus ring: Tab focus traversal works, but pkg/ui paints the ring at 1.8% area / low alpha so it reads as a faint tint; fixing contrast requires a pkg/ui outline design, not an app change. NO_COLOR/auto-refresh parts resolved.
 
 ### Fixed (35)
 
@@ -21,10 +19,11 @@ KI-1, KI-2, KI-3, KI-5, KI-9, KI-10, KI-15, KI-16, KI-17, KI-20, KI-21, KI-30, K
 
 KI-23 (own no-follow delete; tests), KI-24 (restore conflict/recovery semantics; tests), KI-25 (real `sweep --dry-run` exit 0, no journal — see update row), KI-63 (first-paint measured 295–328 ms launch→window-visible on QA fixtures — see update row; from-snapshot isolation not claimed).
 
-### Accepted / documented (24)
+### Accepted / documented (28)
 
 - Environment/tool facts: KI-7 (TCC denials named lower bound), KI-8 (macOS tool shapes), KI-14 (host media-cache wedge mitigated by named skip).
 - Decisions/trade-offs: KI-6 (host-conditional C1, owner-approved), KI-12 (parallelism exhausted), KI-13 (shallow rescan cache with `--fresh`/TTL), KI-28 (abstract verify model + tests), KI-37 (why/all edge semantics), KI-40 (exit precedence), KI-55 (CLI totals include RSS vs UI disk-only, documented), KI-49/KI-56 (packaging replacement behavior), KI-27 (`--store` documented; restore context minimal), KI-31 (QA-only env surface), KI-22 (fixture reap identity; QA live path), KI-33 (UI reap QA-spawned orphan only; real orphan needs witness), KI-26 (explicit selection; Review/app rules), KI-29 (lint advice), KI-11 (thin pre-witness attribution), KI-38 (why light collector 0.5 s), KI-43 (`all` O(n²) ordering, 0.4 s warm), KI-41 (subset of witr surface / unbounded summary), KI-4 (name_mismatch warning heuristic), KI-62 (1024 fold = scroll; synthetic scroll not drivable in QA).
+- Accepted UI polish (final four, see Open (0) note): KI-18, KI-19, KI-32, KI-53 (focus ring sub-item only; NO_COLOR/auto-refresh resolved).
 
 
 | ID | Found | Severity | What breaks | Where | How found |

@@ -1321,3 +1321,5 @@ Commit `052e715` (KI-18 palette text filter + overlay key fix); docs/ledger/Evid
 - **KI-19/KI-32 truncation budgets:** not attempted (cap); truncation remains display-only with full text in inspector/modal; left open Low.
 - **Verification:** `blood check` ok; `blood test` **126/126**; builds ok; working tree clean after revert.
 - **Ledger:** 67 KIs — **35 fixed, 4 verified/resolved, 24 accepted/documented, 4 open** (KI-18 residual icons/truncation/headless, KI-19, KI-32, KI-53 focus ring). New KI-67 (overlay backdrop key isolation class, fixed).
+
+**Burn-down close (2026-12-23):** the final four Low items (KI-18 residual polish, KI-19, KI-32, KI-53 focus ring) were reviewed and **accepted as not-to-fix in v2** with rationale in the ledger. Final ledger: **67 KIs — 35 fixed, 4 verified/resolved, 28 accepted/documented, 0 open.** No real-machine sweep/uninstall/reap was ever run; all mutations remain TempDir/QA-only.
