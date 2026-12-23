@@ -96,6 +96,12 @@ pub struct ProcessDecision {
 
 fn process_evidence(p: ProcFact, chain: Chain, source: Source, warnings: Vec<Warning>) -> Evidence {
     let port_list = p.ports.clone()
+    let note = chain.note.clone()
+    if p.witness_observed && p.witness_root_pid != 0u32 {
+        let state_txt = if p.witness_root_exited { "exited".clone() } else { "live".clone() }
+        let w = "witness observed: root pid ${p.witness_root_pid} (${p.witness_root_harness}) ${state_txt} · ${p.witness_samples} sample(s)".clone()
+        note = if note == "" { w } else { "${note}; ${w}".clone() }
+    }
     Evidence {
         pid: .Some(p.pid),
         ppid: .Some(p.ppid),
@@ -106,7 +112,7 @@ fn process_evidence(p: ProcFact, chain: Chain, source: Source, warnings: Vec<War
         ports: port_list,
         launchd_label: p.launchd_label.clone(),
         session_id: if p.session_id == "" { .None } else { .Some(p.session_id.clone()) },
-        note: chain.note.clone(),
+        note,
         source: source.clone(),
         why_exists: chain.refs.clone(),
         parent_exited: chain.parent_exited,

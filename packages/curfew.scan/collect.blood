@@ -18,6 +18,8 @@ pub struct SessionPlan {
     root_pid: Option<u32> = .None
     children: Vec<u32> = []
     logged_events: u64 = 0
+    witness_events: u64 = 0
+    live: bool = false
 }
 
 fn has_tag(cmd: str, sig: str) -> bool {
@@ -372,7 +374,7 @@ struct SessionPlanSet {
     ended_ids: Vec<str> = []
 }
 
-fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdState) -> SessionPlanSet needs { std.sys.Fs } {
+fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdState, w: curfew.witness.WLedger) -> SessionPlanSet needs { std.sys.Fs } {
     let out = SessionPlanSet {}
     // (id, harness, store path, secondary store, counted)
     let specs = Vec.new<(str, str, str, str)>()
@@ -387,13 +389,27 @@ fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdSt
         let harness = s.1.clone()
         let store = s.2.clone()
         let store2 = s.3.clone()
-        let root = first_pid(procs, harness.clone())
-        let children = match root {
-            std.Option.Some(pid) => descendants_of(procs, pid),
-            std.Option.None => Vec.new<u32>(),
+        let cur_root = first_pid(procs.clone(), harness.clone())
+        let wsw = session_witness(w.clone(), harness.clone())
+        let root = if cur_root is .Some(_) { cur_root.clone() } else { wsw.root_pid.clone() }
+        let live = cur_root is .Some(_) || (wsw.root_pid is .Some(_) && wsw.alive)
+        let children = Vec.new<u32>()
+        match cur_root {
+            .Some(pid) => {
+                for c in descendants_of(procs.clone(), pid) {
+                    if !children.contains(c) && children.len() < 64u64 { children.push(c) }
+                }
+            }
+            .None => ()
+        }
+        for c in wsw.children.clone() {
+            if !children.contains(c) && children.len() < 64u64 { children.push(c) }
         }
         let logged = if harness == "hermes" { 0u64 } else { store_entries(store.clone()) + if store2.len() > 0u64 { store_entries(store2.clone()) } else { 0u64 } }
-        out.plans.push(SessionPlan { id: id.clone(), harness: harness.clone(), store: store.clone(), root_pid: root, children, logged_events: logged })
+        out.plans.push(SessionPlan {
+            id: id.clone(), harness: harness.clone(), store: store.clone(), root_pid: root,
+            children, logged_events: logged, witness_events: wsw.samples, live,
+        })
         if harness == "hermes" {
             // ~/.hermes/** is off the table: never measured, never counted.
         } else {
@@ -402,10 +418,7 @@ fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdSt
                 out.roots.push(DiskRoot { key: "sess:${id}".clone(), path: store2.clone(), label: "session-store".clone() })
             }
         }
-        match root {
-            std.Option.Some(_) => out.live_ids.push(id.clone()),
-            std.Option.None => out.ended_ids.push(id.clone()),
-        }
+        if live { out.live_ids.push(id.clone()) } else { out.ended_ids.push(id.clone()) }
     }
     // DSH: launchd services, not a session.
     let dsh_pid: Option<u32> = .None
@@ -414,16 +427,27 @@ fn scan_sessions(home: str, procs: Vec<curfew.model.ProcFact>, lstate: LaunchdSt
             if label == lbl && pid != 0u32 { dsh_pid = .Some(pid) }
         }
     }
+    let dw = session_witness(w.clone(), "dsh".clone())
+    let dsh_root = if dsh_pid is .Some(_) { dsh_pid.clone() } else { dw.root_pid.clone() }
+    let dsh_live = dsh_pid is .Some(_) || (dw.root_pid is .Some(_) && dw.alive)
+    let dsh_children = Vec.new<u32>()
+    match dsh_pid {
+        .Some(pid) => {
+            for c in descendants_of(procs.clone(), pid) {
+                if !dsh_children.contains(c) && dsh_children.len() < 64u64 { dsh_children.push(c) }
+            }
+        }
+        .None => ()
+    }
+    for c in dw.children.clone() {
+        if !dsh_children.contains(c) && dsh_children.len() < 64u64 { dsh_children.push(c) }
+    }
     out.plans.push(SessionPlan {
         id: "dsh".clone(), harness: "dsh".clone(), store: "".clone(),
-        root_pid: dsh_pid,
-        children: match dsh_pid { std.Option.Some(pid) => descendants_of(procs, pid), std.Option.None => Vec.new<u32>() },
-        logged_events: 0u64,
+        root_pid: dsh_root, children: dsh_children, logged_events: 0u64,
+        witness_events: dw.samples, live: dsh_live,
     })
-    match dsh_pid {
-        std.Option.Some(_) => out.live_ids.push("dsh".clone()),
-        std.Option.None => out.ended_ids.push("dsh".clone()),
-    }
+    if dsh_live { out.live_ids.push("dsh".clone()) } else { out.ended_ids.push("dsh".clone()) }
     out
 }
 

@@ -1,0 +1,290 @@
+/// Pure ledger state machine over witness samples: root liveness, observed
+/// descent (pid + start identity), orphan candidates (ended root with surviving
+/// child), retention trim, events and status. No I/O.
+namespace curfew.witness
+
+pub fn empty_ledger() -> WLedger {
+    WLedger {}
+}
+
+fn proc_present(procs: Vec<WProc>, pid: u32, start: str) -> bool {
+    for p in procs {
+        if p.pid == pid && p.start == start { return true }
+    }
+    false
+}
+
+fn find_root_idx(roots: Vec<WRoot>, pid: u32, start: str) -> Option<u64> {
+    for i in 0..roots.len() {
+        if roots[i].pid == pid && roots[i].start == start { return .Some(i) }
+    }
+    .None
+}
+
+fn find_seen_idx(seen: Vec<WSeen>, pid: u32, start: str) -> Option<u64> {
+    for i in 0..seen.len() {
+        if seen[i].pid == pid && seen[i].start == start { return .Some(i) }
+    }
+    .None
+}
+
+fn root_harness(roots: Vec<WRoot>, pid: u32, start: str) -> str {
+    for r in roots {
+        if r.pid == pid && r.start == start { return r.harness.clone() }
+    }
+    "".clone()
+}
+
+/// Apply one captured sample to the previous ledger. Roots are matched by
+/// pid + start identity; an unmatched live root is marked exited; seen entries
+/// update liveness and attach to their root. Orphan candidates are derived
+/// (not fabricated): only a previously observed child of an exited root that
+/// is still present in this sample.
+pub fn step(prev: WLedger, sample: WSample, recorded: bool) -> WLedger {
+    let out = prev.clone()
+    out.updated = sample.ts
+    out.last_ts = sample.ts
+    if recorded { out.samples = out.samples + 1u64 }
+
+    // 1. roots present in this sample
+    for p in sample.procs {
+        if p.root == "" { continue }
+        match find_root_idx(out.roots.clone(), p.pid, p.start.clone()) {
+            .Some(i) => {
+                out.roots[i].harness = p.root.clone()
+                out.roots[i].cmd = p.cmd.clone()
+                out.roots[i].last_seen = sample.ts
+                out.roots[i].alive = true
+                out.roots[i].exited_at = 0u64
+                if recorded { out.roots[i].samples = out.roots[i].samples + 1u64 }
+            }
+            .None => {
+                out.roots.push(WRoot {
+                    pid: p.pid, start: p.start.clone(), harness: p.root.clone(), cmd: p.cmd.clone(),
+                    first_seen: sample.ts, last_seen: sample.ts,
+                    samples: if recorded { 1u64 } else { 0u64 },
+                    alive: true, exited_at: 0u64,
+                })
+            }
+        }
+    }
+    // 2. roots not present in this sample -> exited at this sample time
+    for i in 0..out.roots.len() {
+        let r = out.roots[i].clone()
+        if !r.alive { continue }
+        if !proc_present(sample.procs.clone(), r.pid, r.start.clone()) {
+            out.roots[i].alive = false
+            out.roots[i].exited_at = if sample.ts > 0u64 { sample.ts } else { r.last_seen }
+        }
+    }
+    // 3. seen entries: absent first, then matched/updated
+    for i in 0..out.seen.len() { out.seen[i].present = false }
+    for p in sample.procs {
+        let rp = if p.root != "" { p.pid } else { p.root_pid }
+        let rs = if p.root != "" { p.start.clone() } else { p.root_start.clone() }
+        let h = root_harness(out.roots.clone(), rp, rs.clone())
+        match find_seen_idx(out.seen.clone(), p.pid, p.start.clone()) {
+            .Some(i) => {
+                out.seen[i].ppid = p.ppid
+                out.seen[i].cmd = p.cmd.clone()
+                if p.cwd != "" { out.seen[i].cwd = p.cwd.clone() }
+                out.seen[i].root_pid = rp
+                out.seen[i].root_start = rs.clone()
+                out.seen[i].harness = h.clone()
+                out.seen[i].depth = p.depth
+                out.seen[i].present = true
+                out.seen[i].last_seen = sample.ts
+                if recorded { out.seen[i].samples = out.seen[i].samples + 1u64 }
+            }
+            .None => {
+                out.seen.push(WSeen {
+                    pid: p.pid, ppid: p.ppid, start: p.start.clone(), cmd: p.cmd.clone(),
+                    cwd: p.cwd.clone(), root_pid: rp, root_start: rs.clone(), harness: h.clone(),
+                    depth: p.depth, first_seen: sample.ts, last_seen: sample.ts,
+                    samples: if recorded { 1u64 } else { 0u64 }, present: true,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// True when an observer saw this pid under a root (command prefix + pid).
+pub fn lookup_seen(ledger: WLedger, pid: u32, command: str) -> Option<WSeen> {
+    for s in ledger.seen {
+        if s.pid == pid && cmd_matches(s.cmd.clone(), command.clone()) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn trim_roots(roots: Vec<WRoot>, cutoff: u64) -> Vec<WRoot> {
+    let keep = Vec.new<WRoot>()
+    for r in roots {
+        if r.alive || r.exited_at >= cutoff || r.last_seen >= cutoff { keep.push(r.clone()) }
+    }
+    let out = Vec.new<WRoot>()
+    let n = keep.len()
+    let used = Vec.new<bool>()
+    for i in 0..n { used.push(false) }
+    for k in 0..MAX_ROOTS {
+        if k >= n { break }
+        let best = 0u64
+        let found = false
+        for i in 0..n {
+            if used[i] { continue }
+            if !found { best = i; found = true; continue }
+            let a = keep[i]
+            let b = keep[best]
+            if a.alive && !b.alive { best = i; continue }
+            if a.alive == b.alive && a.last_seen > b.last_seen { best = i }
+        }
+        if !found { break }
+        used[best] = true
+        out.push(keep[best].clone())
+    }
+    out
+}
+
+fn trim_seen(seen: Vec<WSeen>, cutoff: u64) -> Vec<WSeen> {
+    let out = Vec.new<WSeen>()
+    let n = seen.len()
+    let used = Vec.new<bool>()
+    for i in 0..n { used.push(false) }
+    for k in 0..MAX_SEEN {
+        if k >= n { break }
+        let best = 0u64
+        let found = false
+        for i in 0..n {
+            let s = seen[i]
+            if used[i] { continue }
+            if !s.present && s.last_seen < cutoff { continue }
+            if !found { best = i; found = true; continue }
+            let a = seen[i]
+            let b = seen[best]
+            if a.present && !b.present { best = i; continue }
+            if a.present == b.present && a.last_seen > b.last_seen { best = i }
+        }
+        if !found { break }
+        used[best] = true
+        out.push(seen[best].clone())
+    }
+    out
+}
+
+/// Drop ledger entries outside the rolling retention window and cap sizes.
+pub fn prune_ledger(ledger: WLedger, now: u64) -> WLedger {
+    let cutoff = if now > RETENTION_SECS { now - RETENTION_SECS } else { 0u64 }
+    let out = ledger.clone()
+    out.roots = trim_roots(ledger.roots.clone(), cutoff)
+    out.seen = trim_seen(ledger.seen.clone(), cutoff)
+    out
+}
+
+fn newest_first(evs: Vec<WEvent>) -> Vec<WEvent> {
+    let n = evs.len()
+    let used = Vec.new<bool>()
+    for i in 0..n { used.push(false) }
+    let out = Vec.new<WEvent>()
+    for k in 0..MAX_EVENT_ROWS {
+        if k >= n { break }
+        let best = 0u64
+        let found = false
+        for i in 0..n {
+            if used[i] { continue }
+            if !found { best = i; found = true; continue }
+            if evs[i].ts > evs[best].ts { best = i }
+        }
+        if !found { break }
+        used[best] = true
+        out.push(evs[best].clone())
+    }
+    out
+}
+
+/// Events for the Sessions view (newest first): live roots, ended roots with
+/// no survivors, and ended root → surviving child (orphan candidate, observed).
+pub fn events(ledger: WLedger) -> Vec<WEvent> {
+    let raw = Vec.new<WEvent>()
+    for r in ledger.roots {
+        if r.alive {
+            raw.push(WEvent {
+                ts: r.last_seen, kind: "root-live".clone(), harness: r.harness.clone(),
+                root_pid: r.pid, root_cmd: r.cmd.clone(), samples: r.samples,
+                first_seen: r.first_seen, last_seen: r.last_seen,
+            })
+            continue
+        }
+        if r.exited_at == 0u64 { continue }
+        let n = 0u64
+        for s in ledger.seen {
+            if s.present && s.pid != r.pid && s.root_pid == r.pid && s.root_start == r.start {
+                raw.push(WEvent {
+                    ts: r.exited_at, kind: "orphan-candidate".clone(), harness: r.harness.clone(),
+                    root_pid: r.pid, root_cmd: r.cmd.clone(), child_pid: s.pid,
+                    child_cmd: s.cmd.clone(), child_ppid: s.ppid, first_seen: s.first_seen,
+                    last_seen: s.last_seen, samples: s.samples,
+                })
+                n = n + 1u64
+            }
+        }
+        if n == 0u64 {
+            raw.push(WEvent {
+                ts: r.exited_at, kind: "root-exited".clone(), harness: r.harness.clone(),
+                root_pid: r.pid, root_cmd: r.cmd.clone(), first_seen: r.first_seen,
+                last_seen: r.last_seen, samples: r.samples,
+            })
+        }
+    }
+    newest_first(raw)
+}
+
+/// Only orphan-candidate events: an ended root with a surviving observed child.
+pub fn orphan_events(ledger: WLedger) -> Vec<WEvent> {
+    let out = Vec.new<WEvent>()
+    for e in events(ledger) {
+        if e.kind == "orphan-candidate" { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Recent-sample status: not-started without samples, fresh within FRESH_SECS,
+/// stale after. Counts are measured from the ledger, never guessed.
+pub fn status(ledger: WLedger, now: u64) -> WStatus {
+    let st = WStatus {}
+    let tracked = 0u64
+    for s in ledger.seen.clone() { if s.present { tracked = tracked + 1u64 } }
+    let roots = 0u64
+    for r in ledger.roots.clone() { if r.alive { roots = roots + 1u64 } }
+    let orph = 0u64
+    for s in ledger.seen.clone() {
+        if !s.present || s.pid == s.root_pid { continue }
+        for r in ledger.roots.clone() {
+            if r.pid == s.root_pid && r.start == s.root_start && !r.alive && r.exited_at > 0u64 {
+                orph = orph + 1u64
+                break
+            }
+        }
+    }
+    st.samples = ledger.samples
+    st.last_ts = ledger.last_ts
+    st.capped = ledger.capped
+    st.tracked = tracked
+    st.roots = roots
+    st.orphans = orph
+    if ledger.samples == 0u64 || ledger.last_ts == 0u64 {
+        st.state = "not-started".clone()
+        st.reason = "no witness samples recorded".clone()
+        return st
+    }
+    let age = if now > ledger.last_ts { now - ledger.last_ts } else { 0u64 }
+    st.age_secs = age
+    if age <= FRESH_SECS {
+        st.state = "fresh".clone()
+        st.fresh = true
+        st.reason = "last sample ${age} sec ago".clone()
+    } else {
+        st.state = "stale".clone()
+        st.reason = "last sample ${age} sec ago (stale after ${FRESH_SECS} sec)".clone()
+    }
+    st
+}

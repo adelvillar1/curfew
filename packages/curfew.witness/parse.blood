@@ -1,0 +1,351 @@
+/// Pure parsers and signature rules for the witness sampler: ps/lsof/launchctl
+/// output, harness root signatures and session stores, UTC day keys.
+namespace curfew.witness
+
+pub struct PsRow {
+    pid: u32 = 0
+    ppid: u32 = 0
+    uid: u32 = 0
+    etime_secs: u64 = 0
+    start: str = ""
+    cmd: str = ""
+}
+
+fn next_token(s: str, mut pos: u64) -> str {
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b != 32u8 && b != 9u8 { break }
+        pos += 1u64
+    }
+    let start = pos
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b == 32u8 || b == 9u8 { break }
+        pos += 1u64
+    }
+    s[start..pos].clone()
+}
+
+fn rest_after(s: str, mut pos: u64) -> str {
+    loop {
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        if b != 32u8 && b != 9u8 { break }
+        pos += 1u64
+    }
+    if pos >= s.len() { return "".clone() }
+    s[pos..].trim().clone()
+}
+
+pub fn split_ws(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let pos = 0u64
+    loop {
+        if pos >= s.len() { break }
+        let tok = next_token(s.clone(), mut pos)
+        if tok.len() == 0u64 { break }
+        out.push(tok)
+    }
+    out
+}
+
+fn is_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+pub fn num(s: str) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+pub fn num32(s: str) -> u32 {
+    let v = num(s)
+    if v > 4294967295u64 { 0u32 } else { v.to_u32() }
+}
+
+pub fn basename(p: str) -> str {
+    let t = p.trim()
+    let last = 0u64
+    let found = false
+    for i in 0..t.len() {
+        if t.byte(i) == 47u8 { last = i; found = true }
+    }
+    if found && last + 1u64 < t.len() { return t[last + 1u64..t.len()].clone() }
+    if found { return "".clone() }
+    t.clone()
+}
+
+/// ps etime: "MM:SS", "HH:MM:SS" or "DD-HH:MM:SS".
+pub fn etime_secs(s: str) -> u64 {
+    let t = s.trim()
+    if t.len() == 0u64 { return 0u64 }
+    let days = 0u64
+    let rest = t.clone()
+    if t.contains("-") {
+        let parts = t.split("-")
+        if parts.len() >= 2u64 {
+            days = num(parts[0].clone())
+            rest = parts[1].clone()
+        }
+    }
+    let segs = rest.split(":")
+    if segs.len() == 2u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 60u64 + num(segs[1].clone())
+    }
+    if segs.len() == 3u64 {
+        return days * 86400u64 + num(segs[0].clone()) * 3600u64 + num(segs[1].clone()) * 60u64 + num(segs[2].clone())
+    }
+    0u64
+}
+
+/// `/bin/ps -axo pid=,ppid=,uid=,etime=,lstart=,command= -ww` lines.
+/// lstart is five tokens (`Fri Dec 18 11:57:04 2026`) kept verbatim as the
+/// process identity; a line that does not start with a numeric pid is skipped.
+pub fn parse_ps_w(text: str) -> Vec<PsRow> {
+    let out = Vec.new<PsRow>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 { continue }
+        let pos = 0u64
+        let pid_s = next_token(l.clone(), mut pos)
+        let ppid_s = next_token(l.clone(), mut pos)
+        let uid_s = next_token(l.clone(), mut pos)
+        let etime_s = next_token(l.clone(), mut pos)
+        let w1 = next_token(l.clone(), mut pos)
+        let w2 = next_token(l.clone(), mut pos)
+        let w3 = next_token(l.clone(), mut pos)
+        let w4 = next_token(l.clone(), mut pos)
+        let w5 = next_token(l.clone(), mut pos)
+        let cmd = rest_after(l.clone(), mut pos)
+        if !is_digits(pid_s.clone()) || !is_digits(ppid_s.clone()) || w1.len() == 0u64 || cmd.len() == 0u64 { continue }
+        out.push(PsRow {
+            pid: num32(pid_s.clone()),
+            ppid: num32(ppid_s.clone()),
+            uid: num32(uid_s.clone()),
+            etime_secs: etime_secs(etime_s.clone()),
+            start: "${w1} ${w2} ${w3} ${w4} ${w5}".clone(),
+            cmd: cmd.clone(),
+        })
+    }
+    out
+}
+
+/// `/usr/sbin/lsof -a -d cwd -nP -F pcn -p ...`: one cwd per pid.
+pub fn parse_lsof_cwd(text: str) -> Map<u32, str> {
+    let out = Map.new<u32, str>()
+    let pid = 0u32
+    let is_cwd = false
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 { continue }
+        if l.starts_with("p") {
+            pid = num32(l[1u64..l.len()].clone())
+            is_cwd = false
+            continue
+        }
+        if l == "fcwd" { is_cwd = true; continue }
+        if l.starts_with("f") { is_cwd = false; continue }
+        if l.starts_with("n") {
+            if pid > 0u32 && is_cwd {
+                let name = l[1u64..l.len()].clone()
+                if name.len() > 0u64 { out.insert(pid, name.clone()) }
+            }
+            is_cwd = false
+        }
+    }
+    out
+}
+
+fn last_colon(s: str) -> u64 {
+    let at = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) == 58u8 { at = i }
+    }
+    at
+}
+
+/// `/usr/sbin/lsof -nP -F pcPn -iTCP -sTCP:LISTEN`: listening ports per pid.
+pub fn parse_lsof_listen_w(text: str) -> Vec<WPort> {
+    let out = Vec.new<WPort>()
+    let pid = 0u32
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 { continue }
+        if l.starts_with("p") {
+            pid = num32(l[1u64..l.len()].clone())
+            continue
+        }
+        if l.starts_with("n") {
+            if pid == 0u32 { continue }
+            let name = l[1u64..l.len()].clone()
+            let at = last_colon(name.clone())
+            if at + 1u64 >= name.len() { continue }
+            let tail = name[at + 1u64..name.len()].clone()
+            if !is_digits(tail.clone()) { continue }
+            let v = num(tail.clone())
+            if v == 0u64 || v > 65535u64 { continue }
+            let port = v.to_u16()
+            let dup = false
+            for p in out {
+                if p.pid == pid && p.port == port { dup = true; break }
+            }
+            if !dup && out.len() < MAX_PORTS { out.push(WPort { port, pid }) }
+        }
+    }
+    out
+}
+
+/// `/bin/launchctl list`: running pid → label (`-` = loaded, not running).
+pub fn parse_launchctl_w(text: str) -> Vec<WLabel> {
+    let out = Vec.new<WLabel>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 || l.starts_with("PID") { continue }
+        let parts = l.split("\t")
+        if parts.len() < 3u64 { continue }
+        let pid_s = parts[0].trim().clone()
+        let label = parts[2].trim().clone()
+        if label.len() == 0u64 || pid_s == "-" || !is_digits(pid_s.clone()) { continue }
+        let pid = num32(pid_s.clone())
+        if pid > 0u32 { out.push(WLabel { pid, label }) }
+    }
+    out
+}
+
+fn is_interp(base: str) -> bool {
+    base == "sh" || base == "bash" || base == "zsh" || base == "dash" || base == "ksh" || base == "fish"
+        || base == "node" || base == "bun" || base == "deno" || base == "tsx" || base == "python"
+        || base == "python3" || base == "ruby" || base == "env" || base == "perl"
+}
+
+fn is_probe_base(base: str) -> bool {
+    is_interp(base) || base == "omp" || base == "codex" || base == "claude" || base == "hermes"
+        || base == "opencode" || base == "zcode" || base == "dsh" || base.starts_with("python3.")
+}
+
+/// True when a process command is one whose cwd may reveal a harness store root
+/// (interpreters, harness binaries). Used to decide which new pids get `lsof`.
+pub fn probe_cwd(command: str) -> bool {
+    let toks = split_ws(command.clone())
+    if toks.len() == 0u64 { return false }
+    let b0 = basename(toks[0].clone())
+    if is_probe_base(b0.clone()) { return true }
+    if toks.len() > 1u64 && is_interp(b0.clone()) { return is_probe_base(basename(toks[1].clone())) }
+    false
+}
+
+fn store_harness(path: str, home: str) -> str {
+    if path.len() == 0u64 || home.len() == 0u64 { return "".clone() }
+    if path == "${home}/.hermes" || path.starts_with("${home}/.hermes/") { return "hermes".clone() }
+    if path == "${home}/.codex" || path.starts_with("${home}/.codex/") { return "codex".clone() }
+    if path == "${home}/.claude" || path.starts_with("${home}/.claude/") { return "claude".clone() }
+    if path.starts_with("${home}/.local/share/opencode") { return "opencode".clone() }
+    if path == "${home}/.zcode" || path.starts_with("${home}/.zcode/") { return "zcode".clone() }
+    if path == "${home}/.omp" || path.starts_with("${home}/.omp/") { return "omp".clone() }
+    if path.starts_with("${home}/Library/Application Support/Tern/omp") { return "omp".clone() }
+    "".clone()
+}
+
+fn name_in(names: Vec<str>, n: str) -> bool {
+    for x in names { if x == n { return true } }
+    false
+}
+
+/// Harness root identity by signature (command tokens / app paths / launchd
+/// label for DSH) or by store (observed cwd inside a harness store). The omp
+/// worker daemon is a helper, never a root. Empty = not a session root.
+pub fn harness_of(command: str, label: str, cwd: str, home: str) -> str {
+    if command.len() == 0u64 { return "".clone() }
+    if label == "dev.dsh.bridge" || label == "dev.dsh.web" { return "dsh".clone() }
+    // __omp_worker_* helpers belong to an omp root, they are not roots.
+    if command.contains("__omp_worker") { return "".clone() }
+    let toks = split_ws(command.clone())
+    let names = Vec.new<str>()
+    if toks.len() > 0u64 {
+        let b0 = basename(toks[0].clone())
+        names.push(b0.clone())
+        if is_interp(b0.clone()) && toks.len() > 1u64 && !toks[1].starts_with("-") {
+            let b1 = basename(toks[1].clone())
+            names.push(b1.clone())
+            if b0 == "env" && is_interp(b1.clone()) && toks.len() > 2u64 && !toks[2].starts_with("-") {
+                names.push(basename(toks[2].clone()))
+            }
+        }
+    }
+    let c = command.clone()
+    if c.contains("/.hermes/") || c.contains("Hermes Agent.app") || name_in(names.clone(), "hermes".clone()) { return "hermes".clone() }
+    if c.contains("/.codex/") || c.contains("/Codex.app/") || name_in(names.clone(), "codex".clone()) { return "codex".clone() }
+    if c.contains("/.claude/") || c.contains("/Claude.app/") || name_in(names.clone(), "claude".clone()) { return "claude".clone() }
+    if c.contains("/.local/share/opencode") || c.contains("opencode") || name_in(names.clone(), "opencode".clone()) { return "opencode".clone() }
+    if c.contains("/.zcode/") || c.contains("zcode") || name_in(names.clone(), "zcode".clone()) { return "zcode".clone() }
+    if c.contains("/.omp/") || c.contains("/Tern/omp/") || name_in(names.clone(), "omp".clone()) { return "omp".clone() }
+    let st = store_harness(cwd.clone(), home.clone())
+    if st != "" { return st }
+    "".clone()
+}
+
+/// Sanitize a command for the sample file: control bytes become spaces, capped
+/// at CMD_CAP bytes on a UTF-8 boundary.
+pub fn clean_cmd(s: str) -> str {
+    if s.len() == 0u64 { return "".clone() }
+    let cut = if s.len() > CMD_CAP { s.floor_char_boundary(CMD_CAP) } else { s.len() }
+    let bytes = Vec.new<u8>()
+    for i in 0..cut {
+        let b = s.byte(i)
+        if b < 32u8 || b == 127u8 { bytes.push(32u8) } else { bytes.push(b) }
+    }
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "".clone() }
+}
+
+fn pad2(v: u64) -> str {
+    if v < 10u64 { "0${v}".clone() } else { "${v}" }
+}
+
+/// UTC day key `YYYYMMDD` from a Unix timestamp (civil-from-days).
+pub fn date_key(ts: u64) -> str {
+    let days = ts / 86400u64
+    let z = days + 719468u64
+    let era = z / 146097u64
+    let doe = z - era * 146097u64
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let yy = yoe + era * 400u64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let d = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let mm = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let y = if mm <= 2u64 { yy + 1u64 } else { yy }
+    let m = mm
+    let ys = if y < 1000u64 { "0${y}" } else { "${y}" }
+    "${ys}${pad2(m)}${pad2(d)}".clone()
+}
+
+/// True when a file name is a witness day file (`YYYYMMDD.jsonl`).
+pub fn is_day_file(name: str) -> bool {
+    if name.len() != 13u64 || !name.ends_with(".jsonl") { return false }
+    is_digits(name[0u64..8u64].clone())
+}
+
+/// Sample file base name for a timestamp: `YYYYMMDD.jsonl`.
+pub fn day_file_name(ts: u64) -> str {
+    "${date_key(ts)}.jsonl".clone()
+}
+
+/// Prefix match on commands (identity check when a pid may have been reused).
+pub fn cmd_matches(seen_cmd: str, cur_cmd: str) -> bool {
+    if seen_cmd.len() == 0u64 || cur_cmd.len() == 0u64 { return true }
+    if seen_cmd == cur_cmd { return true }
+    let n = if seen_cmd.len() < 32u64 { seen_cmd.len() } else { 32u64 }
+    let prefix = seen_cmd[0u64..n].clone()
+    if cur_cmd.starts_with(prefix) { return true }
+    let m = if cur_cmd.len() < 32u64 { cur_cmd.len() } else { 32u64 }
+    seen_cmd.starts_with(cur_cmd[0u64..m].clone())
+}

@@ -112,22 +112,27 @@ fn collect_facts(home: str, tmp: str, now: u64, uid: u32) -> FactsOut needs {
     let procs2 = fill_launchd(procs1, lstate, 220u64)
 
     let mypid = std.sys.Process.pid()
-    out.ancestors = ancestors_of(procs2, mypid)
-    out.my_sess = session_of(procs2, mypid)
+    out.ancestors = ancestors_of(procs2.clone(), mypid)
+    out.my_sess = session_of(procs2.clone(), mypid)
     out.my_cwd = cwd_now()
 
+    // Witness observations (rolling ledger under the Curfew store): mark
+    // processes seen under a session root and feed session witness events.
+    let w = load_witness(home.clone())
+    let procs3 = apply_witness(procs2.clone(), w.clone())
+
     // sessions, worktrees, apps
-    let sess = scan_sessions(home.clone(), procs2, lstate)
+    let sess = scan_sessions(home.clone(), procs3.clone(), lstate, w.clone())
     let wt = scan_worktrees(home.clone(), now, mut errors)
     let app_roots = Vec.new<DiskRoot>()
-    let drafts = scan_apps(home.clone(), procs2, mut app_roots, mut errors, mut notes)
+    let drafts = scan_apps(home.clone(), procs3.clone(), mut app_roots, mut errors, mut notes)
 
     let extra = Vec.new<DiskRoot>()
     for r in sess.roots { extra.push(r.clone()) }
     for r in wt.roots { extra.push(r.clone()) }
     for r in app_roots { extra.push(r.clone()) }
 
-    out.procs = procs2
+    out.procs = procs3
     out.port_list = port_list
     out.port_pid = port_pid
     out.port_addr = port_addr

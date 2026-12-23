@@ -1,0 +1,4 @@
+Package {
+    name: "curfew.witness"
+    version: "0.0.1"
+}

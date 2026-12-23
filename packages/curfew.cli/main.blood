@@ -22,6 +22,7 @@ fn usage() needs { std.sys.Stdio } {
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR]\n")
     err("       curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]\n")
     err("       curfew restore <id> [--json] [--store DIR]\n")
+    err("       curfew witness [--interval SECS] [--once] [--json] [--store DIR]\n")
 }
 
 struct Args {
@@ -48,6 +49,8 @@ struct Args {
     sources: Vec<str> = []
     since: str = ""
     parents: Vec<str> = []
+    once: bool = false
+    interval: str = ""
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -78,6 +81,20 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.listening = true
                 } else if v == "--summary" {
                     a.summary = true
+                } else if v == "--once" {
+                    a.once = true
+                } else if v == "--interval" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if curfew.scan.is_digits(x.clone()) && x.len() > 0u64 {
+                            let n = curfew.scan.num(x.clone())
+                            if n >= 1u64 && n <= 86400u64 { a.interval = x.clone() } else { a.ok = false }
+                        } else {
+                            a.ok = false
+                        },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
                 } else if v == "--source" {
                     match std.sys.Env.arg(i + 1u64) {
                         .Some(x) => {
@@ -329,6 +346,10 @@ fn run_sweep(args: Args, report: curfew.model.ScanReport, symlinks: Vec<curfew.m
 }
 
 fn run_restore(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if args.once || args.interval != "" {
+        err("curfew restore: --once/--interval belong to curfew witness\n")
+        return 4u8
+    }
     if args.rest.len() != 1u64 {
         usage()
         return 4u8
@@ -360,6 +381,84 @@ fn run_restore(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs,
     if r.code == "journal-unreadable" { return 5u8 }
     if r.code == "failed" { return 1u8 }
     6u8
+}
+
+@derive(std.Json)
+struct WitnessDoc {
+    @std.Json(rename: "Ts")
+    ts: u64
+    @std.Json(rename: "Ok")
+    ok: bool
+    @std.Json(rename: "Error")
+    error: str
+    @std.Json(rename: "Appended")
+    appended: bool
+    @std.Json(rename: "Capped")
+    capped: bool
+    @std.Json(rename: "File")
+    file: str
+    @std.Json(rename: "Bytes")
+    bytes: u64
+    @std.Json(rename: "Samples")
+    samples: u64
+    @std.Json(rename: "Tracked")
+    tracked: u64
+    @std.Json(rename: "Roots")
+    roots: u64
+    @std.Json(rename: "Orphans")
+    orphans: u64
+    @std.Json(rename: "PrunedFiles")
+    pruned_files: u64
+    @std.Json(rename: "Ledger")
+    ledger: str
+    @std.Json(rename: "Status")
+    status: curfew.witness.WStatus
+}
+
+/// `curfew witness [--interval SECS] [--once] [--json] [--store DIR]`: sample the
+/// read-only witness (default every 15 s). `--once` samples one tick and exits
+/// (0 ok, 1 sample failed, 4 invalid); the loop runs until terminated.
+fn run_witness(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if args.rest.len() > 0u64 || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64
+        || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.use_fixtures || args.fresh || args.dry_run
+        || args.yes || args.exact || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64 {
+        usage()
+        return 4u8
+    }
+    if args.json && !args.once {
+        err("curfew witness: --json requires --once\n")
+        return 4u8
+    }
+    let home = curfew.scan.home_dir()
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    let dir = curfew.witness.witness_dir(store.root.clone())
+    let interval = if args.interval.len() > 0u64 { curfew.scan.num(args.interval.clone()) } else { 15u64 }
+    if args.once {
+        let now = curfew.witness.now_secs()
+        let o = curfew.witness.run_once_at(dir.clone(), now, home.clone())
+        let st = curfew.witness.status(o.ledger.clone(), now)
+        if args.json {
+            let doc = WitnessDoc {
+                ts: now, ok: o.ok, error: o.err.clone(), appended: o.appended, capped: o.capped,
+                file: o.file.clone(), bytes: o.bytes, samples: st.samples, tracked: st.tracked,
+                roots: st.roots, orphans: st.orphans, pruned_files: o.pruned_files,
+                ledger: "${dir}/ledger.json".clone(), status: st.clone(),
+            }
+            say("${std.json.encode(doc)}\n")
+        } else if o.ok {
+            say(curfew.witness.describe_tick(o.clone(), st.clone()))
+            if o.pruned_files > 0u64 { say("witness: pruned ${o.pruned_files} day file(s) outside the rolling window\n") }
+        } else {
+            err("witness: ${o.err}\n")
+        }
+        if o.ok { return 0u8 } else { return 1u8 }
+    }
+    curfew.witness.run_loop(dir, interval, home)
 }
 
 /// `curfew why`: print one target in the chosen mode and return the exit code.
@@ -448,8 +547,8 @@ fn run_why(args: Args) -> u8 needs {
         err("curfew why: one target name per call (use --pid for several)\n")
         return 4u8
     }
-    if args.dry_run || args.yes || args.ids.len() > 0u64 || args.store != "" || args.fresh {
-        err("curfew why: read-only; --dry-run/--yes/--id/--store/--fresh do not apply\n")
+    if args.dry_run || args.yes || args.ids.len() > 0u64 || args.store != "" || args.fresh || args.once || args.interval != "" {
+        err("curfew why: read-only; --dry-run/--yes/--id/--store/--fresh/--once/--interval do not apply\n")
         return 4u8
     }
     if args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64 {
@@ -591,8 +690,9 @@ fn run_all(args: Args) -> u8 needs {
         return 4u8
     }
     if args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.fresh
+        || args.once || args.interval != ""
         || args.rest.len() > 0u64 || args.exact || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 {
-        err("curfew all: read-only; --dry-run/--yes/--id/--app/--store/--fresh/--exact/--pid/--port/--file do not apply\n")
+        err("curfew all: read-only; --dry-run/--yes/--id/--app/--store/--fresh/--exact/--pid/--port/--file/--once/--interval do not apply\n")
         return 4u8
     }
     let srcs = Vec.new<str>()
@@ -688,6 +788,9 @@ pub fn main() -> u8 needs {
         usage()
         return 4u8
     }
+    if args.verb == "witness" {
+        return run_witness(args)
+    }
     if args.verb == "restore" {
         return run_restore(args)
     }
@@ -703,11 +806,11 @@ pub fn main() -> u8 needs {
         usage()
         return 4u8
     }
-    if is_scan && (args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
+    if is_scan && (args.once || args.interval != "" || args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
         usage()
         return 4u8
     }
-    if is_sweep && (args.rest.len() > 0u64 || (args.dry_run && args.yes) || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
+    if is_sweep && (args.once || args.interval != "" || args.rest.len() > 0u64 || (args.dry_run && args.yes) || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
         usage()
         return 4u8
     }

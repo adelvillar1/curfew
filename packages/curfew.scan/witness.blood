@@ -1,0 +1,112 @@
+/// Bridge from the witness ledger to scan facts (spec §4): a process is
+/// Observed only when a sample recorded it under a session root; a child is
+/// marked root-exited when its observed root is absent from the current
+/// process table (or the pid now runs a different command). Nothing is
+/// fabricated: without a witness sample the flags stay false.
+namespace curfew.scan
+
+pub fn witness_dir_for(home: str) -> str {
+    curfew.witness.dir_for_home(home.clone())
+}
+
+pub fn load_witness(home: str) -> curfew.witness.WLedger needs { std.sys.Fs } {
+    curfew.witness.read_ledger(witness_dir_for(home.clone()))
+}
+
+fn root_present(procs: Vec<curfew.model.ProcFact>, root_pid: u32, root_cmd: str) -> bool {
+    for p in procs {
+        if p.pid == root_pid {
+            if root_cmd == "" { return true }
+            return curfew.witness.cmd_matches(root_cmd.clone(), p.command.clone())
+        }
+    }
+    false
+}
+
+fn root_cmd_of(ledger: curfew.witness.WLedger, root_pid: u32, root_start: str) -> str {
+    for r in ledger.roots {
+        if r.pid == root_pid && r.start == root_start { return r.cmd.clone() }
+    }
+    "".clone()
+}
+
+fn root_exit_time(ledger: curfew.witness.WLedger, root_pid: u32, root_start: str) -> u64 {
+    for r in ledger.roots {
+        if r.pid == root_pid && r.start == root_start && !r.alive { return r.exited_at }
+    }
+    0u64
+}
+
+/// Fill witness evidence fields on each process from the ledger's observed
+/// entries. The root itself is live; a child is `witness_root_exited` only if
+/// its root pid is gone (or reused by another command).
+pub fn apply_witness(procs: Vec<curfew.model.ProcFact>, ledger: curfew.witness.WLedger) -> Vec<curfew.model.ProcFact> {
+    let out = Vec.new<curfew.model.ProcFact>()
+    if ledger.seen.len() == 0u64 {
+        for p in procs { out.push(p.clone()) }
+        return out
+    }
+    for p in procs.clone() {
+        let q = p.clone()
+        match curfew.witness.lookup_seen(ledger.clone(), p.pid, p.command.clone()) {
+            .Some(s) => {
+                q.witness_observed = true
+                q.witness_root_pid = s.root_pid
+                q.witness_root_harness = s.harness.clone()
+                q.witness_samples = s.samples
+                let rc = root_cmd_of(ledger.clone(), s.root_pid, s.root_start.clone())
+                q.witness_root_cmd = rc.clone()
+                if s.pid != s.root_pid {
+                    q.witness_root_exited = !root_present(procs.clone(), s.root_pid, rc.clone())
+                    if q.witness_root_exited {
+                        q.witness_root_exited_at = root_exit_time(ledger.clone(), s.root_pid, s.root_start.clone())
+                    }
+                }
+            }
+            .None => ()
+        }
+        out.push(q)
+    }
+    out
+}
+
+/// Witness view of one harness for a session fact: latest observed root,
+/// liveness, observed sample count and present children.
+pub struct SessionWitness {
+    root_pid: Option<u32> = .None
+    alive: bool = false
+    samples: u64 = 0
+    children: Vec<u32> = []
+    ended_roots: u64 = 0
+}
+
+pub fn session_witness(ledger: curfew.witness.WLedger, harness: str) -> SessionWitness {
+    let out = SessionWitness {}
+    let best: Option<u64> = .None
+    for i in 0..ledger.roots.len() {
+        let r = ledger.roots[i].clone()
+        if r.harness != harness { continue }
+        out.samples = out.samples + r.samples
+        if !r.alive && r.exited_at > 0u64 { out.ended_roots = out.ended_roots + 1u64 }
+        match best {
+            .Some(b) => {
+                if r.last_seen > ledger.roots[b].last_seen { best = .Some(i) }
+            }
+            .None => { best = .Some(i) }
+        }
+    }
+    match best {
+        .Some(i) => {
+            let r = ledger.roots[i].clone()
+            out.root_pid = .Some(r.pid)
+            out.alive = r.alive
+            for s in ledger.seen.clone() {
+                if s.present && s.pid != r.pid && s.root_pid == r.pid && s.root_start == r.start {
+                    if !out.children.contains(s.pid) && out.children.len() < 64u64 { out.children.push(s.pid) }
+                }
+            }
+        }
+        .None => ()
+    }
+    out
+}

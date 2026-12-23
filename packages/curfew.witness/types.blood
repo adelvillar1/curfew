@@ -1,0 +1,137 @@
+/// Witness observation types (spec §4): a rolling ancestry sampler appends one
+/// JSONL sample per tick to `<store>/witness/YYYYMMDD.jsonl` and keeps a bounded
+/// `ledger.json` derived from them. Read-only w.r.t. the machine; no root, no
+/// network, no mutation beyond the witness directory.
+namespace curfew.witness
+
+/// Rolling retention for sample files and ledger entries.
+pub const RETENTION_SECS: u64 = 7u64 * 86400u64
+/// A sample is fresh while its timestamp is within three default intervals.
+pub const FRESH_SECS: u64 = 45u64
+/// Bounded size per day file; appends stop at the cap (the ledger keeps tracking).
+pub const FILE_MAX_BYTES: u64 = 8u64 * 1024u64 * 1024u64
+pub const MAX_TRACKED: u64 = 96u64
+pub const MAX_ROOTS: u64 = 64u64
+pub const MAX_SEEN: u64 = 512u64
+pub const MAX_EVENT_ROWS: u64 = 32u64
+pub const MAX_PORTS: u64 = 128u64
+pub const CMD_CAP: u64 = 200u64
+
+/// One observed process in a sample (pid, ppid, uid, start identity, command,
+/// cwd for new pids, and the root tree it belongs to).
+@derive(Eq, std.Json)
+pub struct WProc {
+    pid: u32 = 0
+    ppid: u32 = 0
+    uid: u32 = 0
+    /// ps lstart text: the stable identity of this pid across samples
+    start: str = ""
+    cmd: str = ""
+    cwd: str = ""
+    /// harness name when this pid is a session root; empty otherwise
+    root: str = ""
+    /// observed root this pid belongs to (0 = none); a root points at itself
+    root_pid: u32 = 0
+    root_start: str = ""
+    depth: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct WLabel {
+    pid: u32 = 0
+    label: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct WPort {
+    port: u16 = 0
+    pid: u32 = 0
+}
+
+/// One JSONL line: timestamp, tracked process table, launchctl pid→label,
+/// listening ports, notes. Tracked = session roots + their observed descendants.
+@derive(Eq, std.Json)
+pub struct WSample {
+    ts: u64 = 0
+    procs: Vec<WProc> = []
+    labels: Vec<WLabel> = []
+    ports: Vec<WPort> = []
+    notes: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct WRoot {
+    pid: u32 = 0
+    start: str = ""
+    harness: str = ""
+    cmd: str = ""
+    first_seen: u64 = 0
+    last_seen: u64 = 0
+    samples: u64 = 0
+    alive: bool = false
+    exited_at: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct WSeen {
+    pid: u32 = 0
+    ppid: u32 = 0
+    start: str = ""
+    cmd: str = ""
+    cwd: str = ""
+    root_pid: u32 = 0
+    root_start: str = ""
+    harness: str = ""
+    depth: u64 = 0
+    first_seen: u64 = 0
+    last_seen: u64 = 0
+    samples: u64 = 0
+    present: bool = false
+}
+
+/// Derived state over the rolling window: roots and every process observed
+/// under a root, with identity (pid + start) and liveness per entry.
+@derive(Eq, std.Json)
+pub struct WLedger {
+    version: u64 = 1
+    updated: u64 = 0
+    samples: u64 = 0
+    last_ts: u64 = 0
+    capped: bool = false
+    roots: Vec<WRoot> = []
+    seen: Vec<WSeen> = []
+}
+
+/// A witness event for the Sessions view: ended root → surviving child
+/// (orphan candidate), an ended root with no survivors, or a live root.
+@derive(Eq, std.Json)
+pub struct WEvent {
+    ts: u64 = 0
+    /// "orphan-candidate" | "root-exited" | "root-live"
+    kind: str = ""
+    harness: str = ""
+    root_pid: u32 = 0
+    root_cmd: str = ""
+    child_pid: u32 = 0
+    child_cmd: str = ""
+    child_ppid: u32 = 0
+    first_seen: u64 = 0
+    last_seen: u64 = 0
+    samples: u64 = 0
+}
+
+/// Recent-sample state read by the UI rail and Sessions header.
+@derive(Eq, std.Json)
+pub struct WStatus {
+    /// "not-started" | "fresh" | "stale"
+    state: str = "not-started"
+    fresh: bool = false
+    samples: u64 = 0
+    last_ts: u64 = 0
+    age_secs: u64 = 0
+    tracked: u64 = 0
+    roots: u64 = 0
+    orphans: u64 = 0
+    capped: bool = false
+    reason: str = ""
+}

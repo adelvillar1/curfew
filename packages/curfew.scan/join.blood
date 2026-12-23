@@ -98,9 +98,9 @@ pub fn session_facts(plans: Vec<SessionPlan>, m: DiskMeasure) -> Vec<curfew.mode
             root_pid: p.root_pid,
             store_path: p.store.clone(),
             bytes: if p.harness == "hermes" { 0u64 } else { bytes },
-            live: p.root_pid is std.Option.Some(_),
+            live: p.live,
             last_used: 0u64,
-            witness_events: 0u64,
+            witness_events: p.witness_events,
             logged_events: p.logged_events,
             child_pids: p.children.clone(),
         })

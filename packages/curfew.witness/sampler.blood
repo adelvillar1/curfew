@@ -1,0 +1,522 @@
+/// Witness sampler: one read-only pass per tick (ps snapshot, launchctl list,
+/// listening ports via absolute lsof, cwd for new tracked pids), JSONL append
+/// under `<store>/witness/YYYYMMDD.jsonl`, ledger update and 7-day prune.
+/// No root, no network, no mutation outside the witness directory.
+namespace curfew.witness
+
+struct ToolOut {
+    ok: bool = false
+    code: u64 = 0
+    stdout: str = ""
+    stderr: str = ""
+}
+
+fn run_tool(program: str, args: Vec<str>) -> ToolOut needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => {
+            ok = c == 0u8
+            code = c.to_u64()
+        }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    ToolOut { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+pub fn now_secs() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    if t.ns <= 0i64 { return 0u64 }
+    (t.ns / 1000000000i64).to_u64()
+}
+
+fn trim_slash(p: str) -> str {
+    if p.len() > 1u64 && p.ends_with("/") { return p[0u64..p.len() - 1u64].clone() }
+    p.clone()
+}
+
+/// `<store_root>/witness` — the store root is the `.../v2` directory.
+pub fn witness_dir(store_root: str) -> str {
+    "${trim_slash(store_root.clone())}/witness".clone()
+}
+
+/// Default witness dir for a home: `~/Library/Application Support/Curfew/v2/witness`.
+pub fn dir_for_home(home: str) -> str {
+    "${trim_slash(home.clone())}/Library/Application Support/Curfew/v2/witness".clone()
+}
+
+/// Load the derived ledger from `<dir>/ledger.json`; missing/corrupt = empty.
+pub fn read_ledger(dir: str) -> WLedger needs { std.sys.Fs } {
+    let path = "${trim_slash(dir.clone())}/ledger.json"
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return WLedger {} }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => { return WLedger {} }
+        std.Malformed { .. } => { return WLedger {} }
+    }
+    try { std.json.decode<WLedger>(text)? } catch { std.json.Bad { .. } => WLedger {} }
+}
+
+pub fn load_status(dir: str, now: u64) -> WStatus needs { std.sys.Fs } {
+    status(read_ledger(dir), now)
+}
+
+fn find_prev_seen(prev: WLedger, pid: u32, start: str) -> Option<WSeen> {
+    for s in prev.seen {
+        if s.pid == pid && s.start == start { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn prev_root_exists(prev: WLedger, pid: u32, start: str) -> bool {
+    for r in prev.roots {
+        if r.pid == pid && r.start == start { return true }
+    }
+    false
+}
+
+fn row_by_pid_of(rows: Vec<PsRow>, pid: u32) -> Option<PsRow> {
+    for r in rows {
+        if r.pid == pid { return .Some(r.clone()) }
+    }
+    .None
+}
+
+fn lsof_cwds(pids: Vec<u32>) -> Map<u32, str> needs { std.sys.Process } {
+    let out = Map.new<u32, str>()
+    if pids.len() == 0u64 { return out }
+    let csv = ""
+    let first = true
+    for p in pids {
+        if first {
+            csv = "${p}".clone()
+            first = false
+        } else {
+            csv = "${csv},${p}".clone()
+        }
+    }
+    let o = run_tool("/usr/sbin/lsof", ["-a", "-d", "cwd", "-nP", "-F", "pcn", "-p", csv])
+    if !o.ok && o.stdout.trim().len() == 0u64 { return out }
+    out = parse_lsof_cwd(o.stdout.clone())
+    out
+}
+
+struct Track {
+    pid: u32 = 0
+    root_pid: u32 = 0
+    root_start: str = ""
+    depth: u64 = 0
+    harness: str = ""
+}
+
+fn track_idx(tracks: Vec<Track>, pid: u32) -> Option<u64> {
+    for i in 0..tracks.len() {
+        if tracks[i].pid == pid { return .Some(i) }
+    }
+    .None
+}
+
+fn has_track(tracks: Vec<Track>, pid: u32) -> bool {
+    track_idx(tracks.clone(), pid) is .Some(_)
+}
+
+pub struct CaptureRes {
+    ok: bool = true
+    err: str = ""
+    sample: WSample = WSample {}
+}
+
+/// One observation: process rows, harness roots by signature/store, their
+/// observed descendants (previous survivors included), launchctl labels,
+/// listening ports and cwd for new pids.
+pub fn capture(prev: WLedger, now: u64, home: str) -> CaptureRes needs { std.sys.Process } {
+    let sample = WSample { ts: now }
+    let ps = run_tool("/bin/ps", ["-axo", "pid=,ppid=,uid=,etime=,lstart=,command=", "-ww"])
+    if !ps.ok || ps.stdout.trim().len() == 0u64 {
+        return CaptureRes { ok: false, err: "ps failed (${ps.code}): ${ps.stderr.trim()}", sample }
+    }
+    let rows = parse_ps_w(ps.stdout.clone())
+    if rows.len() == 0u64 {
+        return CaptureRes { ok: false, err: "ps produced no process rows".clone(), sample }
+    }
+
+    // launchctl pid -> label (dsh job labels are a root signature)
+    let labels = Vec.new<WLabel>()
+    let lout = run_tool("/bin/launchctl", ["list"])
+    if lout.ok { labels = parse_launchctl_w(lout.stdout.clone()) }
+    let label_by_pid = Map.new<u32, str>()
+    for l in labels.clone() { label_by_pid.insert(l.pid, l.label.clone()) }
+
+    // child adjacency from this snapshot
+    let child_map = Map.new<u32, Vec<u32>>()
+    for r in rows.clone() {
+        let list = match child_map.lookup(r.ppid) {
+            .Some(v) => v.clone(),
+            .None => Vec.new<u32>(),
+        }
+        list.push(r.pid)
+        child_map.insert(r.ppid, list)
+    }
+
+    // cwds: reuse the previous observation for identical (pid, start), then one
+    // lsof pass for harness-like / interpreter candidates that have no cwd yet.
+    let cwds = Map.new<u32, str>()
+    let probe = Vec.new<u32>()
+    for r in rows.clone() {
+        match find_prev_seen(prev.clone(), r.pid, r.start.clone()) {
+            .Some(s) => {
+                if s.cwd != "" {
+                    cwds.insert(r.pid, s.cwd.clone())
+                    continue
+                }
+            }
+            .None => ()
+        }
+        let label = label_by_pid.lookup(r.pid) ?? ""
+        let h0 = harness_of(r.cmd.clone(), label, "".clone(), home.clone())
+        if h0 != "" || probe_cwd(r.cmd.clone()) { probe.push(r.pid) }
+    }
+    let probed = lsof_cwds(probe.clone())
+    for pid in probe.clone() {
+        match probed.lookup(pid) {
+            .Some(v) => { if v != "" { cwds.insert(pid, v.clone()) } }
+            .None => ()
+        }
+    }
+
+    // roots: harness signature/store for non-root uid (topmost process of each
+    // harness signature only — helpers inherit the same signature from their
+    // harness parent and are not roots), plus still-alive roots carried from
+    // the previous ledger (same pid + start identity).
+    let sig_by_pid = Map.new<u32, str>()
+    for r in rows.clone() {
+        let label = label_by_pid.lookup(r.pid) ?? ""
+        let cwd = cwds.lookup(r.pid) ?? ""
+        let h = harness_of(r.cmd.clone(), label, cwd, home.clone())
+        if h != "" && r.uid != 0u32 { sig_by_pid.insert(r.pid, h) }
+    }
+    let root_harness_map = Map.new<u32, str>()
+    for r in rows.clone() {
+        match sig_by_pid.lookup(r.pid) {
+            .Some(h) => {
+                let anc_same = false
+                loop (cur: u32 = r.ppid, depth: u64 = 0u64) {
+                    if cur == 0u32 || cur == r.pid || depth >= 16u64 { break }
+                    match row_by_pid_of(rows.clone(), cur) {
+                        .Some(ar) => {
+                            match sig_by_pid.lookup(ar.pid) {
+                                .Some(ah) => if ah == h { anc_same = true; break }
+                                .None => ()
+                            }
+                            continue(ar.ppid, depth + 1u64)
+                        }
+                        .None => break
+                    }
+                }
+                if !anc_same { root_harness_map.insert(r.pid, h.clone()) }
+            }
+            .None => ()
+        }
+    }
+    for pr in prev.roots.clone() {
+        if !pr.alive || root_harness_map.contains(pr.pid) { continue }
+        match row_by_pid_of(rows.clone(), pr.pid) {
+            .Some(r) => if r.start == pr.start { root_harness_map.insert(pr.pid, pr.harness.clone()) },
+            .None => ()
+        }
+    }
+
+    // tracked: all roots first (never dropped by the cap), then descendants by
+    // ppid closure, then previously seen survivors of a known root (reparented
+    // after their root exited are still attached to the observed root).
+    let tracks = Vec.new<Track>()
+    for r in rows.clone() {
+        match root_harness_map.lookup(r.pid) {
+            .Some(h) => {
+                if !has_track(tracks.clone(), r.pid) && tracks.len() < MAX_TRACKED {
+                    tracks.push(Track { pid: r.pid, root_pid: r.pid, root_start: r.start.clone(), depth: 0u64, harness: h.clone() })
+                }
+            }
+            .None => ()
+        }
+    }
+    for r in rows.clone() {
+        match root_harness_map.lookup(r.pid) {
+            .Some(h) => {
+                let frontier = Vec.new<u32>()
+                frontier.push(r.pid)
+                loop (depth: u64 = 1u64, cur: Vec<u32> = frontier) {
+                    if cur.len() == 0u64 || depth > 8u64 { break }
+                    let next = Vec.new<u32>()
+                    for p in cur.clone() {
+                        match child_map.lookup(p) {
+                            .Some(kids) => {
+                                for kid in kids {
+                                    if tracks.len() >= MAX_TRACKED { break }
+                                    if has_track(tracks.clone(), kid) { continue }
+                                    match row_by_pid_of(rows.clone(), kid) {
+                                        .Some(kr) => {
+                                            let _ = kr
+                                            tracks.push(Track {
+                                                pid: kid, root_pid: r.pid, root_start: r.start.clone(), depth, harness: h.clone(),
+                                            })
+                                            next.push(kid)
+                                        }
+                                        .None => ()
+                                    }
+                                }
+                            }
+                            .None => ()
+                        }
+                    }
+                    continue(depth + 1u64, next)
+                }
+            }
+            .None => ()
+        }
+    }
+    for s in prev.seen.clone() {
+        if s.root_pid == 0u32 || s.root_start == "" { continue }
+        if !prev_root_exists(prev.clone(), s.root_pid, s.root_start.clone()) { continue }
+        if has_track(tracks.clone(), s.pid) { continue }
+        match row_by_pid_of(rows.clone(), s.pid) {
+            .Some(r) => {
+                if r.start == s.start && tracks.len() < MAX_TRACKED {
+                    tracks.push(Track {
+                        pid: s.pid, root_pid: s.root_pid, root_start: s.root_start.clone(), depth: s.depth,
+                        harness: s.harness.clone(),
+                    })
+                }
+            }
+            .None => ()
+        }
+    }
+
+    // cwd for newly tracked pids that were not probed above
+    let need_cwd = Vec.new<u32>()
+    for t in tracks.clone() {
+        if !cwds.contains(t.pid) { need_cwd.push(t.pid) }
+    }
+    if need_cwd.len() > 0u64 {
+        let extra = lsof_cwds(need_cwd.clone())
+        for pid in need_cwd.clone() {
+            match extra.lookup(pid) {
+                .Some(v) => { if v != "" { cwds.insert(pid, v.clone()) } }
+                .None => ()
+            }
+        }
+    }
+
+    // build the tracked process records
+    let procs = Vec.new<WProc>()
+    let used_pid = Map.new<u32, bool>()
+    for t in tracks.clone() {
+        if used_pid.contains(t.pid) { continue }
+        match row_by_pid_of(rows.clone(), t.pid) {
+            .Some(r) => {
+                used_pid.insert(t.pid, true)
+                let is_root = t.root_pid == t.pid && r.start == t.root_start && root_harness_map.contains(t.pid)
+                procs.push(WProc {
+                    pid: r.pid, ppid: r.ppid, uid: r.uid, start: r.start.clone(),
+                    cmd: clean_cmd(r.cmd.clone()), cwd: cwds.lookup(r.pid) ?? "",
+                    root: if is_root { t.harness.clone() } else { "".clone() },
+                    root_pid: t.root_pid, root_start: t.root_start.clone(), depth: t.depth,
+                })
+            }
+            .None => ()
+        }
+    }
+    let out_labels = Vec.new<WLabel>()
+    let seen_label = Map.new<u32, bool>()
+    for t in tracks.clone() {
+        if seen_label.contains(t.pid) { continue }
+        match label_by_pid.lookup(t.pid) {
+            .Some(l) => {
+                seen_label.insert(t.pid, true)
+                out_labels.push(WLabel { pid: t.pid, label: l.clone() })
+            }
+            .None => ()
+        }
+    }
+
+    let ports = Vec.new<WPort>()
+    let pout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcPn", "-iTCP", "-sTCP:LISTEN"])
+    if pout.ok || pout.stdout.trim().len() > 0u64 { ports = parse_lsof_listen_w(pout.stdout.clone()) }
+
+    let notes = "ps rows ${rows.len()}; tracked ${procs.len()}; roots ${root_harness_map.len()}; cwds ${cwds.len()}; labels ${out_labels.len()}; listeners ${ports.len()}".clone()
+    CaptureRes { ok: true, err: "".clone(), sample: WSample { ts: now, procs, labels: out_labels, ports, notes } }
+}
+
+pub struct AppendOut {
+    ok: bool = true
+    appended: bool = false
+    capped: bool = false
+    file: str = ""
+    bytes: u64 = 0
+    line_bytes: u64 = 0
+    err: str = ""
+}
+
+/// One JSONL line: append to the day file; stop at FILE_MAX_BYTES (the day file
+/// stays bounded) and create the witness directory when missing.
+pub fn append_line(dir: str, ts: u64, line: str) -> AppendOut needs { std.sys.Fs } {
+    let file = "${trim_slash(dir.clone())}/${day_file_name(ts)}".clone()
+    let out = AppendOut { file: file.clone(), line_bytes: line.len() }
+    let made = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made {
+        out.ok = false
+        out.err = "cannot create witness dir: ${dir}".clone()
+        return out
+    }
+    let cur = 0u64
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(file.clone())?) } catch { std.sys.IoError { .. } => .None }
+    match st {
+        .Some(s) => { cur = s.len }
+        .None => ()
+    }
+    if cur > 0u64 && cur + line.len() > FILE_MAX_BYTES {
+        out.capped = true
+        out.bytes = cur
+        return out
+    }
+    let fd = try { std.sys.Fs.open(file.clone(), std.sys.OpenHow.Append)? } catch {
+        std.sys.IoError { .. } => {
+            out.ok = false
+            out.err = "cannot open witness file for append: ${file}".clone()
+            return out
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let wrote = try { std.sys.Fs.write_all(fd, std.bytes.of_str(line.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        out.ok = false
+        out.err = "witness file append failed: ${file}".clone()
+        return out
+    }
+    out.appended = true
+    out.bytes = cur + line.len()
+    out
+}
+
+fn key_before(a: str, b: str) -> bool {
+    for i in 0..8u64 {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y { return true }
+        if x > y { return false }
+    }
+    false
+}
+
+/// Remove witness day files older than the 7-day window; returns files removed.
+pub fn prune_files(dir: str, now: u64) -> u64 needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(trim_slash(dir.clone()))? } catch { std.sys.IoError { .. } => return 0u64 }
+    let cutoff_ts = if now > RETENTION_SECS { now - RETENTION_SECS } else { 0u64 }
+    let cutoff = date_key(cutoff_ts)
+    let removed = 0u64
+    for e in entries {
+        if !is_day_file(e.name.clone()) { continue }
+        let key = e.name[0u64..8u64].clone()
+        if key_before(key.clone(), cutoff.clone()) {
+            let ok = try { std.sys.Fs.remove("${trim_slash(dir.clone())}/${e.name}")?; true } catch { std.sys.IoError { .. } => false }
+            if ok { removed = removed + 1u64 }
+        }
+    }
+    removed
+}
+
+pub struct SampleOut {
+    ok: bool = true
+    err: str = ""
+    appended: bool = false
+    capped: bool = false
+    file: str = ""
+    bytes: u64 = 0
+    pruned_files: u64 = 0
+    sample: WSample = WSample {}
+    ledger: WLedger = WLedger {}
+}
+
+/// One full witness tick: capture, append JSONL, step the ledger, prune the
+/// rolling window, write ledger.json atomically.
+pub fn run_once_at(dir: str, now: u64, home: str) -> SampleOut needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let dummy = ""
+    let _ = dummy
+    let prev = read_ledger(dir.clone())
+    let cap = capture(prev.clone(), now, home)
+    if !cap.ok {
+        return SampleOut { ok: false, err: cap.err, file: "${trim_slash(dir.clone())}/${day_file_name(now)}".clone(), sample: cap.sample, ledger: prev }
+    }
+    let line = "${std.json.encode(cap.sample.clone())}\n"
+    let ap = append_line(dir.clone(), now, line)
+    let stepped = step(prev.clone(), cap.sample.clone(), ap.appended)
+    stepped.capped = prev.capped || ap.capped
+    let ledger = prune_ledger(stepped, now)
+    let wrote = try { std.sys.Fs.write_atomic("${trim_slash(dir.clone())}/ledger.json", std.bytes.of_str(std.json.encode(ledger.clone())))?; true } catch { std.sys.IoError { .. } => false }
+    let pruned = prune_files(dir.clone(), now)
+    let err = if !ap.ok { ap.err.clone() } else if !wrote { "cannot write witness ledger.json".clone() } else { "".clone() }
+    SampleOut {
+        ok: ap.ok && wrote, err, appended: ap.appended, capped: ledger.capped, file: ap.file, bytes: ap.bytes,
+        pruned_files: pruned, sample: cap.sample, ledger,
+    }
+}
+
+pub fn run_once(dir: str, now: u64) -> SampleOut needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/Users/unknown"
+    run_once_at(dir, now, trim_slash(home))
+}
+
+/// Human line for one tick (used by the loop and `curfew witness --once`).
+pub fn describe_tick(o: SampleOut, st: WStatus) -> str {
+    let what = if o.appended {
+        "appended ${o.file} (${o.bytes} B)".clone()
+    } else if o.capped {
+        "file at cap ${FILE_MAX_BYTES} B; not appended".clone()
+    } else {
+        "not appended".clone()
+    }
+    "witness: sample ${o.sample.ts} · ${st.tracked} tracked · ${st.roots} root(s) · ${st.orphans} orphan candidate(s) · ${st.samples} sample(s) · ${what}\n".clone()
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let _ = (std.sys.Stdio.write_out(std.bytes.of_str(s)) ?? ())
+}
+
+/// Loop every `interval_secs` (default 15). Runs until terminated; no root,
+/// no network. Each tick prints one line.
+pub fn run_loop(dir: str, interval_secs: u64, home: str) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
+} {
+    let iv = if interval_secs == 0u64 { 15u64 } else { interval_secs }
+    say("witness: armed · ${dir} · every ${iv}s · ledger ${trim_slash(dir.clone())}/ledger.json\n")
+    loop (n: u64 = 0u64) {
+        let now = now_secs()
+        let o = run_once_at(dir.clone(), now, home.clone())
+        if !o.ok {
+            say("witness: sample failed: ${o.err}\n")
+        } else {
+            let st = status(o.ledger.clone(), now)
+            say(describe_tick(o, st))
+        }
+        // Bound guard only (~47 years at 15 s); a daemon run ends on signal.
+        if n >= 100000000u64 { break }
+        let ms = if iv > 3600u64 { 3600i64 } else { (iv * 1000u64).to_i64() }
+        std.time.sleep(std.time.millis(ms))
+        continue(n + 1u64)
+    }
+    0u8
+}
+
+/// Events for the Sessions view read straight from a witness directory.
+pub fn load_events(dir: str) -> Vec<WEvent> needs { std.sys.Fs } {
+    events(read_ledger(dir))
+}

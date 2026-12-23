@@ -51,6 +51,12 @@ pub struct ProcFact {
     zombie_or_stopped: bool = false
     witness_observed: bool = false
     witness_root_exited: bool = false
+    /// Witness evidence chain (filled only from an observed ledger entry).
+    witness_root_pid: u32 = 0
+    witness_root_harness: str = ""
+    witness_root_cmd: str = ""
+    witness_samples: u64 = 0
+    witness_root_exited_at: u64 = 0
     logged_session: Option<str> = .None
     parent_unreadable: bool = false
     app_owned: bool = false
