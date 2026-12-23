@@ -1,14 +1,16 @@
 # Curfew v2 — Design System (as built)
 
-**Scope:** the visual and interaction system of the made artifact at `5b98265` (Curfew 2.0.0), not a proposal. Where the approved mockup and the built app differ, this document describes the built app and names the gap.
+**Scope:** the visual and interaction system of the made artifact (Curfew 2.0.0 at `f14f021` + the N5a polish in `5ef9e3c`/`bec3801`), not a proposal. Where the approved mockup and the built app differ, this document describes the built app and names the gap.
 
 **Sources of truth**
 - Tokens: `docs/plans/mockups/2026-12-22-curfew-rewrite/tokens.css`; implemented in `packages/curfew.app/tokens.blood` (`Pal`, `pal(paper)`).
 - Shell, overlays, states: `packages/curfew.app/draw.blood`, `main.blood` (window spec 1280×880, min 1024×720).
 - Primitives: `packages/curfew.app/widgets.blood` (chips, buttons, checkboxes, treemap, canvas tree, crescent logo).
-- Views: `packages/curfew.app/views.blood` (Overview, Processes, Ports), `views2.blood` (Disk, Sessions, Apps, Sweep).
+- Views: `packages/curfew.app/views.blood` (Overview, Processes, Ports), `views2.blood` (Disk, Sessions, Apps, Sweep), `views3.blood` (Startup, MCP, shared panel widgets, `info_box`).
+- Modals: `packages/curfew.app/modals.blood` (Startup action preview/refusal, MCP uninstall preview/refusal).
+- View data loaders: `packages/curfew.app/load.blood` (fixture QA home, Startup/MCP plan requests, filters).
 - State / update: `packages/curfew.app/state.blood`; aggregation and copy helpers: `packages/curfew.app/prep.blood`.
-- Captures: `~/.hermes/profiles/builder/cache/scratch/{m0,m3,m4b,m5b1,m5b2a}/*.png` (listed in §10); approved mockup PNGs in `docs/plans/mockups/2026-12-22-curfew-rewrite/`.
+- Captures: `~/.hermes/profiles/builder/cache/scratch/{m0,m3,m4b,m5b1,m5b2a,n4}/*.png` (listed in §10); approved mockup PNGs in `docs/plans/mockups/2026-12-22-curfew-rewrite/`; Startup/MCP mockups in `docs/plans/mockups/2026-12-23-memory-relief/`.
 
 ---
 
@@ -18,7 +20,7 @@ Curfew is a single-user, night-or-paper macOS operations console. Its language i
 
 - **The state is the title.** Each view opens with a sentence about this machine (Overview: "Something is left behind." / "The house is still warm." / "The house is quiet."), then the primary safe next step.
 - **Dividers, not cards.** One bordered data panel per region (`bg panel`, 1 px `line`, radius 12) with hairline row separators (`line-soft`). Buttons carry consequence: primary (accent fill) for the safe forward step, outlined for inspect/navigate.
-- **Status never relies on colour alone.** A verdict is a 6 px dot plus its word ("Clear now", "Regenerable", "Needs review", "Keep"); warnings, witness state and banners are dot + text. Tiles carry a 3 px semantic top edge and, at ≥96×56, the verdict word.
+- **Status never relies on colour alone.** A verdict is a 6 px dot plus its word ("Clear now", "Regenerable", "Needs review", "Keep"); warnings, witness state and banners are dot + text. Tiles carry a 3 px semantic top edge and, at ≥96×56, the verdict word; a tile that is too short for that row (≥96 wide, <56 high) folds the verdict word into its size line (`2.8 GB · Needs review`, or the complete verdict word alone when the pair does not fit) so the verdict is never colour-only. Startup verdicts and MCP statuses are chips (dot + word); chips and counts use singular/plural agreement (`1 helper`, `13 orphan candidates` — no `(s)` placeholders).
 - **Plain words at the boundary.** The UI says Clear now / Regenerable / Needs review / Keep; rule ids (`disk.temp_precedence`, `proc.orphan_clear`), pids, paths and evidence live in inspectors, the Sweep preview, and `--json`.
 - **Two signature visuals:** the Residue atlas (squarified treemap of measured disk bytes in four buckets) and Session trees (root ring + helper circles sized by RSS). Both are doors into detail.
 
@@ -138,8 +140,11 @@ Inline sizes: Sweep selected-total 30 semibold; stat columns 24 medium; buttons 
    - `Ports` — port item count
    - `Disk` — `fmt_bytes(scanned)` (clear + regenerable + review + keep)
    - `Sessions` — `<n> trees` (live/protected session rows with a root)
+   - `Startup` — startup item count (`startup_doc.items.len()`)
+   - `MCP` — MCP server count (`mcp_doc.servers.len()`)
    - `Apps` — app count
    - `Sweep` — no count
+   Nav order is **9 items** (Memory omitted — `docs/plans/2026-12-23-memory-relief.md` inserts it 3rd, between Processes and Ports, making the final 10; the Startup/MCP mockups already show that 10-item rail). `⌘1…⌘9` map to this order and `⌘K` lists the same 9 entries (`⌘6` Startup, `⌘7` MCP).
 3. Spacer; hairline; bottom block: witness dot (6 px) + `Witness armed · N samples` / `Witness stale · N samples` / `Witness not started`; sub-line (`last Ns ago · N orphan candidate(s)` or `last Ns ago · N tracked` / `last sample Ns ago · chain may be cold` / `attribution is inferred/unknown until a sample`); hostname (ellipsed to 30 bytes); `Last scan HH:MM · N ms` (UTC labels — KI-18).
 
 **Topbar** (44 px high, horizontal padding 28): crumb (`<View>`; `Disk / <bucket name>` when drilled) on the left; right: outlined `⌘K  Jump to…`, outlined theme button (`◐ Paper` in night, `◑ Night` in paper), outlined `Rescan` (disabled with label `Scanning…` while a scan is requested).
@@ -198,6 +203,24 @@ Inline sizes: Sweep selected-total 30 semibold; stat columns 24 medium; buttons 
 - `Witness events` section → `Ancestry ledger` panel (`last 7 d · witness off` / `armed · N samples` / `stale · N samples`): up to 8 rows: `orphan-candidate` → "<Harness> root <pid> exited → child <pid> survives · <cmd>"; `root-live` → "<Harness> root <pid> live · N sample(s) · <cmd>"; any other event → "<Harness> root <pid> exited · no surviving child observed". Rows are tagged `observed`; overflow row "`N more witness event(s) in the ledger`". Armed with no events: "witness armed · no root or orphan event observed yet". Not started: "witness not started · attribution is inferred/unknown" plus the legacy row "21 Nov · 1,232 orphaned keep-alives · 580 MB · reaped".
 - Footer states evidence precedence observed > logged > inferred > unknown and that Curfew never invents a session link.
 
+### Startup
+- **Header:** title `Startup`, state line (`<n> startup items need review` with an amber dot, or `No startup item needs review` in sage), scope sentence (user agents, system-wide jobs, login items, protected/admin counts, legacy labels, restart loops, missing targets), and a BTM note: `Background Items list unavailable — open System Settings → General → Login Items` (never `sfltool`; see §11). Right of the sentence: `Open Login Items settings` (opens `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`).
+- **4 metric cards:** `Startup items` (`<u> user · <s> system · <l> login`), `Running now` (`<n> procs · <rss> RSS`), `Holding` (`<rss>` + `<n> procs · <p> port(s)`), `Need review` (`<a> retired · <b> orphaned · <c> loop`).
+- **Filter chips** (`All · N`, `Login items · N`, `User agents · N`, `System-wide · N`, `Running · N`, `Review · N`, `Disabled · N`) + local search field on its own row at narrow widths (type/Backspace/Esc; ignored while the palette or a modal is open).
+- **Table panel** `Startup inventory` (`launchd + login items · Apple hidden`): columns Item (label/name + plist path, middle-ellipsized keeping the `.plist` tail), Type, Scope, State (`startup_state_cell`: `pid N · 20 MB`, `loaded idle · 5 runs`, `missing program · exit 127`, `unloaded`, `disabled`), Verdict chip (Protected, Retired app, Restart loop, Orphaned, Admin required, Disabled, App-managed, Normal — dot + word, colour plus text). Row select; `Review` is the model's review flag (Retired app / Restart loop / Orphaned).
+- **Inspector** (`Selected item · <kind> · <Scope>`): facts (Trigger, Program, Holding, Scope, State, Runs, Last exit, Owner, Rule), `Why it exists`, notes, `Other startup items` cross-links, and for inspect-only items the sentence `Inspect only: <Verdict> (<rule>) — never disabled, quarantined or removed`. Actions are gated by `startup_can_act` (user agent → `Disable agent…`, `Enable agent…`, `Quarantine plist…`; login item → `Remove login item…`; always `Reveal plist`, and `Open Login Items settings`).
+- **Action modal** (600 px, radius 14, scrim): title `<Verb> <target>?`; meta line `<kind> <scope> · <target> · <state>`; planning line while the exec planner runs; either the refusal block (`Refused — <code>: <reason>`, nothing is changed, notes) or the plan (verdict chip, `plan: <action> · <kind> <scope> · <label>`, plist path, warning box, planned `launchctl`/`osascript` commands with overflow count, wrapped warnings/notes, `Reversible — …`/`Not auto-reversible — …`, guard sentence, fixture note); footer `Confirm` (disabled while planning/refused/done/fixture; label `Preview only` in fixture mode) + `Cancel`. The **body scrolls inside the window** (`max_h` from the window height) and the footer buttons stay pinned; when the body is taller than the window a hint line reads `The preview is taller than the window — scroll this panel for the rest; the buttons below stay pinned.` (KI-87 fixed in N5a).
+- Empty state: `Loading the startup inventory…` / `Startup inventory unavailable` panel when the fixture dir is absent.
+
+### MCP
+- **Header:** title `MCP`, state line (`<n> servers need review` / `No MCP server needs review`), scope sentence (harnesses scanned, running servers, config entries, shared servers, the "configured idle is not unused" rule), metadata `sampled HH:MM`, `ps ancestry + config readers`, `<n> harnesses scanned`.
+- **4 metric cards:** `Running servers` (`<n> procs · <rss>`), `Harnesses` (`<n> registered`), `Review` (`<n> disabled · orphaned · broken`), `Config entries` (`Hermes 6 · Codex 3 · OpenCode 1` style breakdown).
+- **Filter chips** (`All · N`, `Running · N`, `In use · N`, `Review · N`, `Configured idle · N`, `Disabled · N`) + local search on its own row at narrow widths.
+- **Table panel** `MCP servers`: Server (name + canonical command, session paths shortened to `~`/`<store>`), Running (count + RSS), Used by (harness chips with a source code: `cfg`, `obs`, `cfg+obs`; `launchd`/`app-managed` owners show as their own chip), Config (`~/.hermes/config.yaml` or `observed` when only parent-observed), Status chip (Broken, Orphaned, Disabled, Remote idle, App-managed/launchd, In use, Configured idle).
+- **Inspector** (`Selected server`): facts (size/pid, program, transport, ports, install source, harness config), `Which harness uses it` (family, entry name, enabled/DISABLED, pids, observed parents), notes, rule, the harness note `configured idle is not unused`, and a `Review queue: Disabled / Orphaned / Broken` block with `not started since boot is an observation only`. Buttons: `Uninstall MCP…` (enabled for non-app-managed entries; app-managed/launchd entries show the refusal reason instead), `Reveal configs`, `Open in Processes`.
+- **Review / unused panel:** Disabled · Orphaned · Broken rows; Configured idle is listed separately and labelled *not unused*; "not started since boot" is never a verdict.
+- **Uninstall modal** (620 px): title `Uninstall <name>?`; meta `<n> config harness(es) · <n> running pids · <install source>`; harness checkbox list (with each config path) or `All referencing config harnesses (--all)` when more than one config harness references it, a `Stop the orphaned process (--stop)` checkbox for an Orphaned server, or `No editable config references this server — the planner refuses…`; observed-only harness notes (`read-only/manual, no editable config; its pids are not stopped`); install-quarantine opt-in checkbox with the install-source explanation; a standing note box (SIGTERM only, 5 s wait, no SIGKILL, no harness/gateway restart, Hermes runtime/cache untouched, no `--no-stop`, whole-file 0600 backups in a 0700 dir never printed); then either the refusal block or the preview contract (numbered steps: quarantine configs with backup path/bytes/original mode, stop pids with harness and RSS, install-dir move), wrapped warnings/notes, `Reversible — …`, `Plan steps (human steps, not a shell block)` numbered from `Commands`, and the fixture note; footer `Preview only`/`Uninstall MCP` + `Cancel`. Same pinned footer + scrolling body + hint line as the Startup modal.
+
 ### Apps
 - Hero counts (installed, never used normal apps, running, >100 MB residue) and the last-used/quarantine rule; outlined `Residue on disk` → Disk.
 - Filter chips: `All · N`, `Never used · N`, `Running · N`, `System · protected · N`.
@@ -235,7 +258,14 @@ Every visualization opens a real destination; back paths are explicit buttons (n
 | Disk checkbox | click (non-Keep only) | Toggle id in selection; any change invalidates an existing preview |
 | Apps row / `Uninstall…` | click | Inspector residue breakdown; modal preview of bundle + residue, or refusal reason |
 | Sweep `Back to disk`, `Preview selection`, `Confirm & apply`, `Restore…` | click | Return to Disk; build exact preview; apply previewed plan; open restore confirmation |
-| Overlays | scrim click / `Esc` | Close palette / uninstall / restore overlay |
+| Startup row | click | Select item → inspector (facts, why, notes, other items, actions gated by `startup_can_act`) |
+| Startup action button (`Disable agent…` etc.) | click | Open the Startup action modal; the exec planner builds the preview between turns (fixture mode: the pure N1 preview) |
+| Startup modal `Reveal plist` / `Open Login Items settings` | click | `/usr/bin/open` on the plist or `x-apple.systempreferences:com.apple.LoginItems-Settings.extension` (suppressed in fixture/QA mode) |
+| MCP row | click | Select server → inspector (attribution, pids, config path, notes, review queue block) |
+| MCP `Uninstall MCP…` | click | Open the MCP uninstall modal; the N3 planner builds the preview for the current harness selection (fixture mode: preview only) |
+| MCP harness checkbox / `All referencing config harnesses` / stop orphan / quarantine install | click | Re-plan the preview (`mcp_modal_sig` invalidates a stale doc) |
+| MCP `Reveal configs` / `Open in Processes` | click | `/usr/bin/open` on the config paths, or jump to the Processes view |
+| Overlays | scrim click / `Esc` | Close palette / uninstall / restore / Startup / MCP overlay |
 
 Only one Disk drill level is stored; drill state is reset when navigating to Disk from the rail/palette.
 
@@ -248,8 +278,8 @@ Only one Disk drill level is stored; drill state is reset when navigating to Dis
 | Loading / scanning | content area before first report | Panel "Scanning this Mac" with copy: reads process table, ports, launchd, disk metadata; "A cold scan takes about 10 s on this Mac; a rescan about 1 s. Nothing is changed by a scan."; topbar `Scanning…` disabled |
 | Load error | fixture/corpus unreadable | Panel "Cannot read the scan" + error (`fixture corpus unreadable: …`) |
 | Rescanning | loaded view while `want_scan` | Banner (accent dot) "Rescanning this Mac…" — "The previous numbers stay on screen until the new read finishes." The startup scanning card is proven in captures; the click/tick-driven rescan repaint path is unverified (KI-16 update) |
-| Incomplete scan | `report.scan != "complete"` | Amber banner "Scan incomplete — totals are lower bounds" + `<N> path(s) could not be read (permission): <first>` |
-| Unreadable paths (complete scan) | `errors.len() > 0` | Amber dot note "`<N>` unreadable path(s) named in the scan. Totals are lower bounds." |
+| Incomplete scan | `report.scan != "complete"` | Amber banner "Scan incomplete — totals are lower bounds" + `<N> path(s) could not be read (permission): <first>` (N5a: `${numer(n, "path")} could not be read …` → `1 path could not be read`) |
+| Unreadable paths (complete scan) | `errors.len() > 0` | Amber dot note "`<N>` unreadable path(s) named in the scan. Totals are lower bounds." (`numer`: `1 unreadable path named …` / `3 unreadable paths named …`) |
 | Empty | per view | Overview atlas: "No reclaimable residue found…"; trees: "No live agent session tree…"; Start here: rowless message; Processes: "No process matches this filter."; Ports: "No listening port matches this filter."; Disk: no tiles / no children / "Nothing reclaimable on this scan…"; Sessions: "No agent session stores found on this scan."; Apps: "No installed app matches this filter."; Sweep: no selection / no preview / empty journal / empty quarantine; inspector: "Nothing selected." |
 | Disabled | buttons, checkboxes, rows | Opacity 0.42 (buttons) / 0.45 (checkboxes), no click handler attached; reason text sits next to the control (Sweep reason, app refusal, Keep checkbox) |
 | Partial warning / review | warnings | Warnings listed in inspector (code · text); counts in section label; never a verdict by themselves |
@@ -307,14 +337,26 @@ The delivered screens were read from these real captures (not composites):
 | M4b | `m4b/m4b-sweep-preview.png`, `…sweep-applied.png`, `…sweep-empty.png`, `…uninstall-preview.png`, `…uninstall-result.png`, `…uninstall-refused.png`, `…restore-list.png`, `…restore-confirm.png`, `…restore-result.png`, `…restore-conflict.png`, `…reap-preview.png`, `…reap-applied.png` | Sweep / uninstall / restore / reap QA flows |
 | M5b1 | `m5b1/m5b1-overview.png`, `…sessions.png`, `…sessions-notstarted.png` | witness armed ledger + Sessions history/events |
 | M5b2a | `m5b2a/pkg-launch-overview.png` | installed `~/Applications/Curfew.app` launched (uid 501), loaded Overview |
+| N4 | `n4/n4-<view>-{night,paper}-{1280x880,1024x768}.png` | 36 view captures = 9 views (Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep) × night/paper × 1280×880/1024×768; `n4-modal-{startup_disable,startup_refused,mcp_uninstall,mcp_refused}-night-1280x880.png`, `n4-modal-startup_disable-paper-1280x880.png`, `n4-modal-mcp_uninstall-{night,paper}-1280x880.png` |
+| N5a | `n4/` (recaptured in place) | all 36 view captures recaptured after the KI-85/86 copy and cell fixes, plus 11 modal captures: the N4 six at 1280×880 and five at 1024×768 (`n4-modal-{startup_disable,startup_refused,mcp_refused}-night-1024x768.png`, `n4-modal-mcp_uninstall-{night,paper}-1024x768.png`) proving the KI-87 pinned-footer fix. `n4/provenance.json` holds the window id/bounds and env for every capture |
 
-Each capture was also downscaled to `*-s.png` for the vision read. Approved mockup references remain at `docs/plans/mockups/2026-12-22-curfew-rewrite/` (`overview-{dark,light}.png`, `processes-{dark,light}.png`, `disk-dark.png`, `disk-drilldown-dark.png`, `sessions-dark.png`, `apps-dark.png`, `apps-uninstall-dark.png`, `ports-dark.png`, `sweep-dark.png`).
+Each capture was also downscaled to `*-s.png` for the vision read. Approved mockup references remain at `docs/plans/mockups/2026-12-22-curfew-rewrite/` (`overview-{dark,light}.png`, `processes-{dark,light}.png`, `disk-dark.png`, `disk-drilldown-dark.png`, `sessions-dark.png`, `apps-dark.png`, `apps-uninstall-dark.png`, `ports-dark.png`, `sweep-dark.png`) and `docs/plans/mockups/2026-12-23-memory-relief/` (`startup.html` + `startup-{night,paper,modal}.png`, `mcp.html` + `mcp-{night,paper,modal}.png`).
+
+**Capture matrix (as built).** 9 views × 2 themes × 2 sizes = 36 view captures, plus 11 modal captures at the two sizes = **47** files in `n4/`. The Startup/MCP mockups draw a 10-item rail (Memory included); the app has 9 items because the Memory view belongs to `docs/plans/2026-12-23-memory-relief.md` and was not built — that plan rebases to the 10-nav shell and 40 view captures when Memory lands.
 
 ---
 
 ## 11. Known gaps and deviations (pointers)
 
 Tracked in `docs/known-issues.md`: text truncation uses a byte-budget estimate, not measured width (KI-18, KI-19, KI-32); no SVG nav/topbar icons (text-only theme button); palette has no text filter; clock labels are UTC; Disk inspector lacks a "held open by `<process>`" line (held disk rows are Keep-excluded; Processes inspector lists holders); no headless UI tests (app state wiring exercised by the QA harness); fixture report stays static after apply (KI-31); `History` enabled only from ledger events; `Sweep` QA-only flags `CURFEW_QA_*` (KI-31).
+
+Startup/MCP additions to this list:
+- **Nav is 9 items, mockups draw 10.** Memory is not built; the Startup/MCP mockups already show the Memory row. Capture matrix is 36 views + 11 modals (not 40).
+- **No AI advisor in these views.** The Startup/MCP views are rules-only: no LLM call, no network, no model in any verdict, status, count or guard. The on-demand AI-alternatives advisor is Memory-plan scope and does not exist yet.
+- **BTM gap.** Background Items (SMAppService/BTM) are not enumerated: `/usr/bin/sfltool dumpbtm` hung >20 s on this host, so the app never calls it and shows `Background Items list unavailable — open System Settings → General → Login Items` + a settings deep link. Visible coverage is launchd plists + `launchctl` + System Events login items.
+- **Modal bodies scroll** when a preview is taller than the window (`max_h` from `win_h`), with a hint line above the pinned footer (KI-87). Scroll position is not preserved when the preview re-plans after a checkbox change.
+- **Short treemap tiles** (<56 px high) fold the verdict word into the size line and drop the size when the pair does not fit (KI-86 fixed for the Disk atlas tile; the Overview tile shows `Needs review` alone).
+- **Startup/MCP QA overrides**: `CURFEW_STARTUP_FIXTURES`, `CURFEW_MCP_FIXTURES`, `CURFEW_QA_TARGET`, `CURFEW_QA_MODAL` (`startup-disable|startup-enable|startup-quarantine|startup-login-remove|mcp-uninstall`), `CURFEW_QA_FROM`, `CURFEW_QA_INSTALL_QUARANTINE`, `CURFEW_QA_STOP`, `CURFEW_QA_MCP_HOME` — honored only with `CURFEW_FIXTURES` + `CURFEW_STORE`; fixture mode never applies.
 
 Observed while writing this document — resolved since (kept for history):
 
