@@ -232,12 +232,38 @@ fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs {
     walk_root(t.path.clone(), t.shallow)
 }
 
+/// Combine two measurements (the facts-root walk and the app/session/worktree
+/// walk): every list is concatenated, every counter summed. Keys are disjoint by
+/// construction; an extra root whose path the first walk already measured is
+/// aliased by the caller and never walked twice.
+pub fn merge_measures(a: DiskMeasure, b: DiskMeasure) -> DiskMeasure {
+    let out = DiskMeasure {}
+    for x in a.measured { out.measured.push(x.clone()) }
+    for x in b.measured { out.measured.push(x.clone()) }
+    for x in a.symlinks { out.symlinks.push(x.clone()) }
+    for x in b.symlinks { out.symlinks.push(x.clone()) }
+    for x in a.errors { out.errors.push(x.clone()) }
+    for x in b.errors { out.errors.push(x.clone()) }
+    for x in a.notes { out.notes.push(x.clone()) }
+    for x in b.notes { out.notes.push(x.clone()) }
+    for x in a.cache_entries { out.cache_entries.push(x.clone()) }
+    for x in b.cache_entries { out.cache_entries.push(x.clone()) }
+    out.tasks = a.tasks + b.tasks
+    out.buckets = a.buckets + b.buckets
+    out.walked = a.walked + b.walked
+    out.dup_bytes = a.dup_bytes + b.dup_bytes
+    out.dup_files = a.dup_files + b.dup_files
+    out.reused = a.reused + b.reused
+    out.expand_tasks = a.expand_tasks + b.expand_tasks
+    out
+}
+
 /// Measure every existing root; missing roots are skipped (no fact, no error).
 /// Roots are expanded into directory tasks and walked by a pool of child
 /// processes (`curfew __walk`, one JSON line per task); any task the pool did not
 /// answer is walked in-process, and a root whose walk failed falls back to `du`.
 pub fn measure_roots(roots: Vec<DiskRoot>, cached: Vec<CacheEntry>) -> DiskMeasure needs {
-    std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys, std.sys.Env, std.sys.FsSys
+    std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys
 } {
     let out = DiskMeasure {}
     let walk_keys = Vec.new<str>()

@@ -30,20 +30,12 @@ pub struct PoolChunk {
     ms: u64 = 0
 }
 
-/// Absolute path of the running executable (argv[0] resolved against cwd).
+/// Absolute path of the running executable (the process's own image path).
 /// Empty when it cannot be determined; the caller then stays in-process.
-/// Note: `std.sys.Env.arg(i)` is 0-based over user args (argv[i+1]); the program
-/// path comes from `std.os.argv0_bytes()`.
-pub fn self_exe() -> str needs { std.sys.Env, std.sys.FsSys } {
-    let a0 = match std.os.argv0_bytes() {
-        .Some(b) => std.text.from_utf8_lossy(b.view_range(0u64, b.len())),
-        .None => "".clone()
-    }
-    if a0.len() == 0u64 { return "".clone() }
-    if a0.starts_with("/") { return a0.clone() }
-    let cwd = cwd_now()
-    if cwd.len() == 0u64 { return "".clone() }
-    "${cwd}/${a0}"
+/// Uses `std.sys.Process.self_path()` (shareable) so the walk can run inside a
+/// task without reaching the non-shareable `std.sys.Env` service.
+pub fn self_exe() -> str needs { std.sys.Process } {
+    try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "".clone() }
 }
 
 /// Expand a root into tasks: a shallow task counts the directory's direct files,

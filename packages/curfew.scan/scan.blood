@@ -1,31 +1,56 @@
 /// M2 read-only scan: run every collector once and return the model's Corpus.
+///
+/// M2g overlap: the cache/temp/artifact trees (`disk_roots`) are known before any
+/// process fact, so their walk is forked as a task while the launchd/ps/lsof/
+/// session/worktree/app collectors run on the calling thread. The app, session and
+/// worktree roots the collectors discover are walked afterwards (a root whose path
+/// the first walk already measured — an app residue dir that is also a cache root —
+/// reuses that measurement instead of being walked twice).
 namespace curfew.scan
 
-pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+/// Result of the process-side collectors (everything except the facts-root walk).
+struct FactsOut {
+    lstate: LaunchdState = LaunchdState {}
+    procs: Vec<curfew.model.ProcFact> = []
+    lf: LsofFiles = LsofFiles {}
+    port_list: Vec<u16> = []
+    port_pid: Map<u16, u32> = Map.new<u16, u32>()
+    port_addr: Map<u16, str> = Map.new<u16, str>()
+    plans: Vec<SessionPlan> = []
+    live_ids: Vec<str> = []
+    ended_ids: Vec<str> = []
+    wt_facts: Vec<curfew.model.WorktreeFact> = []
+    drafts: Vec<AppDraft> = []
+    extra_roots: Vec<DiskRoot> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+    incomplete: Vec<str> = []
+    ancestors: Vec<u32> = []
+    my_sess: str = ""
+    my_cwd: str = ""
+    booted: u64 = 0
+    ms: u64 = 0
+}
+
+fn collect_facts(home: str, tmp: str, now: u64, uid: u32) -> FactsOut needs {
+    std.sys.Fs, std.sys.Process, std.sys.FsSys, std.sys.Clock
 } {
-    let t_all = std.time.Timer.start()
-    let now = now_secs()
-    let home = home_dir()
-    let tmp = temp_root()
-    let uid = caller_uid()
-    let host = host_name()
-    let booted = parse_boottime(run_tool("/usr/sbin/sysctl", ["-n", "kern.boottime"]).stdout.clone())
+    let t = std.time.Timer.start()
+    let out = FactsOut {}
     let errors = Vec.new<str>()
     let notes = Vec.new<str>()
     let incomplete = Vec.new<str>()
+    out.booted = parse_boottime(run_tool("/usr/sbin/sysctl", ["-n", "kern.boottime"]).stdout.clone())
 
-    let t_launchd = std.time.Timer.start()
     // launchd membership across both domains + agent plist index
     let lstate = collect_launchd(home.clone(), uid)
-    let launchd_ms = t_launchd.elapsed_ms()
     for e in lstate.errors { if errors.len() < 200u64 { errors.push(e.clone()) } }
     if !lstate.membership_checked {
         notes.push("launchd membership could not be checked on one domain: unlabeled ppid==1 processes stay unknown (KI-3)".clone())
     }
+    out.lstate = lstate.clone()
 
     // one process snapshot
-    let t_ps = std.time.Timer.start()
     let psout = run_tool("/bin/ps", ["-axo", "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=", "-ww"])
     let procs0 = Vec.new<curfew.model.ProcFact>()
     if psout.ok {
@@ -35,21 +60,17 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     } else {
         incomplete.push("processes: /bin/ps failed (${psout.code}): ${psout.stderr.trim()}".clone())
     }
-    let ps_ms = t_ps.elapsed_ms()
 
     // listening TCP ports
-    let t_lp = std.time.Timer.start()
-    let lout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcPn", "-iTCP", "-sTCP:LISTEN"])
+    let lout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcPn", "-iTCP", "-sTCP:LISTEN".clone()])
     let listeners = Vec.new<PortOwner>()
     if lout.ok || lout.stdout.trim().len() > 0u64 {
         listeners = parse_lsof_listen(lout.stdout.clone())
     } else {
         incomplete.push("ports: /usr/sbin/lsof -iTCP -sTCP:LISTEN failed (${lout.code}): ${lout.stderr.trim()}".clone())
     }
-    let lsof_ports_ms = t_lp.elapsed_ms()
 
     // working directories + open files + file holders (one lsof pass)
-    let t_lf = std.time.Timer.start()
     let fout = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn"])
     let lf = LsofFiles {}
     if fout.ok || fout.stdout.trim().len() > 0u64 {
@@ -57,7 +78,7 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     } else {
         incomplete.push("file holders: /usr/sbin/lsof -F pcn failed (${fout.code}): ${fout.stderr.trim()}".clone())
     }
-    let lsof_files_ms = t_lf.elapsed_ms()
+    out.lf = lf.clone()
 
     // ports: one fact per port, public bind address preferred
     let port_pid = Map.new<u16, u32>()
@@ -88,61 +109,128 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     }
 
     let procs1 = enrich(procs0, lf, ports_by_pid, home.clone())
-    let t_join = std.time.Timer.start()
     let procs2 = fill_launchd(procs1, lstate, 220u64)
-    let join_ms = t_join.elapsed_ms()
 
     let mypid = std.sys.Process.pid()
-    let ancestors = ancestors_of(procs2, mypid)
-    let my_sess = session_of(procs2, mypid)
-    let my_cwd = cwd_now()
+    out.ancestors = ancestors_of(procs2, mypid)
+    out.my_sess = session_of(procs2, mypid)
+    out.my_cwd = cwd_now()
 
-    // sessions, worktrees, apps, disk roots
-    let t_sess = std.time.Timer.start()
+    // sessions, worktrees, apps
     let sess = scan_sessions(home.clone(), procs2, lstate)
-    let sess_ms = t_sess.elapsed_ms()
-    let t_wt = std.time.Timer.start()
     let wt = scan_worktrees(home.clone(), now, mut errors)
-    let wt_ms = t_wt.elapsed_ms()
-    let t_apps = std.time.Timer.start()
     let app_roots = Vec.new<DiskRoot>()
     let drafts = scan_apps(home.clone(), procs2, mut app_roots, mut errors, mut notes)
-    let apps_ms = t_apps.elapsed_ms()
-    let t_roots = std.time.Timer.start()
-    let facts_roots = disk_roots(home.clone(), tmp.clone(), now, mut errors, mut notes)
-    let roots_ms = t_roots.elapsed_ms()
 
-    let measure = Vec.new<DiskRoot>()
-    for r in facts_roots { measure.push(DiskRoot { key: r.id.clone(), path: r.path.clone(), label: r.label.clone() }) }
-    for r in sess.roots { measure.push(r.clone()) }
-    for r in wt.roots { measure.push(r.clone()) }
-    for r in app_roots { measure.push(r.clone()) }
+    let extra = Vec.new<DiskRoot>()
+    for r in sess.roots { extra.push(r.clone()) }
+    for r in wt.roots { extra.push(r.clone()) }
+    for r in app_roots { extra.push(r.clone()) }
 
-    let t_disk = std.time.Timer.start()
+    out.procs = procs2
+    out.port_list = port_list
+    out.port_pid = port_pid
+    out.port_addr = port_addr
+    out.plans = sess.plans
+    out.live_ids = sess.live_ids
+    out.ended_ids = sess.ended_ids
+    out.wt_facts = wt.facts
+    out.drafts = drafts
+    out.extra_roots = extra
+    out.errors = errors
+    out.notes = notes
+    out.incomplete = incomplete
+    out.ms = t.elapsed_ms()
+    out
+}
+
+pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+} {
+    let t_all = std.time.Timer.start()
+    let now = now_secs()
+    let home = home_dir()
+    let tmp = temp_root()
+    let uid = caller_uid()
+    let host = host_name()
+    let errors = Vec.new<str>()
+    let notes = Vec.new<str>()
     let cached = if fresh {
         Vec.new<CacheEntry>()
     } else {
         load_cache(home.clone(), host.clone(), now, RESCAN_TTL_S)
     }
-    let m = measure_roots(measure, cached)
-    let disk_ms = t_disk.elapsed_ms()
+
+    // Facts roots (caches, temp entries, project artifacts) are known up front.
+    let t_roots = std.time.Timer.start()
+    let facts_roots = disk_roots(home.clone(), tmp.clone(), now, mut errors, mut notes)
+    let roots_ms = t_roots.elapsed_ms()
+    let fact_measure = Vec.new<DiskRoot>()
+    for r in facts_roots { fact_measure.push(DiskRoot { key: r.id.clone(), path: r.path.clone(), label: r.label.clone() }) }
+
+    // Overlap: the facts-root walk runs as one task; the process-side collectors
+    // (launchd, ps, lsof, sessions, worktrees, apps) and the walk of the roots
+    // they discover run as the other. Both walk waves share the same FS.
+    let fact_paths = Map.new<str, bool>()
+    for r in facts_roots { fact_paths.insert(r.path.clone(), true) }
+    let t_walk = std.time.Timer.start()
+    let (m1, cc) = all {
+        curfew.scan.measure_roots(fact_measure, cached.clone()),
+        {
+            let c0 = collect_facts(home.clone(), tmp.clone(), now, uid)
+            let rest = Vec.new<DiskRoot>()
+            for r in c0.extra_roots {
+                if !fact_paths.contains(r.path.clone()) { rest.push(r.clone()) }
+            }
+            let m2x = measure_roots(rest, cached.clone())
+            (c0, m2x)
+        }
+    }
+    let overlap_ms = t_walk.elapsed_ms()
+    let c = cc.0.clone()
+    let m2 = cc.1.clone()
+    let disk_ms = overlap_ms
+
+    // Roots the collectors discovered: alias any path the facts walk already has,
+    // and merge both measurements.
+    let m = m1.clone()
+    let kb_by_path = Map.new<str, u64>()
+    let ok_by_path = Map.new<str, bool>()
+    for e in m.cache_entries {
+        kb_by_path.insert(e.path.clone(), e.kb)
+        ok_by_path.insert(e.path.clone(), e.ok)
+    }
+    let alias_n = 0u64
+    for r in c.extra_roots {
+        if fact_paths.contains(r.path.clone()) {
+            let kb = kb_by_path.lookup(r.path.clone()) ?? 0u64
+            let ok = ok_by_path.lookup(r.path.clone()) ?? true
+            m.measured.push(Measured { key: r.key.clone(), path: r.path.clone(), kb, ok })
+            alias_n += 1u64
+        }
+    }
+    m = merge_measures(m, m2)
+
+    for e in c.errors { if errors.len() < 200u64 { errors.push(e.clone()) } }
+    for n in c.notes { notes.push(n.clone()) }
     for e in m.errors { if errors.len() < 300u64 { errors.push(e.clone()) } }
     for n in m.notes { notes.push(n.clone()) }
+    let incomplete = c.incomplete.clone()
     if m.errors.len() > 0u64 {
         notes.push("disk totals are lower bounds: ${m.errors.len()} unreadable path(s) named in Errors (KI-7)".clone())
     }
-    notes.push("disk walk: ${m.walked} root(s) via getattrlistbulk, ${m.tasks} du fallback task(s), ${m.buckets} bucket(s)".clone())
+    notes.push("disk walk: ${m.walked} root(s) via getattrlistbulk, ${m.tasks} du fallback task(s), ${m.buckets} bucket(s), ${alias_n} alias(es)".clone())
     if m.reused > 0u64 {
         notes.push("rescan: ${m.reused} of ${m.walked} root(s) reused from the rescan cache (mtime unchanged, TTL ${RESCAN_TTL_S} s)".clone())
     }
 
-    let owners = session_owners(sess.plans)
-    let disk = disk_facts(facts_roots, m, now, lf, owners)
-    let wts = worktree_facts(wt.facts, m)
-    let sessions = session_facts(sess.plans, m)
-    let apps = app_facts(drafts, m.measured)
-    let ports = port_facts(port_list, port_pid, port_addr, procs2, lstate, uid)
-    let procs = attribute_logged(procs2, sess.plans)
+    let owners = session_owners(c.plans)
+    let disk = disk_facts(facts_roots, m, now, c.lf, owners)
+    let wts = worktree_facts(c.wt_facts, m)
+    let sessions = session_facts(c.plans, m)
+    let apps = app_facts(c.drafts, m.measured)
+    let ports = port_facts(c.port_list, c.port_pid, c.port_addr, c.procs, c.lstate, uid)
+    let procs = attribute_logged(c.procs, c.plans)
 
     let scan = if incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() }
     let total_ms = t_all.elapsed_ms()
@@ -151,7 +239,7 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
         m.cache_saved = saved
         notes.push("rescan cache: wrote ${m.cache_entries.len()} root measurement(s) to the Curfew store (saved=${saved}, TTL ${RESCAN_TTL_S} s)".clone())
     }
-    notes.push("phases: launchd ${launchd_ms} ms, ps ${ps_ms} ms, lsof-ports ${lsof_ports_ms} ms, lsof-files ${lsof_files_ms} ms, join ${join_ms} ms, sessions ${sess_ms} ms, worktrees ${wt_ms} ms, apps ${apps_ms} ms, roots ${roots_ms} ms, disk ${disk_ms} ms".clone())
+    notes.push("phases: roots ${roots_ms} ms, collectors ${c.ms} ms, walk window ${overlap_ms} ms (facts ${m1.walked} + discovered ${m2.walked} roots, ${alias_n} aliased), post ${total_ms - roots_ms - overlap_ms} ms".clone())
     notes.push("timings: total ${total_ms} ms, disk walk ${disk_ms} ms (${m.walked} roots, ${m.dup_files} hard-link dup(s), pool width ${std.tasks.Tasks.width()})".clone())
     notes.push("collectors: M2 real scan (one ps snapshot, lsof, launchctl list/print, plutil, mdls, git, getattrlistbulk walk); read-only, no root, no network".clone())
 
@@ -160,15 +248,15 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
             captured_at: now,
             hostname: host,
             version: "2.0.0-m2".clone(),
-            booted_at: booted,
+            booted_at: c.booted,
             home: home.clone(),
             caller_uid: uid,
-            current_session_id: my_sess,
-            current_cwd: my_cwd.clone(),
+            current_session_id: c.my_sess.clone(),
+            current_cwd: c.my_cwd.clone(),
             temp_root: tmp.clone(),
-            curfew_ancestors: ancestors,
-            live_sessions: sess.live_ids.clone(),
-            ended_sessions: sess.ended_ids.clone(),
+            curfew_ancestors: c.ancestors.clone(),
+            live_sessions: c.live_ids.clone(),
+            ended_sessions: c.ended_ids.clone(),
             scan,
             incomplete_reasons: incomplete.clone(),
             unreadable_paths: [],
