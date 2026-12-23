@@ -1,0 +1,439 @@
+/// Memory collector (Memory plan, M0): a bounded, read-only snapshot of the
+/// system memory counters and the process table for `curfew memory`.
+///
+/// Every external tool is invoked by absolute path with a bounded timeout;
+/// no root; no network; no model call; no disk walk; nothing is written (the
+/// `store` argument exists for QA isolation only and stays empty).
+/// `memory_pressure -Q` is the primary free-% source; when it fails the model
+/// derives free % from `vm_stat` and says so in Notes.
+namespace curfew.scan
+
+// ---------------------------------------------------------------- pure parsers
+
+/// `512.00M`-style size token → bytes. `.` or `,` is accepted as the decimal
+/// separator (locale-tolerant); M/G/K/B suffixes are 1024-based like macOS.
+pub fn mem_size_token(tok: str) -> (bool, u64) {
+    let t = tok.trim()
+    if t.len() == 0u64 { return (false, 0u64) }
+    let mult = 1u64
+    let body = t.clone()
+    let last = t.byte(t.len() - 1u64)
+    if last == 77u8 || last == 109u8 {
+        mult = 1048576u64
+        body = t[0u64..t.len() - 1u64].clone()
+    } else if last == 71u8 || last == 103u8 {
+        mult = 1073741824u64
+        body = t[0u64..t.len() - 1u64].clone()
+    } else if last == 75u8 || last == 107u8 {
+        mult = 1024u64
+        body = t[0u64..t.len() - 1u64].clone()
+    } else if last == 66u8 || last == 98u8 {
+        body = t[0u64..t.len() - 1u64].clone()
+    }
+    // the rightmost "." or "," is the decimal separator; the other is grouping
+    let sep_at = 0u64
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if b == 46u8 || b == 44u8 { sep_at = i + 1u64 }
+    }
+    let int_part = if sep_at == 0u64 { body.clone() } else { body[0u64..sep_at - 1u64].clone() }
+    let frac_part = if sep_at == 0u64 { "".clone() } else { body[sep_at..body.len()].clone() }
+    let ival = 0u64
+    let digits = false
+    for i in 0..int_part.len() {
+        let b = int_part.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            ival = ival * 10u64 + (b - 48u8).to_u64()
+            digits = true
+        }
+    }
+    if !digits { return (false, 0u64) }
+    let fval = 0u64
+    let fpow = 1u64
+    let fdigits = 0u64
+    for i in 0..frac_part.len() {
+        if fdigits >= 3u64 { break }
+        let b = frac_part.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            fval = fval * 10u64 + (b - 48u8).to_u64()
+            fpow = fpow * 10u64
+            fdigits += 1u64
+        } else {
+            break
+        }
+    }
+    (true, (ival * fpow + fval) * mult / fpow)
+}
+
+/// The value token after `<key> =` in `sysctl vm.swapusage`. A number split by
+/// a grouping separator (`1 298,44M`, FR locale) is re-joined: numeric tokens
+/// keep merging while the previous one has no unit suffix.
+fn swap_value(toks: Vec<str>, key: str) -> str {
+    for i in 0..toks.len() {
+        if toks[i] != key { continue }
+        if i + 2u64 >= toks.len() { continue }
+        if toks[i + 1u64] != "=" { continue }
+        let out = toks[i + 2u64].clone()
+        loop (j: u64 = i + 3u64) {
+            if j >= toks.len() { break }
+            let nxt = toks[j].clone()
+            if nxt.len() == 0u64 { break }
+            if out.len() == 0u64 { break }
+            let b0 = nxt.byte(0u64)
+            let is_digit = b0 >= 48u8 && b0 <= 57u8
+            let last = out.byte(out.len() - 1u64)
+            let unit_end = last == 77u8 || last == 109u8 || last == 71u8 || last == 103u8 || last == 75u8 || last == 107u8 || last == 66u8 || last == 98u8
+            if !is_digit || unit_end { break }
+            out = "${out}${nxt}".clone()
+            continue(j + 1u64)
+        }
+        return out
+    }
+    "".clone()
+}
+
+pub struct SwapParsed {
+    ok: bool = false
+    used: u64 = 0
+    total: u64 = 0
+    free: u64 = 0
+}
+
+/// `total = 2048.00M  used = 1298.44M  free = 749.56M  (encrypted)`.
+pub fn parse_swapusage(text: str) -> SwapParsed {
+    let out = SwapParsed {}
+    let toks = std.text.split_whitespace(text.clone())
+    let tot = mem_size_token(swap_value(toks.clone(), "total".clone()))
+    if !tot.0 || tot.1 == 0u64 { return out }
+    let used = mem_size_token(swap_value(toks.clone(), "used".clone()))
+    let free = mem_size_token(swap_value(toks.clone(), "free".clone()))
+    out.ok = true
+    out.total = tot.1
+    if used.0 { out.used = used.1 }
+    if free.0 { out.free = free.1 }
+    out
+}
+
+/// `System-wide memory free percentage: 54%` → 54. None when the line is absent
+/// or has no number before `%`.
+pub fn parse_memory_pressure(text: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.contains("free percentage") { continue }
+        let pct_at = 0u64
+        let have = false
+        for i in 0..line.len() {
+            if line.byte(i) == 37u8 {
+                pct_at = i
+                have = true
+                break
+            }
+        }
+        if !have || pct_at == 0u64 { continue }
+        let start = pct_at
+        loop (k: u64 = 0u64) {
+            if k >= pct_at { break }
+            let idx = pct_at - 1u64 - k
+            let b = line.byte(idx)
+            if b >= 48u8 && b <= 57u8 { start = idx } else { break }
+            continue(k + 1u64)
+        }
+        if start >= pct_at { continue }
+        return .Some(num(line[start..pct_at].clone()))
+    }
+    .None
+}
+
+pub struct VmParsed {
+    ok: bool = false
+    page_size: u64 = 0
+    free: u64 = 0
+    active: u64 = 0
+    inactive: u64 = 0
+    wired: u64 = 0
+    compressor: u64 = 0
+    purgeable: u64 = 0
+    speculative: u64 = 0
+}
+
+fn leading_digits(s: str) -> u64 {
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10u64 + (b - 48u8).to_u64()
+        } else if v > 0u64 || i > 0u64 {
+            break
+        } else {
+            break
+        }
+    }
+    v
+}
+
+/// `vm_stat` page counts. The compressor value is `Pages occupied by
+/// compressor` (physical pages held by the compressor), not the logical
+/// `Pages stored in compressor`. `ok` means the `Pages free` line was parsed.
+pub fn parse_vm_stat(text: str) -> VmParsed {
+    let out = VmParsed {}
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.len() == 0u64 { continue }
+        if l.contains("page size of ") {
+            let at = try { std.text.find(l.clone(), "page size of ".clone())? } catch { NotFound { .. } => 0u64 }
+            if at > 0u64 && at + 13u64 < l.len() {
+                let p = leading_digits(l[at + 13u64..l.len()].clone())
+                if p > 0u64 { out.page_size = p }
+            }
+            continue
+        }
+        let colon = try { std.text.find(l.clone(), ":".clone())? } catch { NotFound { .. } => 0u64 }
+        if colon == 0u64 { continue }
+        let key = l[0u64..colon].trim().clone()
+        let rest = l[colon + 1u64..l.len()].trim().clone()
+        let v = leading_digits(rest)
+        if key == "Pages free" {
+            out.free = v
+            out.ok = true
+        } else if key == "Pages active" {
+            out.active = v
+        } else if key == "Pages inactive" {
+            out.inactive = v
+        } else if key == "Pages wired down" {
+            out.wired = v
+        } else if key == "Pages purgeable" {
+            out.purgeable = v
+        } else if key == "Pages speculative" {
+            out.speculative = v
+        } else if key == "Pages occupied by compressor" {
+            out.compressor = v
+        }
+    }
+    out
+}
+
+fn info_str(c: std.json.Cursor, key: str) -> str {
+    let v: std.Option<str> = try { c.opt_str(key.clone())? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    match v {
+        std.Option.Some(x) => x,
+        std.Option.None => "".clone(),
+    }
+}
+
+/// App metadata from a `plutil -convert json` Info.plist dump:
+/// (name, bundle id, short version). The display name falls back to
+/// `CFBundleName`; never a path guess.
+pub fn mem_info_fields(json_text: str) -> (str, str, str) {
+    let c = std.json.Cursor.new(std.bytes.of_str(json_text.clone()))
+    let disp = info_str(c, "CFBundleDisplayName".clone())
+    let n = if disp.len() > 0u64 { disp.clone() } else { info_str(c, "CFBundleName".clone()) }
+    let bid = info_str(c, "CFBundleIdentifier".clone())
+    let ver = info_str(c, "CFBundleShortVersionString".clone())
+    (n, bid, ver)
+}
+
+// ---------------------------------------------------------------- assembly
+
+/// Raw tool texts handed to `assemble_memory`. Live and fixture collection
+/// both fill it; the assembly itself never runs a subprocess or touches the host.
+pub struct MemoryInput {
+    captured_at: u64 = 0
+    hostname: str = ""
+    memsize_text: str = ""
+    pagesize_text: str = ""
+    swapusage_text: str = ""
+    memory_pressure_text: str = ""
+    vm_stat_text: str = ""
+    ps_text: str = ""
+    launchctl_list: str = ""
+    app_meta: Vec<curfew.memory.MemAppMeta> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+pub fn assemble_memory(inp: MemoryInput) -> curfew.memory.MemoryCapture {
+    let cap = curfew.memory.MemoryCapture {}
+    cap.captured_at = inp.captured_at
+    cap.hostname = inp.hostname.clone()
+    cap.total_ram = num(inp.memsize_text.clone())
+    cap.page_size = num(inp.pagesize_text.clone())
+    let sp = parse_swapusage(inp.swapusage_text.clone())
+    cap.swap_ok = sp.ok
+    if sp.ok {
+        cap.swap_used = sp.used
+        cap.swap_total = sp.total
+        cap.swap_free = sp.free
+    } else {
+        cap.notes.push("swap usage unreadable (`sysctl -n vm.swapusage`): swap thresholds not applied".clone())
+    }
+    cap.mp_free_pct = parse_memory_pressure(inp.memory_pressure_text.clone())
+    let vm = parse_vm_stat(inp.vm_stat_text.clone())
+    cap.vm_ok = vm.ok
+    if vm.ok {
+        cap.vm_free_pages = vm.free
+        cap.vm_active_pages = vm.active
+        cap.vm_inactive_pages = vm.inactive
+        cap.vm_wired_pages = vm.wired
+        cap.vm_compressor_pages = vm.compressor
+        cap.vm_purgeable_pages = vm.purgeable
+        cap.vm_speculative_pages = vm.speculative
+    }
+    if cap.page_size == 0u64 && vm.page_size > 0u64 { cap.page_size = vm.page_size }
+    if cap.page_size == 0u64 {
+        cap.notes.push("page size unavailable (`hw.pagesize` and the vm_stat header both unreadable): Vm bytes reported 0".clone())
+    }
+    let parsed = parse_ps(inp.ps_text.clone(), inp.captured_at)
+    cap.procs = parsed.procs.clone()
+    if parsed.bad > 0u64 {
+        if parsed.bad == 1u64 {
+            cap.notes.push("ps: 1 line did not start with a numeric pid".clone())
+        } else {
+            cap.notes.push("ps: ${parsed.bad} lines did not start with a numeric pid".clone())
+        }
+    }
+    if cap.procs.len() == 0u64 {
+        cap.notes.push("ps: no process rows captured".clone())
+    }
+    if inp.launchctl_list.trim().len() == 0u64 {
+        cap.notes.push("launchctl list unavailable: no launchd service rows".clone())
+    } else {
+        for r in parse_launchctl_rows(inp.launchctl_list.clone()) {
+            match r.pid {
+                .Some(p) => if p > 0u32 { cap.labels.push(curfew.memory.MemLabel { pid: p, label: r.label.clone() }) },
+                .None => ()
+            }
+        }
+    }
+    for m in inp.app_meta.clone() { cap.apps_meta.push(m.clone()) }
+    for e in inp.errors.clone() { cap.errors.push(e.clone()) }
+    for n in inp.notes.clone() { cap.notes.push(n.clone()) }
+    cap
+}
+
+// ---------------------------------------------------------------- live collection
+
+fn bundle_roots_of(procs: Vec<curfew.model.ProcFact>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in procs {
+        let r = curfew.memory.mem_proc_app_path(p.clone())
+        if r.len() > 0u64 && !out.contains(r.clone()) { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Live read-only snapshot. `/bin/ps`, `/usr/sbin/sysctl`, `/usr/bin/memory_pressure`,
+/// `/usr/bin/vm_stat`, `/bin/launchctl list` and one bounded `plutil` batch for the
+/// Info.plist of each app bundle the process table names. No disk walk, no root,
+/// no network, no model call, nothing written.
+pub fn collect_memory(store: str) -> curfew.memory.MemoryCapture needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock
+} {
+    let timer = std.time.Timer.start()
+    let now = now_secs()
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "".clone() }
+    let inp = MemoryInput { captured_at: now, hostname: host.clone() }
+    if store.len() > 0u64 {
+        inp.notes.push("store override: ${store} (memory M0 is read-only and writes no state)".clone())
+    }
+    let mem = run_tool_bounded("/usr/sbin/sysctl", ["-n".clone(), "hw.memsize".clone()], TIMEOUT_SHORT_NS)
+    if mem.ok { inp.memsize_text = mem.stdout.clone() } else { inp.errors.push("sysctl hw.memsize failed (${mem.code}): ${mem.stderr.trim()}".clone()) }
+    let pg = run_tool_bounded("/usr/sbin/sysctl", ["-n".clone(), "hw.pagesize".clone()], TIMEOUT_SHORT_NS)
+    if pg.ok { inp.pagesize_text = pg.stdout.clone() } else { inp.errors.push("sysctl hw.pagesize failed (${pg.code}): ${pg.stderr.trim()}".clone()) }
+    let sw = run_tool_bounded("/usr/sbin/sysctl", ["-n".clone(), "vm.swapusage".clone()], TIMEOUT_SHORT_NS)
+    if sw.ok { inp.swapusage_text = sw.stdout.clone() } else { inp.errors.push("sysctl vm.swapusage failed (${sw.code}): ${sw.stderr.trim()}".clone()) }
+    let mp = run_tool_bounded("/usr/bin/memory_pressure", ["-Q".clone()], TIMEOUT_SHORT_NS)
+    if mp.ok {
+        inp.memory_pressure_text = mp.stdout.clone()
+    } else {
+        inp.notes.push("memory_pressure -Q failed (${mp.code}): ${mp.stderr.trim()} — free % falls back to the vm_stat proxy".clone())
+    }
+    let vms = run_tool_bounded("/usr/bin/vm_stat", [], TIMEOUT_SHORT_NS)
+    if vms.ok { inp.vm_stat_text = vms.stdout.clone() } else { inp.errors.push("vm_stat failed (${vms.code}): ${vms.stderr.trim()}".clone()) }
+    let psout = run_tool_bounded("/bin/ps", ["-axo".clone(), "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=".clone(), "-ww".clone()], TIMEOUT_SHORT_NS)
+    if psout.ok { inp.ps_text = psout.stdout.clone() } else { inp.errors.push("ps failed (${psout.code}): ${psout.stderr.trim()}".clone()) }
+    let lc = run_tool_bounded("/bin/launchctl", ["list".clone()], TIMEOUT_SHORT_NS)
+    if lc.ok { inp.launchctl_list = lc.stdout.clone() } else { inp.notes.push("launchctl list failed (${lc.code}) — launchd service ownership unavailable".clone()) }
+
+    // App bundles: only the bundles the process table names, one plutil batch.
+    let roots = bundle_roots_of(parse_ps(inp.ps_text.clone(), now).procs)
+    if roots.len() > 0u64 {
+        let arg_lists = Vec.new<Vec<str>>()
+        for r in roots.clone() {
+            arg_lists.push(["-convert".clone(), "json".clone(), "-o".clone(), "-".clone(), "${r}/Contents/Info.plist".clone()])
+        }
+        let outs = run_tools_batch_bounded("/usr/bin/plutil", arg_lists, 12u64, TIMEOUT_PLUTIL_NS)
+        for i in 0..roots.len() {
+            if i >= outs.len() { break }
+            let o = outs[i].clone()
+            if !o.ok { continue }
+            let (nm, bid, ver) = mem_info_fields(o.stdout.clone())
+            inp.app_meta.push(curfew.memory.MemAppMeta {
+                bundle_path: roots[i].clone(), name: nm.clone(), bundle_id: bid.clone(), version: ver.clone(),
+            })
+        }
+    }
+    let cap = assemble_memory(inp)
+    cap.notes.push("capture: ${timer.elapsed_ms()} ms — /bin/ps, /usr/sbin/sysctl hw.memsize/hw.pagesize/vm.swapusage, /usr/bin/memory_pressure -Q, /usr/bin/vm_stat, /bin/launchctl list, /usr/bin/plutil on running bundle Info.plist only; every call bounded; no root; no network; no model call; no disk walk".clone())
+    cap
+}
+
+// ---------------------------------------------------------------- fixture collection
+
+pub fn mem_fixture_text(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let path = "${dir}/${name}".clone()
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+fn mem_fixture_apps(dir: str) -> Vec<curfew.memory.MemAppMeta> needs { std.sys.Fs } {
+    let out = Vec.new<curfew.memory.MemAppMeta>()
+    let text = mem_fixture_text(dir.clone(), "apps.txt".clone())
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.len() == 0u64 || l.starts_with("#") { continue }
+        let parts = l.split("\t")
+        if parts.len() < 2u64 { continue }
+        let path = parts[0].trim().clone()
+        let name = parts[1].trim().clone()
+        let bid = if parts.len() >= 3u64 { parts[2].trim().clone() } else { "".clone() }
+        let ver = if parts.len() >= 4u64 { parts[3].trim().clone() } else { "".clone() }
+        out.push(curfew.memory.MemAppMeta { bundle_path: path.clone(), name: name.clone(), bundle_id: bid.clone(), version: ver.clone() })
+    }
+    out
+}
+
+/// Deterministic capture from a fixture directory (tests / QA / goldens):
+/// no subprocesses, no host facts, nothing written.
+pub fn collect_memory_fixture(dir: str) -> curfew.memory.MemoryCapture needs { std.sys.Fs } {
+    let meta = mem_fixture_text(dir.clone(), "meta.txt".clone())
+    let host = "curfew-fixture-mac".clone()
+    let captured_at = 1797940800u64
+    for line in meta.lines() {
+        let l = line.trim().clone()
+        if !l.contains("=") { continue }
+        let parts = l.split("=")
+        if parts.len() < 2u64 { continue }
+        let k = parts[0].trim().clone()
+        let v = parts[1].trim().clone()
+        if k == "host" {
+            host = v.clone()
+        } else if k == "captured_at" {
+            captured_at = num(v.clone())
+        }
+    }
+    let inp = MemoryInput {
+        captured_at,
+        hostname: host.clone(),
+        memsize_text: mem_fixture_text(dir.clone(), "memsize.txt".clone()),
+        pagesize_text: mem_fixture_text(dir.clone(), "pagesize.txt".clone()),
+        swapusage_text: mem_fixture_text(dir.clone(), "swapusage.txt".clone()),
+        memory_pressure_text: mem_fixture_text(dir.clone(), "memory_pressure.txt".clone()),
+        vm_stat_text: mem_fixture_text(dir.clone(), "vm_stat.txt".clone()),
+        ps_text: mem_fixture_text(dir.clone(), "ps.txt".clone()),
+        launchctl_list: mem_fixture_text(dir.clone(), "launchctl_list.txt".clone()),
+        app_meta: mem_fixture_apps(dir.clone()),
+    }
+    inp.notes.push("capture: fixture ${dir} (no subprocesses, no host facts)".clone())
+    assemble_memory(inp)
+}

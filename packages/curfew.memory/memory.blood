@@ -1,0 +1,822 @@
+/// Memory facts and rules (Memory plan, M0): pressure state, runaway flags,
+/// per-app aggregation and the `curfew memory --json` document.
+///
+/// Rules only — no model calls, no network, no root, no actions. The collector
+/// (`curfew.scan.memory`) only observes and hands measured facts in; every
+/// threshold, state, flag and sort order lives here.
+///
+/// Thresholds are code constants (plan §1 + M0 brief):
+///   pressure red   : swap used >= 70% of swap total OR memory free < 15%
+///   pressure amber : swap used >= 30% OR memory free < 30%
+///   pressure green : otherwise
+///   mem.app_restart_candidate : app summed RSS >= 1 GB OR >= 8% of total RAM
+///                               OR growing >= 25% and >= 200 MB over the window
+///   mem.app_watch             : app summed RSS >= 500 MB OR >= 4% of RAM
+///   mem.proc_high             : process RSS >= 1 GB OR >= 5% of total RAM
+///   mem.proc_watch            : process RSS >= 500 MB
+///   mem.service_high          : running launchd user service RSS >= 500 MB
+///   mem.growing               : >= 3 witness samples over >= 30 min, +25% and
+///                               +200 MB — requires witness history (M1); with
+///                               no history the flag never appears.
+///
+/// RSS caveat: app totals are summed RSS; shared pages are counted per process.
+/// They are never physical memory and are never added to "used" memory.
+namespace curfew.memory
+
+// ---- pressure constants ----
+pub const PV_GREEN: str = "green"
+pub const PV_AMBER: str = "amber"
+pub const PV_RED: str = "red"
+pub const PRESSURE_RED_SWAP_PCT: u64 = 70u64
+pub const PRESSURE_RED_FREE_PCT: u64 = 15u64
+pub const PRESSURE_AMBER_SWAP_PCT: u64 = 30u64
+pub const PRESSURE_AMBER_FREE_PCT: u64 = 30u64
+
+// ---- runaway thresholds ----
+pub const APP_CANDIDATE_BYTES: u64 = 1073741824u64
+pub const APP_CANDIDATE_PCT: u64 = 8u64
+pub const APP_GROW_PCT: u64 = 25u64
+pub const APP_GROW_BYTES: u64 = 209715200u64
+pub const APP_GROW_SAMPLES: u64 = 3u64
+pub const APP_GROW_WINDOW_SECS: u64 = 1800u64
+pub const APP_WATCH_BYTES: u64 = 524288000u64
+pub const APP_WATCH_PCT: u64 = 4u64
+pub const PROC_HIGH_BYTES: u64 = 1073741824u64
+pub const PROC_HIGH_PCT: u64 = 5u64
+pub const PROC_WATCH_BYTES: u64 = 524288000u64
+pub const SERVICE_HIGH_BYTES: u64 = 524288000u64
+
+// ---- flag names (JSON contract) ----
+pub const FLAG_APP_CANDIDATE: str = "mem.app_restart_candidate"
+pub const FLAG_APP_WATCH: str = "mem.app_watch"
+pub const FLAG_GROWING: str = "mem.growing"
+pub const FLAG_PROC_HIGH: str = "mem.proc_high"
+pub const FLAG_PROC_WATCH: str = "mem.proc_watch"
+pub const FLAG_SERVICE_HIGH: str = "mem.service_high"
+
+// ---- document constants ----
+pub const VERSION: str = "2.0.0-memory-m0"
+pub const DEFAULT_TOP: u64 = 10u64
+pub const MAX_TOP: u64 = 200u64
+pub const RSS_CAVEAT: str = "rss: summed RSS; shared pages counted per process — app totals are not physical memory"
+pub const FREE_PROXY_NOTE: str = "free %: memory_pressure -Q unavailable — derived from vm_stat proxy (free + inactive + speculative + purgeable pages)"
+pub const HISTORY_NOTE: str = "no history: witness memory samples arrive in M1 (mem.growing needs ≥3 samples over ≥30 min); run `curfew witness` for trends"
+pub const SWAP_UNIT_NOTE: str = "swap: bytes parsed from `sysctl -n vm.swapusage` (M/G/K suffixes are 1024-based; `.` or `,` decimal separator tolerated)"
+pub const PROTECTED_NOTE: str = "protected: Hermes and Curfew rows are shown (never hidden) and are protected metadata only — no restart is executed in M0"
+pub const FLAGS_NOTE: str = "flags are review labels only: no automatic action"
+
+// ---- measured facts (collector output, no verdicts) ----
+
+pub struct MemAppMeta {
+    bundle_path: str = ""
+    name: str = ""
+    bundle_id: str = ""
+    version: str = ""
+}
+
+pub struct MemLabel {
+    pid: u32 = 0
+    label: str = ""
+}
+
+pub struct MemoryCapture {
+    captured_at: u64 = 0
+    hostname: str = ""
+    total_ram: u64 = 0
+    page_size: u64 = 0
+    swap_used: u64 = 0
+    swap_total: u64 = 0
+    swap_free: u64 = 0
+    swap_ok: bool = false
+    /// free percentage printed by `memory_pressure -Q` (None = unavailable)
+    mp_free_pct: Option<u64> = .None
+    vm_ok: bool = false
+    /// raw `vm_stat` page counts (0 when vm_stat failed)
+    vm_free_pages: u64 = 0
+    vm_active_pages: u64 = 0
+    vm_inactive_pages: u64 = 0
+    vm_wired_pages: u64 = 0
+    vm_compressor_pages: u64 = 0
+    vm_purgeable_pages: u64 = 0
+    vm_speculative_pages: u64 = 0
+    procs: Vec<curfew.model.ProcFact> = []
+    labels: Vec<MemLabel> = []
+    apps_meta: Vec<MemAppMeta> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+/// One RSS observation of an app's total over time (witness history, M1).
+pub struct MemSample {
+    ts: u64 = 0
+    rss: u64 = 0
+}
+
+// ---- document shape (JSON contract) ----
+
+@derive(std.Json)
+pub struct PressureDoc {
+    @std.Json(rename: "State")
+    state: str = ""
+    @std.Json(rename: "FreePct")
+    free_pct: Option<u64> = .None
+    @std.Json(rename: "FreeSource")
+    free_source: str = ""
+    @std.Json(rename: "SwapUsedPct")
+    swap_used_pct: u64 = 0
+    @std.Json(rename: "Reasons")
+    reasons: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct SwapDoc {
+    @std.Json(rename: "Used")
+    used: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Free")
+    free: u64 = 0
+}
+
+@derive(std.Json)
+pub struct VmDoc {
+    @std.Json(rename: "Free")
+    free: u64 = 0
+    @std.Json(rename: "Active")
+    active: u64 = 0
+    @std.Json(rename: "Inactive")
+    inactive: u64 = 0
+    @std.Json(rename: "Wired")
+    wired: u64 = 0
+    @std.Json(rename: "Compressor")
+    compressor: u64 = 0
+    @std.Json(rename: "Purgeable")
+    purgeable: u64 = 0
+}
+
+@derive(std.Json)
+pub struct MemoryAppRow {
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "Path")
+    path: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+    @std.Json(rename: "MemPct")
+    mem_pct: u64 = 0
+    @std.Json(rename: "Procs")
+    procs: u64 = 0
+    @std.Json(rename: "OldestSecs")
+    oldest_secs: u64 = 0
+    @std.Json(rename: "LargestName")
+    largest_name: str = ""
+    @std.Json(rename: "LargestPid")
+    largest_pid: u32 = 0
+    @std.Json(rename: "LargestRss")
+    largest_rss: u64 = 0
+    @std.Json(rename: "Pids")
+    pids: Vec<u32> = []
+    @std.Json(rename: "Flags")
+    flags: Vec<str> = []
+    @std.Json(rename: "RestartKind")
+    restart_kind: str = "none"
+    @std.Json(rename: "RestartTarget")
+    restart_target: Option<str> = .None
+    @std.Json(rename: "Protected")
+    protected: bool = false
+}
+
+@derive(std.Json)
+pub struct MemoryProcRow {
+    @std.Json(rename: "Pid")
+    pid: u32 = 0
+    @std.Json(rename: "Ppid")
+    ppid: u32 = 0
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "Command")
+    command: str = ""
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+    @std.Json(rename: "MemPct")
+    mem_pct: u64 = 0
+    @std.Json(rename: "AgeSecs")
+    age_secs: u64 = 0
+    @std.Json(rename: "App")
+    app: str = ""
+    @std.Json(rename: "AppBundleID")
+    app_bundle_id: str = ""
+    @std.Json(rename: "Flags")
+    flags: Vec<str> = []
+    @std.Json(rename: "RestartKind")
+    restart_kind: str = "none"
+    @std.Json(rename: "RestartTarget")
+    restart_target: Option<str> = .None
+    @std.Json(rename: "Protected")
+    protected: bool = false
+}
+
+@derive(std.Json)
+pub struct MemoryServiceRow {
+    @std.Json(rename: "Label")
+    label: str = ""
+    @std.Json(rename: "Pid")
+    pid: u32 = 0
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+    @std.Json(rename: "Flags")
+    flags: Vec<str> = []
+    @std.Json(rename: "RestartKind")
+    restart_kind: str = "service"
+    @std.Json(rename: "RestartTarget")
+    restart_target: Option<str> = .None
+    @std.Json(rename: "Protected")
+    protected: bool = false
+}
+
+@derive(std.Json)
+pub struct HistoryDoc {
+    @std.Json(rename: "Available")
+    available: bool = false
+    @std.Json(rename: "Samples")
+    samples: u64 = 0
+    @std.Json(rename: "Note")
+    note: str = ""
+}
+
+@derive(std.Json)
+pub struct MemoryTotals {
+    @std.Json(rename: "Processes")
+    processes: u64 = 0
+    @std.Json(rename: "Apps")
+    apps: u64 = 0
+    @std.Json(rename: "Services")
+    services: u64 = 0
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+    @std.Json(rename: "Flagged")
+    flagged: u64 = 0
+}
+
+@derive(std.Json)
+pub struct MemoryDoc {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "TotalRam")
+    total_ram: u64 = 0
+    @std.Json(rename: "PageSize")
+    page_size: u64 = 0
+    @std.Json(rename: "Top")
+    top: u64 = 0
+    @std.Json(rename: "Pressure")
+    pressure: PressureDoc = PressureDoc {}
+    @std.Json(rename: "Swap")
+    swap: SwapDoc = SwapDoc {}
+    @std.Json(rename: "Vm")
+    vm: VmDoc = VmDoc {}
+    @std.Json(rename: "Apps")
+    apps: Vec<MemoryAppRow> = []
+    @std.Json(rename: "Processes")
+    processes: Vec<MemoryProcRow> = []
+    @std.Json(rename: "Services")
+    services: Vec<MemoryServiceRow> = []
+    @std.Json(rename: "History")
+    history: HistoryDoc = HistoryDoc {}
+    @std.Json(rename: "Totals")
+    totals: MemoryTotals = MemoryTotals {}
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+// ---- app-bundle ownership ----
+
+/// The outermost app bundle whose `Contents` holds `text`'s path, or "" when
+/// the text is not under a `*.app/Contents/` tree. A nested helper bundle
+/// (`/Applications/X.app/Contents/Frameworks/X Helper.app/Contents/...`)
+/// resolves to the outer app `X.app` (first `.app/Contents/` occurrence).
+pub fn mem_bundle_root(text: str) -> str {
+    if text.len() == 0u64 { return "".clone() }
+    let at = try { std.text.find(text.clone(), ".app/Contents/".clone())? } catch { NotFound { .. } => 0u64 }
+    if at == 0u64 { return "".clone() }
+    let end = at + 4u64
+    if end > text.len() { return "".clone() }
+    // the bundle path starts at the last slash that begins a token before the
+    // bundle name (index 0 or right after whitespace/quote); spaces inside a
+    // bundle name (`Hermes Agent.app`) stay part of the path, and a command
+    // prefix (`node /Applications/X.app/Contents/...`) stays out
+    let start = 0u64
+    let have = false
+    for i in 0..at {
+        if text.byte(i) != 47u8 { continue }
+        if i == 0u64 {
+            start = 0u64
+            have = true
+        } else {
+            let p = text.byte(i - 1u64)
+            if p == 32u8 || p == 9u8 || p == 34u8 || p == 39u8 {
+                start = i
+                have = true
+            }
+        }
+    }
+    if !have { return "".clone() }
+    let root = text[start..end].clone()
+    if !root.starts_with("/") { return "".clone() }
+    root
+}
+
+/// Bundle path a process belongs to: its absolute executable first, then the
+/// command line (a helper launched through an interpreter still belongs to the
+/// app bundle its script lives in). "" = standalone process.
+pub fn mem_proc_app_path(p: curfew.model.ProcFact) -> str {
+    let root = mem_bundle_root(p.exe.clone())
+    if root.len() > 0u64 { return root }
+    mem_bundle_root(p.command.clone())
+}
+
+/// Process short name: basename of the absolute executable, else the basename
+/// of the first command token.
+pub fn mem_proc_name(p: curfew.model.ProcFact) -> str {
+    let tok = if p.exe.len() > 0u64 { p.exe.clone() } else { curfew.model.first_token(p.command.clone()) }
+    let base = curfew.model.basename(tok.clone())
+    if base.len() > 0u64 { return base }
+    "unknown".clone()
+}
+
+/// App name fallback when a running bundle has no readable Info.plist: the
+/// bundle directory name without `.app` (never a display-name guess).
+pub fn mem_bundle_name_of(path: str) -> str {
+    let base = curfew.model.basename(path.clone())
+    if base.ends_with(".app") && base.len() > 4u64 { return base[0u64..base.len() - 4u64].clone() }
+    base
+}
+
+// ---- protection metadata (display only; no action in M0) ----
+
+pub fn mem_is_protected_bundle(path: str, bundle_id: str, name: str) -> bool {
+    if bundle_id == "dev.curfew.app" { return true }
+    if bundle_id.starts_with("com.nousresearch.hermes") { return true }
+    if path.contains("Hermes Agent.app") || path.contains("/Curfew.app") { return true }
+    name == "Hermes" || name == "Hermes Agent" || name == "Curfew"
+}
+
+pub fn mem_is_protected_label(label: str) -> bool {
+    if label.starts_with("ai.hermes.") { return true }
+    if label.starts_with("com.nousresearch.hermes") { return true }
+    if label.starts_with("application.com.nousresearch.hermes") { return true }
+    label.starts_with("dev.curfew.")
+}
+
+pub fn mem_is_protected_proc(p: curfew.model.ProcFact) -> bool {
+    if p.command.contains("/.hermes/") { return true }
+    if p.command.contains("Hermes Agent.app") { return true }
+    p.command.contains("/Curfew.app")
+}
+
+// ---- pressure ----
+
+pub fn mem_pct_of_part(part: u64, whole: u64) -> u64 {
+    if whole == 0u64 { return 0u64 }
+    part * 100u64 / whole
+}
+
+/// Free percentage: `memory_pressure -Q` when it printed one; otherwise the
+/// documented vm_stat proxy (free + inactive + speculative + purgeable pages).
+/// Returns (percentage, source) with source `memory_pressure`, `vm_stat-proxy`
+/// or `none`.
+pub fn mem_free_pct(cap: MemoryCapture) -> (Option<u64>, str) {
+    match cap.mp_free_pct {
+        .Some(v) => return (.Some(v), "memory_pressure".clone()),
+        .None => ()
+    }
+    if cap.vm_ok && cap.total_ram > 0u64 && cap.page_size > 0u64 {
+        let pages = cap.vm_free_pages + cap.vm_inactive_pages + cap.vm_speculative_pages + cap.vm_purgeable_pages
+        let avail = pages * cap.page_size
+        let pct = if avail >= cap.total_ram { 100u64 } else { avail * 100u64 / cap.total_ram }
+        return (.Some(pct), "vm_stat-proxy".clone())
+    }
+    (.None, "none".clone())
+}
+
+pub struct MemoryPressure {
+    state: str = ""
+    free_pct: Option<u64> = .None
+    free_source: str = ""
+    swap_used_pct: u64 = 0
+    reasons: Vec<str> = []
+}
+
+/// Pressure state from the documented constants. `red` wins over `amber`; a
+/// threshold whose input is unavailable is not applied and the reason says so.
+pub fn mem_pressure(cap: MemoryCapture) -> MemoryPressure {
+    let sp = mem_pct_of_part(cap.swap_used, cap.swap_total)
+    let pair = mem_free_pct(cap.clone())
+    let fp = pair.0.clone()
+    let pw = pair.1.clone()
+    let is_red = sp >= PRESSURE_RED_SWAP_PCT
+    let is_amber = sp >= PRESSURE_AMBER_SWAP_PCT
+    match fp.clone() {
+        .Some(f) => {
+            if f < PRESSURE_RED_FREE_PCT { is_red = true }
+            else if f < PRESSURE_AMBER_FREE_PCT { is_amber = true }
+        }
+        .None => ()
+    }
+    let state = if is_red { PV_RED.clone() } else if is_amber { PV_AMBER.clone() } else { PV_GREEN.clone() }
+    let reasons = Vec.new<str>()
+    if cap.swap_total == 0u64 {
+        reasons.push("swap usage unavailable (vm.swapusage total 0): swap thresholds not applied".clone())
+    } else if sp >= PRESSURE_RED_SWAP_PCT {
+        reasons.push("swap used ${sp}% >= ${PRESSURE_RED_SWAP_PCT}% (red)".clone())
+    } else if sp >= PRESSURE_AMBER_SWAP_PCT {
+        reasons.push("swap used ${sp}% >= ${PRESSURE_AMBER_SWAP_PCT}% (amber)".clone())
+    }
+    match fp.clone() {
+        .Some(f) => {
+            if f < PRESSURE_RED_FREE_PCT {
+                reasons.push("memory free ${f}% < ${PRESSURE_RED_FREE_PCT}% (red)".clone())
+            } else if f < PRESSURE_AMBER_FREE_PCT {
+                reasons.push("memory free ${f}% < ${PRESSURE_AMBER_FREE_PCT}% (amber)".clone())
+            }
+        }
+        .None => reasons.push("memory free % unavailable (memory_pressure and vm_stat both failed): free thresholds not applied".clone())
+    }
+    MemoryPressure { state, free_pct: fp, free_source: pw, swap_used_pct: sp, reasons }
+}
+
+// ---- runaway flags (review labels only; never an action) ----
+
+/// `mem.growing` rule: at least 3 samples spanning at least 30 min, with the
+/// last total at least 25% and 200 MB above the first. With no history the
+/// caller passes an empty list and the flag cannot appear.
+pub fn mem_growing(samples: Vec<MemSample>) -> bool {
+    if samples.len() < APP_GROW_SAMPLES { return false }
+    let first = samples[0].clone()
+    let last = samples[samples.len() - 1u64].clone()
+    if last.ts <= first.ts { return false }
+    let span = last.ts - first.ts
+    if span < APP_GROW_WINDOW_SECS { return false }
+    if last.rss <= first.rss { return false }
+    let delta = last.rss - first.rss
+    if delta < APP_GROW_BYTES { return false }
+    delta * 100u64 >= first.rss * APP_GROW_PCT
+}
+
+/// App flags, highest first: restart candidate (>= 1 GB or >= 8% RAM or
+/// growing), else watch (>= 500 MB or >= 4% RAM), else none.
+pub fn mem_app_flags(rss: u64, total_ram: u64, growing: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    let big = rss >= APP_CANDIDATE_BYTES || (total_ram > 0u64 && rss * 100u64 >= total_ram * APP_CANDIDATE_PCT)
+    if big || growing {
+        out.push(FLAG_APP_CANDIDATE.clone())
+        if growing { out.push(FLAG_GROWING.clone()) }
+        return out
+    }
+    let watch = rss >= APP_WATCH_BYTES || (total_ram > 0u64 && rss * 100u64 >= total_ram * APP_WATCH_PCT)
+    if watch { out.push(FLAG_APP_WATCH.clone()) }
+    out
+}
+
+/// Process flags: high (>= 1 GB or >= 5% RAM), else watch (>= 500 MB).
+pub fn mem_proc_flags(rss: u64, total_ram: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if rss >= PROC_HIGH_BYTES || (total_ram > 0u64 && rss * 100u64 >= total_ram * PROC_HIGH_PCT) {
+        out.push(FLAG_PROC_HIGH.clone())
+        return out
+    }
+    if rss >= PROC_WATCH_BYTES { out.push(FLAG_PROC_WATCH.clone()) }
+    out
+}
+
+/// Service flags: a running launchd user service process at >= 500 MB.
+pub fn mem_service_flags(rss: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if rss >= SERVICE_HIGH_BYTES { out.push(FLAG_SERVICE_HIGH.clone()) }
+    out
+}
+
+// ---- aggregation internals ----
+
+struct AppAgg {
+    path: str = ""
+    name: str = ""
+    bundle_id: str = ""
+    version: str = ""
+    rss: u64 = 0
+    procs: u64 = 0
+    oldest_secs: u64 = 0
+    largest_pid: u32 = 0
+    largest_name: str = ""
+    largest_rss: u64 = 0
+    pids: Vec<u32> = []
+    pid_rss: Vec<u64> = []
+    protected: bool = false
+}
+
+fn find_meta(metas: Vec<MemAppMeta>, path: str) -> Option<MemAppMeta> {
+    for m in metas {
+        if m.bundle_path == path { return .Some(m.clone()) }
+    }
+    .None
+}
+
+fn app_index(aggs: Vec<AppAgg>, path: str) -> Option<u64> {
+    for i in 0..aggs.len() {
+        if aggs[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+fn add_pid(mut app: AppAgg, pid: u32, rss: u64) {
+    app.pids.push(pid)
+    app.pid_rss.push(rss)
+}
+
+/// Top 5 PIDs by RSS desc, pid asc (the app's largest processes).
+fn top_pids(pids: Vec<u32>, rss: Vec<u64>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    let taken = Vec.new<u64>()
+    let n = pids.len()
+    let want = if n < 5u64 { n } else { 5u64 }
+    loop (k: u64 = 0u64) {
+        if k >= want { break }
+        let best = 0u64
+        let have = false
+        for i in 0..n {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else if rss[i] > rss[best] || (rss[i] == rss[best] && pids[i] < pids[best]) {
+                best = i
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(pids[best])
+        continue(k + 1u64)
+    }
+    out
+}
+
+fn app_restart_target(bundle_id: str) -> Option<str> {
+    if bundle_id.len() == 0u64 { return .None }
+    .Some("app:${bundle_id}".clone())
+}
+
+// ---- the document ----
+
+/// Build the `curfew memory --json` document from measured facts. `top` caps
+/// the Apps and Processes rows (Services are listed whole); Totals always cover
+/// every captured process.
+pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
+    let total = cap.total_ram
+    let page = cap.page_size
+    let pr = mem_pressure(cap.clone())
+    let swap = SwapDoc { used: cap.swap_used, total: cap.swap_total, free: cap.swap_free }
+    let vm = VmDoc {
+        free: cap.vm_free_pages * page,
+        active: cap.vm_active_pages * page,
+        inactive: cap.vm_inactive_pages * page,
+        wired: cap.vm_wired_pages * page,
+        compressor: cap.vm_compressor_pages * page,
+        purgeable: cap.vm_purgeable_pages * page,
+    }
+
+    // ---- per-app aggregation + process rows ----
+    let aggs = Vec.new<AppAgg>()
+    let proc_rows = Vec.new<MemoryProcRow>()
+    let total_rss = 0u64
+    let meta_missing = 0u64
+    for p in cap.procs.clone() {
+        total_rss += p.rss_bytes
+        let bpath = mem_proc_app_path(p.clone())
+        let meta_opt = find_meta(cap.apps_meta.clone(), bpath.clone())
+        let agg_name = "".clone()
+        let agg_bid = "".clone()
+        let agg_prot = false
+        if bpath.len() > 0u64 {
+            match app_index(aggs.clone(), bpath.clone()) {
+                .Some(i) => {
+                    aggs[i].rss += p.rss_bytes
+                    aggs[i].procs += 1u64
+                    if p.age_secs > aggs[i].oldest_secs { aggs[i].oldest_secs = p.age_secs }
+                    if p.rss_bytes > aggs[i].largest_rss || (p.rss_bytes == aggs[i].largest_rss && p.pid < aggs[i].largest_pid) {
+                        aggs[i].largest_rss = p.rss_bytes
+                        aggs[i].largest_pid = p.pid
+                        aggs[i].largest_name = mem_proc_name(p.clone())
+                    }
+                    let a2 = aggs[i].clone()
+                    add_pid(mut a2, p.pid, p.rss_bytes)
+                    aggs[i] = a2.clone()
+                    agg_name = aggs[i].name.clone()
+                    agg_bid = aggs[i].bundle_id.clone()
+                    agg_prot = aggs[i].protected
+                }
+                .None => {
+                    let m = match meta_opt.clone() { .Some(v) => v.clone(), .None => MemAppMeta {} }
+                    let have_meta = meta_opt is std.Option.Some(_)
+                    let nm = if m.name.len() > 0u64 { m.name.clone() } else { mem_bundle_name_of(bpath.clone()) }
+                    let prot = mem_is_protected_bundle(bpath.clone(), m.bundle_id.clone(), nm.clone())
+                    if !have_meta { meta_missing += 1u64 }
+                    let a = AppAgg {
+                        path: bpath.clone(),
+                        name: nm.clone(),
+                        bundle_id: m.bundle_id.clone(),
+                        version: m.version.clone(),
+                        rss: p.rss_bytes,
+                        procs: 1u64,
+                        oldest_secs: p.age_secs,
+                        largest_pid: p.pid,
+                        largest_name: mem_proc_name(p.clone()),
+                        largest_rss: p.rss_bytes,
+                        protected: prot,
+                    }
+                    add_pid(mut a, p.pid, p.rss_bytes)
+                    aggs.push(a)
+                    agg_name = nm.clone()
+                    agg_bid = m.bundle_id.clone()
+                    agg_prot = prot
+                }
+            }
+        }
+        let kind = if bpath.len() > 0u64 { "app".clone() } else { "none".clone() }
+        let target = if bpath.len() > 0u64 { app_restart_target(agg_bid.clone()) } else { std.Option<str>.None }
+        let protected = if bpath.len() > 0u64 { agg_prot } else { mem_is_protected_proc(p.clone()) }
+        proc_rows.push(MemoryProcRow {
+            pid: p.pid,
+            ppid: p.ppid,
+            name: mem_proc_name(p.clone()),
+            command: curfew.model.sanitize_max(p.command.clone(), 160u64),
+            rss: p.rss_bytes,
+            mem_pct: mem_pct_of_part(p.rss_bytes, total),
+            age_secs: p.age_secs,
+            app: agg_name.clone(),
+            app_bundle_id: agg_bid.clone(),
+            flags: mem_proc_flags(p.rss_bytes, total),
+            restart_kind: kind,
+            restart_target: target,
+            protected,
+        })
+    }
+
+    // ---- app rows (growing is unavailable without history: empty samples) ----
+    let app_rows = Vec.new<MemoryAppRow>()
+    for a in aggs.clone() {
+        app_rows.push(MemoryAppRow {
+            name: a.name.clone(),
+            bundle_id: a.bundle_id.clone(),
+            path: a.path.clone(),
+            version: a.version.clone(),
+            rss: a.rss,
+            mem_pct: mem_pct_of_part(a.rss, total),
+            procs: a.procs,
+            oldest_secs: a.oldest_secs,
+            largest_name: a.largest_name.clone(),
+            largest_pid: a.largest_pid,
+            largest_rss: a.largest_rss,
+            pids: top_pids(a.pids.clone(), a.pid_rss.clone()),
+            flags: mem_app_flags(a.rss, total, mem_growing(Vec.new<MemSample>())),
+            restart_kind: "app".clone(),
+            restart_target: app_restart_target(a.bundle_id.clone()),
+            protected: a.protected,
+        })
+    }
+    app_rows.sort_by(|a: MemoryAppRow, b: MemoryAppRow| -> std.Ordering {
+        b.rss.cmp(a.rss).then(std.text.cmp(a.name.clone(), b.name.clone())).then(std.text.cmp(a.path.clone(), b.path.clone()))
+    })
+    proc_rows.sort_by(|a: MemoryProcRow, b: MemoryProcRow| -> std.Ordering {
+        b.rss.cmp(a.rss).then(a.pid.cmp(b.pid))
+    })
+
+    // ---- services (running launchd user jobs with a pid) ----
+    let svc_rows = Vec.new<MemoryServiceRow>()
+    for l in cap.labels.clone() {
+        if l.pid == 0u32 { continue }
+        let rss = 0u64
+        let found = false
+        for p in cap.procs.clone() {
+            if p.pid == l.pid {
+                rss = p.rss_bytes
+                found = true
+            }
+        }
+        if !found { continue }
+        svc_rows.push(MemoryServiceRow {
+            label: l.label.clone(),
+            pid: l.pid,
+            rss,
+            flags: mem_service_flags(rss),
+            restart_kind: "service".clone(),
+            restart_target: .Some("service:${l.label}".clone()),
+            protected: mem_is_protected_label(l.label.clone()),
+        })
+    }
+    svc_rows.sort_by(|a: MemoryServiceRow, b: MemoryServiceRow| -> std.Ordering {
+        b.rss.cmp(a.rss).then(std.text.cmp(a.label.clone(), b.label.clone()))
+    })
+
+    // ---- totals (full set, before the top cap) ----
+    let flagged = 0u64
+    for a in app_rows.clone() { if a.flags.len() > 0u64 { flagged += 1u64 } }
+    for p in proc_rows.clone() { if p.flags.len() > 0u64 { flagged += 1u64 } }
+    for s in svc_rows.clone() { if s.flags.len() > 0u64 { flagged += 1u64 } }
+    let totals = MemoryTotals {
+        processes: cap.procs.len(),
+        apps: app_rows.len(),
+        services: svc_rows.len(),
+        rss: total_rss,
+        flagged,
+    }
+
+    // ---- top caps ----
+    let cap_n = if top > MAX_TOP { MAX_TOP } else { top }
+    let apps_top = Vec.new<MemoryAppRow>()
+    for a in app_rows.clone() {
+        if apps_top.len() >= cap_n { break }
+        apps_top.push(a.clone())
+    }
+    let procs_top = Vec.new<MemoryProcRow>()
+    for p in proc_rows.clone() {
+        if procs_top.len() >= cap_n { break }
+        procs_top.push(p.clone())
+    }
+    let svcs_top = Vec.new<MemoryServiceRow>()
+    for s in svc_rows.clone() {
+        if svcs_top.len() >= cap_n { break }
+        svcs_top.push(s.clone())
+    }
+
+    // ---- notes (deterministic; nothing invented) ----
+    let notes = Vec.new<str>()
+    for n in cap.notes.clone() { notes.push(n.clone()) }
+    notes.push(RSS_CAVEAT.clone())
+    notes.push(SWAP_UNIT_NOTE.clone())
+    if pr.free_source == "vm_stat-proxy" { notes.push(FREE_PROXY_NOTE.clone()) }
+    if !cap.vm_ok { notes.push("vm_stat unavailable: Vm bytes reported 0 and no free % fallback".clone()) }
+    if meta_missing > 0u64 {
+        if meta_missing == 1u64 {
+            notes.push("1 app bundle had no readable Info.plist metadata: name from the bundle path".clone())
+        } else {
+            notes.push("${meta_missing} app bundles had no readable Info.plist metadata: name from the bundle path".clone())
+        }
+    }
+    notes.push("top: ${cap_n} (apps ${apps_top.len()} of ${totals.apps}, processes ${procs_top.len()} of ${totals.processes}, services ${svcs_top.len()} of ${totals.services}); totals and flags cover every captured row".clone())
+    notes.push(PROTECTED_NOTE.clone())
+    notes.push(FLAGS_NOTE.clone())
+
+    let errors = Vec.new<str>()
+    for e in cap.errors.clone() { errors.push(e.clone()) }
+    if cap.total_ram == 0u64 {
+        errors.push("total ram unavailable: `sysctl -n hw.memsize` not readable".clone())
+    }
+
+    MemoryDoc {
+        captured_at: cap.captured_at,
+        hostname: curfew.model.sanitize_max(cap.hostname.clone(), 64u64),
+        version: VERSION.clone(),
+        total_ram: total,
+        page_size: page,
+        top: cap_n,
+        pressure: PressureDoc {
+            state: pr.state.clone(),
+            free_pct: pr.free_pct.clone(),
+            free_source: pr.free_source.clone(),
+            swap_used_pct: pr.swap_used_pct,
+            reasons: pr.reasons.clone(),
+        },
+        swap,
+        vm,
+        apps: apps_top,
+        processes: procs_top,
+        services: svcs_top,
+        history: HistoryDoc { available: false, samples: 0u64, note: HISTORY_NOTE.clone() },
+        totals,
+        errors,
+        notes,
+    }
+}
+
+/// Exit codes (same 0–6 scheme as the rest of the CLI):
+///   4 invalid flags (CLI), 5 fixture dir missing (CLI),
+///   2 no processes captured (nothing to report),
+///   1 review: pressure amber/red, any `mem.*` flag in the full set, or a
+///     collector error (partial),
+///   0 green with no flags and no errors.
+pub fn memory_exit_code(doc: MemoryDoc) -> u8 {
+    if doc.totals.processes == 0u64 { return 2u8 }
+    if doc.errors.len() > 0u64 { return 1u8 }
+    if doc.pressure.state != PV_GREEN { return 1u8 }
+    if doc.totals.flagged > 0u64 { return 1u8 }
+    0u8
+}
