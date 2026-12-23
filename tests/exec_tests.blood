@@ -283,6 +283,45 @@ test "exec: reap identity re-check refuses mismatches, then SIGTERM removes the 
     }
 }
 
+test "exec: protected bases are re-checked against the live identity at signal time (KI-60)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m6a-prot-base")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        ctx.caller_uid = local_uid()
+        // A live process whose executable basename is a protected base (tmux),
+        // planted by symlinking /bin/sleep under that name.
+        std.sys.Fs.symlink("/bin/sleep".clone(), "${base}/tmux".clone())?
+        let scmd = std.sys.command("${base}/tmux")
+        std.sys.arg(mut scmd, "30")
+        let child = std.sys.spawn_stdin(scmd)?
+        defer child.abort()
+        let pid = child.pid()
+        let raw = curfew.exec.PlanEntry {
+            id: "proc:${pid}", action: .Reap, target: "${pid}", pid, reversible: false, rule: "proc.orphan_clear",
+        }
+        // enrich_reap refuses the protected base outright, before capturing identity.
+        let (e, why) = curfew.exec.enrich_reap(raw.clone(), ctx.clone())
+        assert why == "protected-process:tmux"
+        assert e.cmd_hash == "" && e.start_raw == ""
+        // A hand-built entry carrying a *correct* identity is still refused
+        // right before signalling; the process stays alive.
+        let id = curfew.exec.ident_of(pid)
+        assert id.alive && id.exe.ends_with("/tmux")
+        let forced = raw.clone()
+        forced.start_raw = id.start_raw.clone()
+        forced.cmd_hash = id.cmd_hash.clone()
+        forced.uid = id.uid
+        let o = curfew.exec.terminate(forced, ctx.clone(), 100u64)
+        assert !o.ok && o.code == "refused" && o.result == "refused:protected-process:tmux"
+        assert curfew.exec.ident_of(pid).alive
+        // A system-path executable is refused the same way.
+        let sysid = curfew.exec.ident_of(1u32)
+        assert curfew.model.protected_base_reason(sysid.exe.clone(), sysid.command.clone()) == "protected-process:launchd"
+    }
+}
+
 test "exec: protected set, outside roots and symlink escape are refused on delete; symlinks inside a tree are unlinked, never followed" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("m4a-protect")?

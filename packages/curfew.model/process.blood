@@ -13,18 +13,25 @@ fn is_protected_base(base: str) -> bool {
     false
 }
 
+/// Protected bases and system paths detectable from the executable/command
+/// alone. Shared by `protected_process_reason` (model guard) and by the exec
+/// re-check at signal time against the live identity (KI-60).
+pub fn protected_base_reason(exe: str, command: str) -> str {
+    let base = basename(first_token(if exe != "" { exe.clone() } else { command.clone() }))
+    if is_protected_base(base) { return "protected-process:${base}" }
+    if exe.starts_with("/System/") || exe.starts_with("/usr/sbin/") || exe.starts_with("/sbin/") {
+        return "system-path"
+    }
+    ""
+}
+
 /// Protected processes are Keep: Curfew's own tree/ancestors, terminal/shell
 /// ancestors, sudo/tmux, loginwindow/WindowServer, remote access, system paths.
 pub fn protected_process_reason(p: ProcFact, ctx: ScanContext) -> str {
     if p.protected_reason != "" { return p.protected_reason.clone() }
     if p.pid == 1 { return "launchd" }
     if ctx.curfew_ancestors.contains(p.pid) { return "curfew-self-or-ancestor" }
-    let base = basename(first_token(if p.exe != "" { p.exe.clone() } else { p.command.clone() }))
-    if is_protected_base(base) { return "protected-process:${base}" }
-    if p.exe.starts_with("/System/") || p.exe.starts_with("/usr/sbin/") || p.exe.starts_with("/sbin/") {
-        return "system-path"
-    }
-    ""
+    protected_base_reason(p.exe.clone(), p.command.clone())
 }
 
 fn chain_has_app(procs: [ProcFact], refs: [ProcessRef]) -> bool {
@@ -256,7 +263,7 @@ pub fn reap_guard(item: ResidueItem, ctx: ScanContext) -> bool {
     }
     if !uid_ok { return false }
     let parent_gone = item.evidence.parent_exited
-        || match item.evidence.ppid { .Some(ppid) => ppid == 1, .None => true }
+        || match item.evidence.ppid { .Some(ppid) => ppid == 1, .None => false }
     if !parent_gone { return false }
     if !(item.evidence.source.kind is .Init) && !(item.evidence.source.kind is .Unknown) { return false }
     if item.evidence.ports.len() > 0 || item.evidence.file_holders.len() > 0 { return false }

@@ -9,6 +9,7 @@ pub struct Ident {
     zombie: bool = false
     start_raw: str = ""
     uid: u32 = 0
+    exe: str = ""
     command: str = ""
     cmd_hash: str = ""
 }
@@ -24,6 +25,8 @@ pub fn ident_of(pid: u32) -> Ident needs { std.sys.Process } {
     if s.ok && s.stdout.trim().starts_with("Z") { out.zombie = true }
     let u = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "uid="])
     if u.ok { out.uid = parse_u32(u.stdout.trim()) }
+    let e = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "comm="])
+    if e.ok { out.exe = e.stdout.trim() }
     let c = run_tool("/bin/ps", ["-ww", "-p", p.clone(), "-o", "command="])
     if c.ok { out.command = c.stdout.trim() }
     out.cmd_hash = cmd_hash(out.command.clone())
@@ -60,6 +63,11 @@ pub fn enrich_reap(entry: PlanEntry, ctx: curfew.model.ScanContext) -> (PlanEntr
     if id.uid != ctx.caller_uid {
         return (r, "uid ${id.uid} is not the caller uid ${ctx.caller_uid}".clone())
     }
+    // Defense in depth (KI-60): the live identity itself must not be a
+    // protected base (sudo/tmux/screen/terminal/ssh/loginwindow/launchd or a
+    // system path), whatever the plan entry claims.
+    let prot = curfew.model.protected_base_reason(id.exe.clone(), id.command.clone())
+    if prot != "" { return (r, prot) }
     r.start_raw = id.start_raw.clone()
     r.cmd_hash = id.cmd_hash.clone()
     r.uid = id.uid
@@ -124,6 +132,15 @@ pub fn terminate(entry: PlanEntry, ctx: curfew.model.ScanContext, grace_ms: u64)
     if id.uid != entry.uid || id.uid != ctx.caller_uid {
         out.code = "refused".clone()
         out.result = "refused:identity-mismatch(uid ${id.uid})".clone()
+        return out
+    }
+    // Re-check the protected bases against the live identity right before
+    // signalling: a hand-built PlanEntry cannot talk exec into killing sudo,
+    // tmux, a terminal, ssh or a system binary (KI-60, defense in depth).
+    let prot = curfew.model.protected_base_reason(id.exe.clone(), id.command.clone())
+    if prot != "" {
+        out.code = "refused".clone()
+        out.result = "refused:${prot}".clone()
         return out
     }
     // SIGTERM, wait up to grace_ms (default 2 s), verify gone before SIGKILL.

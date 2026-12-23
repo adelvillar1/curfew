@@ -295,7 +295,29 @@ test "reap guard refuses mutated candidates (C2)" {
 
         let other_uid_proc = need_item(curfew.model.build_report(load_corpus()?), "proc:4330")?
         assert !curfew.model.reap_guard(other_uid_proc, base_ctx())
+
+        // KI-61: an unknown ppid is not parent-gone evidence — fail closed.
+        let no_ppid = curfew.model.ResidueItem { evidence: curfew.model.Evidence { ppid: .None, parent_exited: false, ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(no_ppid, base_ctx())
+        // an explicit launchd adoption (ppid 1) still passes without other evidence
+        let adopted = curfew.model.ResidueItem { evidence: curfew.model.Evidence { ppid: .Some(1u32), parent_exited: false, ..tail.evidence.clone() }, ..tail.clone() }
+        assert curfew.model.reap_guard(adopted, base_ctx())
+        // ...as does an unknown ppid with explicit parent-exited evidence
+        let exited = curfew.model.ResidueItem { evidence: curfew.model.Evidence { ppid: .None, parent_exited: true, ..tail.evidence.clone() }, ..tail.clone() }
+        assert curfew.model.reap_guard(exited, base_ctx())
     }
+}
+
+test "protected_base_reason: protected bases and system paths, nothing else" {
+    assert curfew.model.protected_base_reason("/usr/bin/sudo".clone(), "sudo -i".clone()) == "protected-process:sudo"
+    assert curfew.model.protected_base_reason("".clone(), "/opt/homebrew/bin/tmux new".clone()) == "protected-process:tmux"
+    assert curfew.model.protected_base_reason("/bin/ssh".clone(), "/bin/ssh host".clone()) == "protected-process:ssh"
+    assert curfew.model.protected_base_reason("/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal".clone(), "".clone()) == "protected-process:Terminal"
+    assert curfew.model.protected_base_reason("/sbin/launchd".clone(), "/sbin/launchd".clone()) == "protected-process:launchd"
+    assert curfew.model.protected_base_reason("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock".clone(), "Dock".clone()) == "system-path"
+    assert curfew.model.protected_base_reason("/sbin/mount_nfs".clone(), "".clone()) == "system-path"
+    assert curfew.model.protected_base_reason("/bin/sleep".clone(), "/bin/sleep 30".clone()) == ""
+    assert curfew.model.protected_base_reason("".clone(), "tail -f /dev/null".clone()) == ""
 }
 
 test "ports: socket jobs, ambiguity, dead jobs, unowned, missing owner" {
