@@ -450,3 +450,67 @@ First pass under-reported `~/.cache/uv` by 1.05% (16,111,928 vs 16,282,252 KB): 
 - No mutations, no sweep/reap/uninstall verbs, no UI edits, no network/Jev, no root, no secrets. `curfew.model` stays pure (no I/O added).
 - Files: new `packages/curfew.scan/{package.blood,exec.blood,parse.blood,launchd.blood,disk.blood,collect.blood,join.blood,apps.blood,scan.blood}`; changed `packages/curfew.cli/{main.blood,package.blood}`, `packages/curfew.model/{facts.blood,source.blood,disk.blood}`, `tests/{package.blood,collector_tests.blood}` (11 new collector tests, 24 → 35), `workspace.blood`, `docs/known-issues.md` (KI-2/3/5/6/7/8 updated, KI-9/10/11 new). No fixture or golden file changed.
 
+**M2b bulk walker (`getattrlistbulk`) + KI-10 — 2026-12-22 — base commit `3f1abed`; plan remains `status: active` (M3–M5 pending).**
+
+### 1. Integration
+
+- `packages/curfew.scan/bulk.blood`: Blood FFI walker (`ffi: Ffi { symbols: ["getattrlistbulk"] }` in `curfew.scan` and `curfew.cli` manifests; `pub shareable extern service Sys { fn getattrlistbulk(dirfd, alist, mut buf, options) }`; `@repr(C) @derive(Copy) struct AttrList` = 24-byte `struct attrlist`). Record layout verified with ctypes probes (`~/.hermes/cache/scratch/m2perf/probe2..5.py`) for `RETURNED_ATTRS|NAME|DEVID|OBJTYPE|OBJID|FILEID|ERROR` + file `LINKCOUNT|ALLOCSIZE|DATALENGTH`: `u32 length; attribute_set returned; [u32 error]; attrref name; u32 devid; u32 objtype; fileid objid (8B); u64 fileid; u32 linkcount; i64 allocsize; i64 datalength; name bytes` — probe confirmed `devid == st_dev`, `fileid == st_ino`, `linkcount == st_nlink`, `alloc == st_blocks*512`, `datalength == st_size` on pnpm store files and uv archive dirs.
+- `walk_dir` counts regular-file `ALLOCSIZE`, hardlink-dedupes by `fileid` only when `linkcount > 1` (map holds just the multi-link inodes), records `.`/`..` skips, counts dirs/links/others, names unreadable leaves (`unreadable path: <dir>`, ≤24 per root) and flags `failed` on a non-permission root open error or a `getattrlistbulk` errno. 256 KiB buffer and 400-level depth cap per task.
+- `measure_roots` (`disk.blood`) is the single seam: classify roots by `lstat` (missing → skip, symlink → `SymlinkFact` + KiB from `lstat`, single file → KiB from `lstat`, dir → bulk task), alias roots whose path repeats (app residue dir that is also a cache root: 748 → 716 walked roots), walk with `for_n_bounded(n, 8)` (`WALK_CONCURRENCY`), aggregate to `Measured` (KiB = bytes/1024, exact against `du -sk`), merge `errlog` into `Errors`, and fall back to the retained `du` bucket path only for `failed` roots. `DiskMeasure` gains `notes` (dedupe/fallback/alias lines) and `walked/dup_bytes/dup_files`; `scan.blood` merges the notes and adds `timings: total … ms, disk walk … ms (N roots, D hard-link dup(s), pool width W)` and `disk walk: N root(s) via getattrlistbulk, T du fallback task(s)` to the report Notes.
+- KI-10: `curfew.scan.cwd_now()` (`std.sys.cwd()` via `std.sys.FsSys`, provided in `curfew.cli/main.blood`, `getcwd` declared in `tests/package.blood`) fills `meta.current_cwd`; scan Notes/`timings` and the JSON are unchanged for the contract.
+- No model rule changed in M2b; `curfew.model` stays pure.
+
+### 2. Verification (real output)
+
+```text
+$ blood check
+ok: check
+
+$ blood test
+ok listed=0 picked=37 executed=14 passed=37 failed=0 skipped=0 refused=0 cached=23
+
+$ blood test -k property --seeds 0:64
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+
+$ blood build curfew.main -o build/curfew
+ok: built curfew.main -> build/curfew
+
+$ time ./build/curfew scan --json > build/real-scan.json      # 3 runs
+real 13.68 / 13.69 / 13.70 s  (exit 0)
+# Notes (from the JSON): timings: total 13694 ms, disk walk 11169 ms (716 roots, 2124 hard-link dup(s), pool width 10)
+#                        disk walk: 716 root(s) via getattrlistbulk, 0 du fallback task(s), 0 bucket(s)
+#                        bulk walk: 2124 hard-link duplicate(s) counted once (1193287680 bytes skipped)
+# totals: clear_now=117841920 regenerable=73097048064 review=24084344832 keep=31308261376
+#         processes=686 ports=37 items=1336 apps=107 errors=79
+
+$ ./build/curfew scan --json --fixtures fixtures | cmp - fixtures/scan.golden.json
+golden: identical
+
+$ cd ~/.cache && /Users/alejandrodelvillar/Projects/curfew/build/curfew scan --json | grep -o 'disk.protected:current-session-cwd' | head -2
+"rule":"disk.protected:current-session-cwd"      # KI-10 fix observed end-to-end (scan run from a cache root)
+```
+
+### 3. Bytes vs `du -sk` (exact)
+
+| Root | curfew (KB) | `du -sk` (KB) | match |
+| --- | --- | --- | --- |
+| `~/.cache/uv` | 16,282,252 | 16,282,252 | exact |
+| `~/Library/Caches/Mozilla.sccache` | 10,420,424 | 10,420,424 | exact |
+| `~/Library/pnpm` | 6,878,064 | 6,878,064 | exact |
+| `~/.zcode` (session zcode) | 10,195,264 | 10,195,264 | exact |
+| `~/.cache` | 43,108,192 items + 480 direct root files = 43,108,672 | 43,108,672 | exact |
+
+Hardlink dedupe: 2,124 duplicate inodes skipped, 1,193,287,680 bytes (uv/pnpm/npm stores + Electron framework copies) — matches the spike's `statsum.py` hardlink delta pattern; dedupe is per root, like `du`. `~/.cache` direct root files (`.DS_Store`, `graphify-rebuild.log`, driver `.py`, lock/log files = 480 KB) are not residue rows; `du` counts them, so items sum + those files reconciles.
+
+### 4. Timing — gate still missed on this host (KI-6, KI-12)
+
+- M2 (`du` buckets): 13.7–15.2 s, `sys` ~55–59 s.
+- M2b (bulk walker): **13.7 s** wall, disk walk **11.2 s**, `sys` 19.7 s, `user` 1.2 s; pool width 10; 716 roots; 0 `du` fallback.
+- CPU work fell ~3x (`sys` 58 → 20 s) but wall did not: the walk uses ~1.5–2 cores (`sys` 19.7 s / wall 13.7 s). Concurrency 8 and 16 give the same wall (`sys` 31.6 s at 16, wall 14.7 s). The same walker binary measured **2.08 s** for `~/.cache` (475k files) in the isolated spike and **6.1 s** during this session (host metadata state ~3x slower; 4 parallel `walkbin` processes gave 2.5x wall speedup on disjoint roots: 25 s → 10 s). So on this host today the floor is ~11 s for ~2M files; under the spike's isolated conditions the same code would be ~3–4 s. KI-12 records the in-process scaling question (why `PoolTasks` workers do not run the FFI loop concurrently); KI-6 stays open with the walker adopted.
+- No roots were dropped; `/Applications` bundles (107 roots, 367k files), project artifacts (13 dirs, 523k files), cache roots and 307 temp entries are all still measured.
+
+### 5. Files and KIs
+
+- New: `packages/curfew.scan/bulk.blood`. Changed: `packages/curfew.scan/{disk.blood,scan.blood,exec.blood,package.blood}`, `packages/curfew.cli/{main.blood,package.blood}`, `tests/{package.blood,collector_tests.blood}` (2 new KI-10 tests, 35 → 37), `docs/known-issues.md` (KI-6/KI-7/KI-9 updates, KI-10 fixed, KI-12 new). Probes: `~/.hermes/cache/scratch/m2perf/probe2..5.py`, `par_test.sh`. No fixture/golden/mockup/contract change; no mutations, no UI/M3, no network/Jev, no root.
+
+
