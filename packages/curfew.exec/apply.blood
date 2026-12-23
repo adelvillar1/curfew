@@ -46,7 +46,9 @@ pub fn uninstall_refusal(entry: PlanEntry, ctx: curfew.model.ScanContext) -> str
     if bundle.contains("/Hermes") || bundle.contains("/Curfew") { return "protected app" }
     if curfew.model.path_under(bundle.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
     if !bundle.ends_with(".app") { return "not an app bundle" }
-    if !(bundle.starts_with("/Applications/") || bundle.starts_with("${ctx.home}/Applications/")) {
+    let cctx = canonical_ctx(ctx.clone())
+    if !(bundle.starts_with("/Applications/") || bundle.starts_with("${ctx.home}/Applications/")
+        || bundle.starts_with("${cctx.home}/Applications/")) {
         return "bundle outside Applications"
     }
     let resolved = resolve_live(bundle.clone())

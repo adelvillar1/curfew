@@ -184,12 +184,14 @@ pub struct RestoreOut {
     restored_paths: Vec<str> = []
 }
 
-fn orig_reserved(p: str, ctx: curfew.model.ScanContext) -> str {
+fn orig_reserved(p: str, ctx: curfew.model.ScanContext) -> str needs { std.sys.Fs } {
     if !p.starts_with("/") { return "not absolute" }
     if curfew.model.has_dotdot(p.clone()) { return "contains .." }
     if p.starts_with("/System/") { return "system path" }
-    if curfew.model.path_under(p.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
-    if curfew.model.path_under(p.clone(), "${ctx.home}/Library/Application Support/Curfew") { return "curfew-store" }
+    let ch = canonical_ctx(ctx.clone()).home
+    if curfew.model.path_under(p.clone(), "${ctx.home}/.hermes") || curfew.model.path_under(p.clone(), "${ch}/.hermes") { return "hermes-protected" }
+    if curfew.model.path_under(p.clone(), "${ctx.home}/Library/Application Support/Curfew")
+        || curfew.model.path_under(p.clone(), "${ch}/Library/Application Support/Curfew") { return "curfew-store" }
     ""
 }
 

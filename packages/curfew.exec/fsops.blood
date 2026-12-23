@@ -80,6 +80,25 @@ pub fn resolved_refusal(resolved: str, ctx: curfew.model.ScanContext) -> str {
     "".clone()
 }
 
+/// Canonicalize the home/temp/cwd roots of a context (macOS /var -> /private/var,
+/// /tmp -> /private/tmp) so resolved paths compare consistently against them.
+pub fn canonical_ctx(ctx: curfew.model.ScanContext) -> curfew.model.ScanContext needs { std.sys.Fs } {
+    let h = resolve_live(ctx.home.clone())
+    let t = resolve_live(ctx.temp_root.clone())
+    let c = resolve_live(ctx.current_cwd.clone())
+    curfew.model.ScanContext {
+        home: if h == "" { ctx.home.clone() } else { h },
+        caller_uid: ctx.caller_uid,
+        current_session_id: ctx.current_session_id.clone(),
+        current_cwd: if c == "" { ctx.current_cwd.clone() } else { c },
+        temp_root: if t == "" { ctx.temp_root.clone() } else { t },
+        curfew_ancestors: ctx.curfew_ancestors.clone(),
+        live_sessions: ctx.live_sessions.clone(),
+        ended_sessions: ctx.ended_sessions.clone(),
+        captured_at: ctx.captured_at,
+    }
+}
+
 /// Live safety check for a write: canonicalize, then refuse relative paths,
 /// `..`, protected paths (~/.hermes, Curfew store, /System, /usr, .git, cwd,
 /// .ssh, remote access) and anything outside the allowed roots.
@@ -90,7 +109,8 @@ pub fn safe_target(path: str, ctx: curfew.model.ScanContext) -> (str, str) needs
     if curfew.model.has_dotdot(path.clone()) { return ("".clone(), "path contains ..".clone()) }
     let resolved = resolve_live(path.clone())
     if resolved == "" { return ("".clone(), "symlink loop or unreadable link".clone()) }
-    let why = resolved_refusal(resolved.clone(), ctx.clone())
+    let cctx = canonical_ctx(ctx.clone())
+    let why = resolved_refusal(resolved.clone(), cctx)
     (resolved, why)
 }
 
