@@ -20,7 +20,9 @@ Measured on this Mac, 2026-12-23 (16 GB RAM, 1,048,576 pages of 16 KB; `memory_p
 
 The owner wants to see **runaway processes and app memory that never releases**, restart the app or process where that restores sanity (without fixing the app itself), and **use AI to suggest alternative apps that are better resource citizens**. Startup items/launchd and MCP servers are planned separately: `docs/plans/2026-12-23-startup-mcp-visibility.md`; their mockups live in the same mockup directory.
 
-The memory mockup is at `docs/plans/mockups/2026-12-23-memory-relief/` (`index.html`, `memory-night.png`, `memory-paper.png`, `restart-modal.png`): pressure state, metrics, memory atlas, top apps, selected-app inspector, AI alternatives card, top processes and restart modal; night/paper tokens. Nav becomes 8 items: Overview, Processes, **Memory**, Ports, Disk, Sessions, Apps, Sweep.
+**Sequencing (owner instruction, 2026-12-23):** *"Execute the memory plan after this one."* This plan is approved for execution **after** `2026-12-23-startup-mcp-visibility.md` completes (N5 + reviewer). Do not dispatch this plan while startup/MCP work is open; the orchestrator flips `status: draft → active` when that plan closes. It rebases onto the resulting **9-item shell** (Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep): Memory is inserted **3rd**, making **10 nav items** — Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep. The Memory mockup (`index.html`) predates Startup/MCP and shows an 8-item rail; M2 must update the rail to the 10-item final order and capture the full matrix.
+
+The memory mockup is at `docs/plans/mockups/2026-12-23-memory-relief/` (`index.html`, `memory-night.png`, `memory-paper.png`, `restart-modal.png`): pressure state, metrics, memory atlas, top apps, selected-app inspector, AI alternatives card, top processes and restart modal; night/paper tokens. Final nav is **10 items** after the Startup/MCP plan: Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep (the memory mockup's 8-item rail is updated in M2; capture matrix 10 views × 2 themes × 2 sizes = 40).
 
 ## Approach
 
@@ -56,7 +58,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - **Standalone processes** (omp, node not under launchd, etc.): no UI restart button; `Inspect` / `curfew why` only. If an app-owned process is chosen, the action is "Restart app"; if launchd user job, "Restart service"; otherwise show why no action.
 - CLI: `curfew memory [--json] [--top N]`; `curfew restart app <bundle|name> [--dry-run|--yes]`, `curfew restart service <label> [--dry-run|--yes]` (default dry-run; exact plan; exit codes 0–6; never auto); JSON shapes/goldens; journal under the existing store; QA `--store`.
 - Tests: guard table (self/ancestor/system/Hermes/service/system-label/none); fake runner unit tests; **real TempDir dummy app** built with `osacompile` (opens, quits on AppleEvent, relaunches) for one e2e restart without touching real apps; launchd restart via injected runner + optionally a temporary test agent only if safe, else unit/fixture and KI; no real user app/service is restarted in tests.
-- Packaging/UI: Memory view adds an 8th nav item (Overview, Processes, **Memory**, Ports, Disk, Sessions, Apps, Sweep); ⌘K gets Memory (8 destinations, filter list updated); `⌘1–⌘7` view shortcuts shift/keep; tests for palette list; 28 → 32 capture matrix (8 views × 2 themes × 2 sizes) plus restart modal captures.
+- Packaging/UI: on the post-Startup/MCP shell, Memory is inserted 3rd (10 nav items: Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep); ⌘K gets Memory (10 destinations, filter list updated); shortcuts/palette tests updated; capture matrix extends 36 → **40** (10 views × 2 themes × 2 sizes) plus restart modal captures. Update the Memory mockup rail to the 10-item order before captures.
 
 ### 4. AI alternatives advisor (`curfew.advise`, `curfew.cli`, UI)
 
@@ -82,7 +84,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 | --- | --- | --- |
 | **M0** | `curfew.memory` model + collector (`ps` aggregation, `vm_stat`/`swapusage`/`memory_pressure`), rules/thresholds, `curfew memory --json`, fixtures/goldens | Real numbers match probes; tests green; no UI |
 | **M1** | Witness memory samples/retention + trend/history; `--store`; tests | Witness root→child e2e still green; trend absent without history; bounded ledger |
-| **M2** | Memory view in `curfew.app` matching mockup (nav 8, pressure, atlas, top apps/processes, inspector, empty/error states, palette 8); captures 32/32 | Night/paper × 1280/1024 vision-read clean; tokens match; no clipping |
+| **M2** | Memory view in `curfew.app` matching mockup (10-item nav, pressure, atlas, top apps/processes, inspector, empty/error states, palette 10); captures 40/40 | Night/paper × 1280/1024 vision-read clean; tokens match; no clipping; Startup/MCP views unbroken |
 | **M3** | Restart app/service in `curfew.exec` + CLI + modals; guards; journal; QA dummy-app e2e | Dry-run no journal; dummy app restarted+verified; refusals; no real app touched |
 | **M4** | AI advisor `curfew.advise` + UI card; provider client, redaction, schema, cache, errors; stub tests | Payload redaction asserted; no-key/offline graceful; no auto-call; advisory label |
 | **M5** | Docs (DESIGN/FUNCTIONAL/TECHNICAL/feature/README), CLI docs/goldens, Evidence, reviewer, package/install, ledger | Reviewer SHIP; tests green; app installed `~/Applications/Curfew.app` |
@@ -93,7 +95,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 - [ ] C1 Memory facts match this Mac: total RAM, swap used/total, memory_pressure free%, top apps/processes checked against `ps`/`vm_stat`/`swapusage`; app totals sum all processes under the bundle; RSS shared-page caveat visible.
 - [ ] C2 Rules: pressure amber/red/green, app restart candidate/watch, process high, growing (history only), service high; tests + fixture corpus; no fabricated trend.
 - [ ] C3 Witness memory samples bounded (top 12/12, 7-day retention, 8 MiB/day cap) and accessible through `--store`; no real store written in tests.
-- [ ] C4 Memory view: 8th nav item (Overview, Processes, **Memory**, Ports, Disk, Sessions, Apps, Sweep), pressure state, metrics, atlas, top apps, selected-app inspector, top processes, restart modal, AI alternatives card; 32/32 captures (8 views × 2 themes × 2 sizes) + modal, vision-read clean; ⌘K includes Memory; no clipping/overflow.
+- [ ] C4 Memory view: 3rd nav item in the 10-item shell (Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), pressure state, metrics, atlas, top apps, selected-app inspector, top processes, restart modal, AI alternatives card; 40/40 captures (10 views × 2 themes × 2 sizes) + modal, vision-read clean; ⌘K includes Memory; no clipping/overflow.
 - [ ] C5 Restart app: preview names bundle/path/PIDs/count/RSS; guards self/ancestor/system/Hermes-as-ancestor; graceful quit 8 s → verify gone → reopen → verify new PID; refusal leaves app running (no force kill); journal intent→outcome; dummy-app e2e passes; no real app restarted in tests.
 - [ ] C6 Restart service: only running `gui/<uid>/<label>`; refuses Hermes/system/Apple; kickstart -k; verify; journal; tests.
 - [ ] C7 Standalone processes have no restart button; inspector explains why and offers `why`/Processes.
@@ -107,7 +109,7 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 
 - **C1/C2:** `curfew memory --json` compared to `ps`/`vm_stat`/`swapusage`/`memory_pressure -Q`; fixture golden; `blood test -k memory`.
 - **C3:** witness `--once --store T` with memory samples; retention/cap tests; no history → flags absent.
-- **C4:** `capture_matrix` extended to 8 views × 2 themes × 2 sizes (32); palette captures with Memory; vision reads; tall control.
+- **C4:** `capture_matrix` extended to 10 views × 2 themes × 2 sizes (40); palette captures include Memory/Startup/MCP; vision reads; tall control.
 - **C5/C6:** unit guard tests; dummy `.app` via `osacompile` in TempDir (launch, restart, verify new pid; quit timeout → refused); fake runner for kickstart; CLI dry-run/apply on dummy; journal lines.
 - **C8:** stub HTTP server returns fixture JSON; assert request payload keys and absence of `/Users`/commands/env; schema reject; no-key; timeout; cache; CLI `advise --json`; UI capture of card.
 - **C9/C10:** goldens, exit matrix, docs links; package/install; reviewer matrix.
