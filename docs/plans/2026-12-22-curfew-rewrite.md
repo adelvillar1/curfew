@@ -357,3 +357,96 @@ Fixtures: `fixtures/corpus.json` (29 processes incl. omp daemon + orphan tail + 
 - M1 exit codes are 0 complete / 1 incomplete / 4 usage / 5 fixture load failure; full 0–6 matrix and golden CLI matrix are M5.
 - No collectors, mutations, sweep/reap/uninstall, UI edits, root/sudo, or network calls were added.
 - Files created: `workspace.blood`, `.gitignore` (+`.blood/`), `packages/curfew.model/{package.blood,types.blood,facts.blood,text.blood,source.blood,process.blood,port.blood,disk.blood,apps.blood,totals.blood,report.blood}`, `packages/curfew.cli/{package.blood,fixtures.blood,main.blood}`, `tests/{package.blood,helpers.blood,rules_tests.blood,disk_tests.blood,apps_tests.blood,property_tests.blood,golden_tests.blood}`, `fixtures/{corpus.json,corpus_incomplete.json,scan.golden.json}`, `docs/known-issues.md` (KI-3..KI-5).
+
+**M2 collectors (real read-only scan) — 2026-12-22 — base commit `50ccd16` (M1), findings commit `aa93b8f`; plan remains `status: active` (M3–M5 pending).**
+
+### 1. What shipped
+
+New package `packages/curfew.scan` (deps: `curfew.model` only; `curfew.model` stays pure):
+
+- `exec.blood` — absolute-path tool runner (`/bin/ps`, `/usr/sbin/lsof`, `/bin/launchctl`, `/usr/bin/plutil`, `/usr/bin/mdls`, `/usr/bin/git`, `/usr/bin/du`, `/usr/bin/id`, `/usr/sbin/sysctl`), clock/stat epoch helpers, never-failing numeric parse.
+- `parse.blood` — pure parsers (unit-tested on recorded output): `ps` snapshot (`etime`/`time`/`stat`/`tty`/`sess`/`command`), `lsof -F pcPn` listeners, `lsof -F pcn` cwd+files+holder names, `launchctl list` (`-` = loaded not running), `launchctl print` `services = {` block, `sysctl kern.boottime`, batched `mdls` dates (`(null)` → none, non-UTC rejected), `git worktree list --porcelain`, `du -sk`, and plist JSON metadata (Label, KeepAlive, StartInterval/StartCalendarInterval/WatchPaths/QueueDirectories/RunAtLoad/Sockets, StandardOutPath/ErrorPath, SockServiceName, Program; `{}` → `no_label`).
+- `launchd.blood` — membership across **both** domains (`launchctl list` + `launchctl print system`), plist index by filename across `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`, `/System/Library/LaunchAgents`, `/System/Library/LaunchDaemons`; metadata filled once per running label (budget 220 plutil calls); `socket_claims` (SockServiceName + `launchctl print <domain>/<label>`) called only for PID-1 listeners; `dead_job_for` exact label-tail match only.
+- `disk.blood` — `measure_roots`: depth-3 leaf expansion (≤2500 tasks; files inside split dirs measured individually) → 48 round-robin buckets → 12 concurrent `/usr/bin/du -sk -- <paths>` via `for_n_bounded` + `PoolTasks`; TCC denials named; errors deduped; symlinked roots recorded as `SymlinkFact` and never followed.
+- `collect.blood` — one `/bin/ps` snapshot, lsof enrichment (cwd, user open files, ports), launchd fill, own-pid ancestry + session, cache/artifact/temp roots, worktree scan (`git -C <repo> worktree list --porcelain`, `log -1 --format=%ct`, `status --porcelain` count, bounded 40 repos / 60 projects), session harnesses (Hermes off-table, Codex, Claude, OpenCode, ZCode, omp incl. `~/Library/Application Support/Tern/omp`, DSH), harness roots/children/logged entry counts.
+- `apps.blood` — `/Applications`, `~/Applications`, `/Applications/Utilities`, `/System/Applications`; `plutil` Info.plist bundle id/version; batched `mdls` last-used (null → `last_used: null`, 42/107 apps); residue map by bundle id (`certain`) and display name (name-only) with existence check; bundle/residue bytes from the same du pool; running pids; system (`/System/`), package-manager (`/opt/homebrew/Caskroom`, Homebrew), protected (Hermes / Hermes Agent / Curfew / Curfew-v2-spike).
+- `join.blood` — fact joins: disk facts (bytes, lstat age, file holders from the `lsof -F pcn` name/owner lists, live-held), worktree/session byte fill, port facts, `session_of`, `attribute_logged` (cwd under a live store → `logged_session`), `session_owners`.
+- `scan.blood` — `collect()` → `curfew.model.Corpus`, sets `version: "2.0.0-m2"`, `scan: complete|incomplete`, `incomplete_reasons`, `errors`, `notes`.
+- `packages/curfew.cli/main.blood` — `curfew scan [--json] [--fixtures DIR]`: default = real collectors; `--fixtures` keeps the M1 corpus for tests/golden; exit 0 complete / 1 incomplete / 4 usage / 5 fixture load.
+- Model deltas (both keep the fixture golden byte-identical): `ProcFact.launchd_checked` (default `true`) gates the `ppid == 1 → Init` branch so an unconfirmed launchd membership stays `unknown` (KI-3 fix); `disk_protected_reason` `app-bundle` now requires `.app/Contents` or a direct child of an `/Applications` directory, so `~/Library/Caches/<bundle-id>.app` cache dirs are not misclassified as app bundles (found on the real machine: `chat.atomic.app`, `dev.kiri.app`, `dev.zcode.app`, `sh.brew.app`).
+
+### 2. Verification commands (real output)
+
+```text
+$ blood check
+ok: check
+
+$ blood test
+ok listed=0 picked=35 executed=13 passed=35 failed=0 skipped=0 refused=0 cached=22
+
+$ blood test -k property --seeds 0:64
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+# each property: pass cases=64
+
+$ blood lint
+# exit 0; advice-only needless_clone in tests/disk_tests.blood (pre-existing style)
+
+$ blood build curfew.main -o build/curfew
+ok: built curfew.main -> build/curfew
+
+$ ./build/curfew scan
+scan complete: 1337 items, 107 apps (14076 ms)
+clear_now=112181248 regenerable=73097048064 review=24078012416 keep=31493840896
+processes=687 ports=37 errors=79 notes=3
+
+$ time ./build/curfew scan --json > build/real-scan.json
+real 0m13.702s  user 0m2.500s  sys 0m58.695s      # exit 0; 3 runs: 14.1 s, 13.7 s, 15.2 s
+
+$ ./build/curfew scan --json --fixtures fixtures | cmp - fixtures/scan.golden.json
+golden: identical
+$ ./build/curfew scan --json --fixtures fixtures/corpus_incomplete.json >/dev/null ; echo $?
+1
+$ ./build/curfew bogus ; echo $?
+4
+$ ./build/curfew scan --json --fixtures /nonexistent ; echo $?
+5
+$ cd /tmp && /Users/alejandrodelvillar/Projects/curfew/build/curfew scan
+scan complete: 1339 items, 107 apps (14721 ms)      # exit 0, cwd-independent (KI-5)
+```
+
+### 3. Real scan content (this Mac, 2026-12-22)
+
+- **Processes** 687 items from one `ps` snapshot (ps count at the same moment: 690): sources Launchd 441 / Init 151 / Unknown 69 / Shell 28; verdicts: 66 app-owned Keep, 406 system-path Keep, 175 launchd_service Keep, 28 keep, 5 curfew-self-or-ancestor Keep, 5 protected-base Keep (WindowServer, loginwindow, Tailscale, Terminal, launchd), 1 session-owned, 1 other-uid. Warning histogram: `root` 139, `no_supervisor` 158, `temp_cwd` 89, `name_mismatch` 115 (KI-4), `high_cpu` 5. No `ClearNow` process — no orphan candidate has the ended-session evidence the rule requires (witness is M5).
+- **Ports** 37 items = 37 unique ports from `lsof -F pcPn -iTCP -sTCP:LISTEN` (exact set match; the 50 raw rows collapse dual-stack IPv4/IPv6 listeners, public bind address preferred). All 37 `port.owner_keep`; no PID-1 listener on this Mac, so socket-job / dead-job / unowned paths remain fixture-proven (KI-8).
+- **Launchd** 962 plist files across the five launchd dirs indexed by label (first hit wins); metadata (`plist`, KeepAlive, trigger, logs) filled for running jobs up to the 220-plutil budget; 4 Keystone `<dict/>` plists classified `no_label` (KI-2).
+- **Disk** (du-exact): 13 `disk.regenerable` items — `~/.cache/uv` 16,282,252 KB, `~/.cache/huggingface` 14.2 GB, `~/Library/Caches/Mozilla.sccache` 10,420,424 KB, `~/.cache/hy3dgen` 7.2 GB, `~/Library/pnpm` 6,878,064 KB, `~/.npm` 4.8 GB, `~/.rustup` 2.4 GB, `~/Library/Caches/Homebrew` 2.3 GB, `~/.bun` 1.6 GB, `~/Library/Caches/Google` 1.5 GB, `~/Library/Caches/pnpm`, `ms-playwright`, browser caches; 163 unlabeled cache children (`Review`, 11.4 GB); 307 temp entries older than 48 h → `disk.temp_precedence` ClearNow (0.11 GB); 70 young temp entries Keep (0.51 GB); 13 project artifact dirs (`node_modules`/`.next`/`.build`/`target`): 10 `build_warm` Keep (12.4 GB), 1 `build_stale` Review; 39 live-held roots Keep (6.6 GB in the final run, up to 23 GB when a process holds a file under `~/.cache/uv` — KI-9); totals `clear_now` 0.11 GB, `regenerable` 73.1 GB, `review` 24.1 GB, `keep` 31.5 GB; `~/.hermes` never measured (session item bytes 0).
+- **Worktrees** 3 extra worktrees (2 in `cruisingintelligence`, 1 in `elo-scenario-lab`), all dirty → `worktree.dirty` Review (2.08 GB total).
+- **Sessions** hermes Keep (0 B, protected); codex 174.1 MB Review (logged events 2); claude 0.85 MB Review (logged 9); opencode 268.7 MB live Keep; zcode 10.44 GB Review (10,195,264 KB = du); omp 1.76 GB live Keep (root 20766, 1 child, includes Tern/omp 1.37 GB); dsh live Keep (Inferred, root 1137).
+- **Apps** 107 bundles: 42 with no Spotlight date → `last_used: null` ("Never"); Blender 950 MB / null; Firefox Running (refused); Hermes, Hermes Agent, Curfew, Curfew-v2-spike Protected; Homebrew PackageManager; Opera/Firefox/Google Drive/OneDrive/Kiri/Tern/WhatsApp/Open Design Running; residue split bundle-id (`certain: true`) vs name-only (`certain: false`).
+- **Errors** 79 named, all permission (KI-7): `~/Library/Caches/*` TCC dirs, `~/Library/Containers/*/Data`, `$TMPDIR/com.apple.*/TemporaryItems`; Notes line says totals are lower bounds.
+- **JSON contract** unchanged (same keys, `Version: "2.0.0-m2"`, process items 687, `ports` 37, `items` 1337, `apps` 107); golden fixture identical.
+
+### 4. Counts vs `ps` / `lsof` / `du`
+
+| Source | Reference | curfew | Note |
+| --- | --- | --- | --- |
+| `/bin/ps -axo pid=` | 690 | 687–692 process items | same snapshot moment; `±` churn between runs |
+| `lsof -F pcPn -iTCP -sTCP:LISTEN` unique ports | 37 | 37 | exact set match (`missing: []`, `extra: []`) |
+| `du -sk ~/.cache/uv` | 16,282,252 KB | 16,282,252 KB | exact after per-file fix in split dirs |
+| `du -sk ~/Library/Caches/Mozilla.sccache` | 10,420,424 KB | 10,420,424 KB | exact |
+| `du -sk ~/Library/pnpm` | 6,878,064 KB | 6,878,064 KB | exact |
+| `du -sk ~/.zcode` | 10,195,264 KB | 10,195,264 KB (session zcode) | exact |
+
+First pass under-reported `~/.cache/uv` by 1.05% (16,111,928 vs 16,282,252 KB): a split directory's own files were never measured. Fixed by measuring direct files individually inside split dirs; re-verified exact above.
+
+### 5. Gaps and KIs
+
+- **KI-6 (High): 13.7–15.2 s real scan, over the C1 `<10 s` gate.** Dominated by the metadata walk (12 concurrent `du` children, sys ~55 s); everything else ~1.5 s. Seam for a faster walker: `curfew.scan.measure_roots`. No roots dropped.
+- **KI-7:** 79 permission denials named in `Errors`; totals lower bounds (TCC).
+- **KI-9:** live-held is whole-root → totals flip by 16.5 GB depending on one open file under a cache root.
+- **KI-10:** `meta.current_cwd` empty in real scans → `current-session-cwd` protection inert (KI-10).
+- **KI-11:** harness child attribution is cwd-only (0 children for codex/claude/zcode; `dsh` root picked the bridge pid); witness is M5.
+- KI-8: socket-job / dead-job / unowned port rules have no real instance on this Mac (37/37 owner_keep) — fixture-proven only.
+- No mutations, no sweep/reap/uninstall verbs, no UI edits, no network/Jev, no root, no secrets. `curfew.model` stays pure (no I/O added).
+- Files: new `packages/curfew.scan/{package.blood,exec.blood,parse.blood,launchd.blood,disk.blood,collect.blood,join.blood,apps.blood,scan.blood}`; changed `packages/curfew.cli/{main.blood,package.blood}`, `packages/curfew.model/{facts.blood,source.blood,disk.blood}`, `tests/{package.blood,collector_tests.blood}` (11 new collector tests, 24 → 35), `workspace.blood`, `docs/known-issues.md` (KI-2/3/5/6/7/8 updated, KI-9/10/11 new). No fixture or golden file changed.
+

@@ -67,14 +67,25 @@ fn expand(key: str, path: str, depth: u64, mut tasks: Vec<str>, mut keys: Vec<st
         }
     }
     let subdirs = Vec.new<str>()
+    let files = Vec.new<str>()
     for e in entries {
         let full = "${path}/${e.name}"
-        if e.kind is std.sys.FileKind.Dir { subdirs.push(full.clone()) }
+        if e.kind is std.sys.FileKind.Dir {
+            subdirs.push(full.clone())
+        } else if e.kind is std.sys.FileKind.File {
+            files.push(full.clone())
+        }
     }
-    if depth == 0u64 || subdirs.len() <= 1u64 || tasks.len() >= LEAF_CAP {
+    if depth == 0u64 || subdirs.len() <= 1u64 || tasks.len() + files.len() >= LEAF_CAP {
         tasks.push(path.clone())
         keys.push(key.clone())
         return
+    }
+    // Files directly in a split directory are measured individually (du on the
+    // parent would double count the subdirectories).
+    for f in files {
+        tasks.push(f.clone())
+        keys.push(key.clone())
     }
     for d in subdirs {
         expand(key.clone(), d.clone(), depth - 1u64, mut tasks, mut keys, mut syms, mut errs)
