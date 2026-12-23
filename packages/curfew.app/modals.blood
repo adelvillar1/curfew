@@ -1,0 +1,370 @@
+/// N4 modal overlays: Startup action preview (N1 StartupActionDoc) and MCP uninstall
+/// preview (N3 McpActionDoc). Both render the exact exec plan doc: refusals with the
+/// reason and no action, warnings, notes, reversibility and outcomes. The MCP plan's
+/// Commands list is rendered as numbered human plan steps (not a shell block, KI-78).
+namespace curfew.app
+
+fn wrap_emit(mut v: ui.View<Msg>, key: str, text: str, chars: u64, max_lines: u64, st_id: ui.StyleId) {
+    let ls = wrap_lines(text.clone(), chars)
+    let cap = if ls.len() > max_lines { max_lines } else { ls.len() }
+    for i in 0..cap { v.text("${key}_${i}", ls[i].clone(), st_id) }
+    if ls.len() > cap { v.text("${key}_more", "… +${ls.len() - cap} line(s)", st_id) }
+}
+
+fn mode_octal(m: u64) -> str {
+    let d0 = (m >> 6u64) & 7u64
+    let d1 = (m >> 3u64) & 7u64
+    let d2 = m & 7u64
+    "0${d0}${d1}${d2}".clone()
+}
+
+fn modal_scrim(mut v: ui.View<Msg>, p: Pal, key: str, start: |mut ui.View<Msg>| -> ()) {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("l", .Fill, .Fixed { pt: 0.0 })
+                start(mut v)
+                v.spacer("r", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}
+
+fn startup_modal_title(s: State) -> str {
+    if s.startup_ask_act == 1u64 { return "Enable ${s.startup_ask_target}?".clone() }
+    if s.startup_ask_act == 2u64 { return "Quarantine ${s.startup_ask_target} plist?".clone() }
+    if s.startup_ask_act == 3u64 { return "Remove login item ${s.startup_ask_target}?".clone() }
+    "Disable ${s.startup_ask_target}?".clone()
+}
+
+fn startup_confirm_label(s: State, busy: bool, done: bool) -> str {
+    if done { return "Close".clone() }
+    if busy { return "Applying…".clone() }
+    if s.startup_from_fixture { return "Preview only".clone() }
+    if s.startup_ask_act == 1u64 { return "Enable agent".clone() }
+    if s.startup_ask_act == 2u64 { return "Quarantine plist".clone() }
+    if s.startup_ask_act == 3u64 { return "Remove login item".clone() }
+    "Disable agent".clone()
+}
+
+fn startup_guard_text(s: State) -> str {
+    if s.startup_ask_act == 3u64 { return "guard: login item only · not Hermes/Apple/Curfew self · System Events denial refuses · not auto-reversible".clone() }
+    if s.startup_ask_act == 2u64 { return "guard: user LaunchAgent only · not self/Apple/Hermes · plist moved to quarantine (bytes+mode kept) · restorable".clone() }
+    if s.startup_ask_act == 1u64 { return "guard: user LaunchAgent only · not self/Apple/Hermes · enable + bootstrap if unloaded".clone() }
+    "guard: user LaunchAgent only · not self/Apple/Hermes · disable + bootout if loaded".clone()
+}
+
+fn startup_outcome_text(d: curfew.exec.StartupActionDoc, p: Pal, sk: Skins, chars: u64, home: str, store: str, mut v: ui.View<Msg>) {
+    let ok = d.ok
+    let col: ui.Color = if ok { p.sage } else if d.refused { p.amber } else { p.rust }
+    let word = if ok { "Done" } else if d.refused { "Refused" } else { "Failed" }
+    let _ = sk
+    let line = "${word} · ${d.result} · verified=${d.verified} · journal ${d.journal_id}".clone()
+    v.text("so", ellip(line, chars), st(mut v, 11.5, ui.FACE_SEMIBOLD, col))
+    if d.qid.len() > 0u64 {
+        v.text("sqid", ellip_mid("quarantine id: ${d.qid} (${pretty_any(d.stored_path.clone(), home.clone(), store.clone())})", chars), sk.mono_tiny)
+        v.text("srest", ellip_mid("Restore: curfew startup restore ${d.qid}", chars), sk.mono_tiny)
+    } else if d.reversible && d.reversible_by.len() > 0u64 {
+        wrap_emit(mut v, "srest", "Reverse: ${d.reversible_by}", chars, 2u64, sk.mono_tiny)
+    }
+    for w in d.warnings.clone() { v.text("sw", ellip("warning: ${w}", chars), sk.tiny_muted) }
+    for e in d.errors.clone() { v.text("se", ellip("error: ${e}", chars), sk.tiny_muted) }
+    for n in d.notes.clone() { v.text("sn", ellip("note: ${n}", chars), sk.tiny_muted) }
+}
+
+pub fn startup_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("startup_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("l", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(16.0),
+                })
+                let chars = 82u64
+                let d = s.startup_action_doc.clone()
+                let home = s.startup_doc.home.clone()
+                let planning = s.startup_planning || (d.action == "" && !s.startup_busy && !s.startup_done)
+                let can_confirm = !planning && !d.refused && d.ok && d.action != "" && d.commands.len() > 0u64
+                    && !s.startup_busy && !s.startup_done && !s.startup_from_fixture
+                v.col("sbox", ui.Box { style: box_st, w: .Fixed(600.0), h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("shead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.col("sht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("t", startup_modal_title(s.clone()), sk.h2)
+                            let meta = if d.action != "" {
+                                let state_txt = if d.running {
+                                    match d.pid { .Some(p) => "running pid ${p} · ${fmt_bytes(d.rss_bytes)}".clone(), .None => "running".clone() }
+                                } else if d.loaded { "loaded idle".clone() } else { "unloaded".clone() }
+                                let dis_txt = if d.disabled { " · disabled" } else { "" }.clone()
+                                let state_part = if d.kind == "login_item" { "" } else { " · ${state_txt}${dis_txt}" }.clone()
+                                "${d.kind} ${d.scope} · ${d.label}${state_part}".clone()
+                            } else {
+                                "${s.startup_ask_target} · planning the preview…".clone()
+                            }
+                            v.text("m", ellip(meta, chars), sk.mono_tiny)
+                        }
+                        btn(mut v, "sclose", p, "×", false, true, msg0(.CloseOverlay))
+                    }
+                    hairline(mut v, "shr", p)
+                    if planning {
+                        v.text("plan", "Planning the exact preview through the N1 planner…", sk.small_muted)
+                    } else if d.refused {
+                        info_box(mut v, p, "ref", "Refused — ${d.refusal}: ${d.reason}", chars, true)
+                        v.text("rnote", "Nothing is changed; the refusal comes from the exec guard before any command runs.", sk.tiny_muted)
+                        for n in d.notes.clone() { wrap_emit(mut v, "rn${n.len()}", "· ${n}", chars, 2u64, sk.tiny_muted) }
+                    } else {
+                        v.row("planline", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            chip(mut v, "cv", 11.0, p, d.verdict.clone(), startup_verdict_color(p, d.verdict.clone()))
+                            v.text("pl", ellip("plan: ${d.action} · ${d.kind} ${d.scope} · ${d.label}", chars - 26u64), sk.mono_tiny)
+                        }
+                        v.text("plist", ellip_mid("plist: ${pretty_rel(d.plist_path.clone(), home.clone())}", chars), sk.mono_tiny)
+                        if d.warning.len() > 0u64 { info_box(mut v, p, "warn", d.warning.clone(), chars, true) }
+                        v.text("cmdh", "Commands (planned — the preview is the contract):", sk.tiny_muted)
+                        let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
+                        for i in 0..capc {
+                            v.text("cmd${i}", ellip_mid("${i + 1u64}. ${d.commands[i]}", chars), sk.mono_tiny)
+                        }
+                        if d.commands.len() > capc { v.text("cmdmore", "… and ${d.commands.len() - capc} more command(s)", sk.tiny_muted) }
+                        let capw = if d.warnings.len() > 5u64 { 5u64 } else { d.warnings.len() }
+                        for i in 0..capw { wrap_emit(mut v, "w${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber)) }
+                        let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+                        for i in 0..capn { wrap_emit(mut v, "n${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
+                        if d.notes.len() > capn { v.text("nmore", "… and ${d.notes.len() - capn} more note(s)", sk.tiny_muted) }
+                        let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
+                        wrap_emit(mut v, "rev", rev, chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, if d.reversible { p.sage } else { p.amber }))
+                        wrap_emit(mut v, "guard", startup_guard_text(s.clone()), chars, 2u64, sk.mono_tiny)
+                        if s.startup_from_fixture {
+                            v.text("fxnote", "Preview only — QA fixture data: the apply step is disabled (no launchctl/System Events call).", sk.tiny_muted)
+                        }
+                        if s.startup_done { startup_outcome_text(d.clone(), p, sk, chars, home.clone(), s.store_override.clone(), mut v) }
+                    }
+                    hairline(mut v, "shr2", p)
+                    v.row("sacts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        let note = if planning { "Planning…".clone() }
+                            else if d.refused { "Refused by the planner — nothing is changed.".clone() }
+                            else if s.startup_done { "Journaled; see the outcome above.".clone() }
+                            else if s.startup_busy { "Applying the previewed plan…".clone() }
+                            else if s.startup_from_fixture { "Preview only — fixture data.".clone() }
+                            else { "Confirm runs only this previewed plan (preview → journal intent → act → verify → outcome).".clone() }
+                        v.text("note", ellip(note, 68u64), sk.tiny_muted)
+                        v.space()
+                        if s.startup_done {
+                            btn(mut v, "sconfirm", p, "Close", true, true, msg0(.CloseOverlay))
+                        } else {
+                            btn(mut v, "sconfirm", p, startup_confirm_label(s.clone(), s.startup_busy, s.startup_done), true, can_confirm, msg0(.StartupConfirm))
+                            btn(mut v, "scancel", p, "Cancel", false, true, msg0(.CloseOverlay))
+                        }
+                    }
+                }
+                v.spacer("r", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}
+
+// ---------------------------------------------------------------- MCP uninstall modal
+
+fn mcp_modal_confirm_ok(s: State, d: curfew.exec.McpActionDoc) -> bool {
+    if s.mcp_planning || s.mcp_busy || s.mcp_done || s.mcp_from_fixture { return false }
+    if s.mcp_modal_sig == "" || s.mcp_modal_sig != mcp_modal_sig_of(s) { return false }
+    d.ok && !d.refused && d.action != "" && d.harnesses.len() + (if d.pids.len() > 0u64 { 1u64 } else { 0u64 }) > 0u64
+}
+
+pub fn mcp_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    if mcp_modal_entry(s.clone()) is .Some(e) {
+        mcp_modal_body(mut v, s, p, sk, e.clone())
+    }
+}
+
+fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.model.McpServerEntry) {
+    let home = if s.mcp_cap.home.len() > 0u64 { s.mcp_cap.home.clone() } else { s.ctx.home.clone() }
+    let store = s.store_override.clone()
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("mcp_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("l", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(16.0),
+                })
+                let chars = 100u64
+                let d = s.mcp_action_doc.clone()
+                let opts = mcp_modal_options(s)
+                let planning = s.mcp_planning || (d.action == "" && !s.mcp_busy && !s.mcp_done)
+                let can_confirm = mcp_modal_confirm_ok(s.clone(), d.clone())
+                v.col("mbox", ui.Box { style: box_st, w: .Fixed(620.0), h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("mhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.col("mht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("t", "Uninstall ${e.name}?", sk.h2)
+                            let opt_txt = if opts.len() == 1u64 { "1 config harness" } else { "${opts.len()} config harnesses" }.clone()
+                            let pid_txt = if e.pids.len() == 1u64 { "1 running pid" } else { "${e.pids.len()} running pids" }.clone()
+                            let meta = "${opt_txt} · ${pid_txt} · ${e.install_source}".clone()
+                            v.text("m", ellip_mid(meta, chars), sk.mono_tiny)
+                        }
+                        btn(mut v, "mclose", p, "×", false, true, msg0(.CloseOverlay))
+                    }
+                    hairline(mut v, "mhr1", p)
+                    // harness selection
+                    if opts.len() > 0u64 {
+                        v.text("pickh", "Remove '${e.name}' from which harness config(s)?", sk.small_ink2)
+                        for i in 0..opts.len() {
+                            let h = opts[i].clone()
+                            let cfg_path = match mcp_ref_for_harness(e.clone(), h.clone()) {
+                                .Some(r) => pretty_any(r.path.clone(), home.clone(), store.clone()),
+                                .None => "—".clone(),
+                            }
+                            let on = s.mcp_modal_all || str_in(s.mcp_modal_from.clone(), h.clone())
+                            v.row("opt${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                v.on_click(msg(.McpHarness, i))
+                                check_box(mut v, "cb", p, on, !s.mcp_busy, msg(.McpHarness, i))
+                                v.text("h", harness_name(h.clone()), sk.body_bold)
+                                v.text("p", ellip_mid(cfg_path.clone(), 52u64), sk.mono_tiny)
+                            }
+                        }
+                        if opts.len() > 1u64 {
+                            v.row("optall", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                v.on_click(msg0(.McpAll))
+                                check_box(mut v, "cb", p, s.mcp_modal_all, !s.mcp_busy, msg0(.McpAll))
+                                v.text("h", "All referencing config harnesses", sk.body_bold)
+                                v.text("p", "(--all)", sk.mono_tiny)
+                            }
+                        }
+                    } else if e.status == curfew.model.MV_ORPHANED {
+                        v.row("optstop", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.on_click(msg0(.McpStop))
+                            check_box(mut v, "cb", p, s.mcp_modal_stop, !s.mcp_busy, msg0(.McpStop))
+                            v.text("h", "Stop the orphaned process", sk.body_bold)
+                            v.text("p", "(--stop; no config entry is removed)", sk.mono_tiny)
+                        }
+                    } else {
+                        v.text("noconf", "No editable config references this server — the planner refuses (observed only / read-only manual).", sk.small_muted)
+                    }
+                    // observed-only harnesses (never editable)
+                    for u in e.used_by.clone() {
+                        if u.harness == "launchd" || u.harness == "app-managed" { continue }
+                        if !opts.contains(u.harness.clone()) {
+                            wrap_emit(mut v, "obs_${u.harness}", "${harness_name(u.harness.clone())} — observed only (${u.source}): read-only/manual, no editable config; its pids are not stopped", chars, 2u64, sk.tiny_muted)
+                        }
+                    }
+                    // install dir quarantine (opt-in, user-local versioned only)
+                    let inst_ok = e.install_source.starts_with("user-local")
+                    v.row("optinst", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        if inst_ok { v.on_click(msg0(.McpInstall)) }
+                        check_box(mut v, "cb", p, s.mcp_modal_install, inst_ok && !s.mcp_busy, msg0(.McpInstall))
+                        v.text("h", if inst_ok { "Quarantine install dir (opt-in, second explicit confirmation)" } else { "Install quarantine off — applies only to a user-local versioned dir" }.clone(), if inst_ok { sk.small_ink2 } else { sk.tiny_muted })
+                    }
+                    wrap_emit(mut v, "instd", if inst_ok { "Install dir (${e.install_source}) — moved to quarantine, never deleted; off means it stays in place".clone() } else { "Install source: ${e.install_source} — not a user-local versioned dir (~/.local/share/<tool>/<version>); never moved".clone() }, chars, 2u64, sk.tiny_muted)
+                    info_box(mut v, p, "mnote", "Selected config harnesses' running pids are stopped after their entry is removed: pid identity re-checked, SIGTERM only, wait up to 5 s, no SIGKILL. No harness or gateway is restarted — a new session picks the change up; the Hermes runtime/cache is never touched. There is no --no-stop: a selected config harness always has its pids stopped. Config backups are whole-file, mode 0600, inside a 0700 quarantine dir, and are never printed.", chars, false)
+                    hairline(mut v, "mhr2", p)
+                    if planning {
+                        v.text("plan", "Planning the exact preview through the N3 planner…", sk.small_muted)
+                    } else if d.refused {
+                        info_box(mut v, p, "ref", "Refused — ${d.refusal}: ${d.reason}", chars, true)
+                        v.text("rnote", "Nothing is changed. Choose a selector above (or close) to get an eligible preview.", sk.tiny_muted)
+                        for n in d.notes.clone() { wrap_emit(mut v, "rn${n.len()}", "· ${n}", chars, 2u64, sk.tiny_muted) }
+                    } else {
+                        v.text("prevh", "What will happen (preview — the contract):", sk.small_ink2)
+                        if d.backups.len() > 0u64 {
+                            v.text("b0", "1. Quarantine config entries (whole-file backup, mode 0600, 0700 dir):", sk.tiny)
+                            let capb = if d.backups.len() > 4u64 { 4u64 } else { d.backups.len() }
+                            for i in 0..capb {
+                                let b = d.backups[i].clone()
+                                v.text("b${i}", ellip_mid("· ${harness_name(b.harness.clone())} ${pretty_any(b.path.clone(), home.clone(), store.clone())}", chars), sk.mono_tiny)
+                                v.text("bb${i}", ellip_mid("  → backup ${pretty_any(b.backup.clone(), home.clone(), store.clone())} · ${b.bytes} B · original mode ${mode_octal(b.mode)} (backup 0600)", chars), sk.mono_tiny)
+                            }
+                        } else {
+                            v.text("b0", "1. No config entry is edited.", sk.tiny)
+                        }
+                        if d.processes.len() > 0u64 {
+                            v.text("p0", "2. Stop process(es) with SIGTERM after identity check (no SIGKILL):", sk.tiny)
+                            let capp = if d.processes.len() > 6u64 { 6u64 } else { d.processes.len() }
+                            for i in 0..capp {
+                                let pr = d.processes[i].clone()
+                                v.text("p${i}", ellip("· pid ${pr.pid} (${harness_name(pr.harness.clone())}) · ${fmt_bytes(pr.rss_bytes)} · wait ≤ 5 s", chars), sk.mono_tiny)
+                            }
+                            if e.pids.len() > d.processes.len() {
+                                v.text("pnote", ellip("Only the selected harness stops: ${d.processes.len()} of ${e.pids.len()} running pid(s); other harness/observed pids are left untouched.", chars), sk.tiny_muted)
+                            }
+                        } else {
+                            v.text("p0", "2. No process is signalled.", sk.tiny)
+                        }
+                        if d.install_quarantine {
+                            v.text("i0", ellip_mid("3. Move install dir ${pretty_any(d.install_dir.clone(), home.clone(), store.clone())} (${fmt_bytes(d.install_bytes)}) to quarantine — never deleted", chars), sk.tiny)
+                        } else if d.install_dir.len() > 0u64 {
+                            v.text("i0", ellip_mid("Install dir: ${pretty_any(d.install_dir.clone(), home.clone(), store.clone())} (${fmt_bytes(d.install_bytes)}) — quarantine off (opt-in)", chars), sk.tiny_muted)
+                        }
+                        let capw = if d.warnings.len() > 4u64 { 4u64 } else { d.warnings.len() }
+                        for i in 0..capw { wrap_emit(mut v, "w${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber)) }
+                        let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+                        for i in 0..capn { wrap_emit(mut v, "n${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
+                        if d.notes.len() > capn { v.text("nmore", "… and ${d.notes.len() - capn} more note(s)", sk.tiny_muted) }
+                        let rev = if d.reversible { "Reversible — ${d.reversible_by}" } else { "Not auto-reversible — ${d.reversible_by}" }.clone()
+                        wrap_emit(mut v, "rev", rev, chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, if d.reversible { p.sage } else { p.amber }))
+                        v.text("stepsh", "Plan steps (human steps, not a shell block):", sk.tiny_muted)
+                        let capc = if d.commands.len() > 8u64 { 8u64 } else { d.commands.len() }
+                        for i in 0..capc { wrap_emit(mut v, "cmd${i}", "${i + 1u64}. ${d.commands[i]}", chars, 2u64, sk.mono_tiny) }
+                        if d.commands.len() > capc { v.text("cmdmore", "… and ${d.commands.len() - capc} more plan step(s)", sk.tiny_muted) }
+                        if s.mcp_from_fixture {
+                            v.text("fxnote", if s.qa_mcp_home != "" { "Preview only — QA fixture home in TempDir: apply disabled (no config edited, no process signalled).".clone() } else { "Preview only — QA fixture data: apply disabled (no config edited, no process signalled).".clone() }, sk.tiny_muted)
+                        }
+                        if s.mcp_done {
+                            let ok = d.ok && d.verified
+                            let col: ui.Color = if ok { p.sage } else if d.refused { p.amber } else { p.rust }
+                            let word = if ok { "Uninstalled" } else if d.refused { "Refused" } else if d.result == "already-restored" { "Already restored" } else { "Partial / failed" }
+                            v.text("mres", ellip("${word} · ${d.result} · verified=${d.verified} · journal ${d.journal_id}", chars), st(mut v, 11.5, ui.FACE_SEMIBOLD, col))
+                            if d.qid.len() > 0u64 {
+                                let inst_part = if d.install_quarantine { " and the install dir" } else { "" }.clone()
+                                let r = "Restore: curfew mcp restore ${d.qid} — puts the config backup(s)${inst_part} back; a second restore is a no-op (already-restored).".clone()
+                                wrap_emit(mut v, "mrest", r, chars, 2u64, sk.mono_tiny)
+                                v.text("mqid", ellip_mid("quarantine id ${d.qid} · backups 0600 under ${pretty_any(d.journal.clone(), home.clone(), store.clone())} store", chars), sk.tiny_muted)
+                            } else {
+                                v.text("mrest", "No quarantine was written for this action — nothing to restore; no config or backup is left behind.", sk.tiny_muted)
+                            }
+                            for e2 in d.errors.clone() { v.text("merr", ellip("error: ${e2}", chars), sk.tiny_muted) }
+                        }
+                    }
+                    hairline(mut v, "mhr3", p)
+                    v.row("macts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        let note = if planning { "Planning…".clone() }
+                            else if d.refused { "Refused by the N3 planner — nothing is changed.".clone() }
+                            else if s.mcp_done { "Journaled; see the outcome above.".clone() }
+                            else if s.mcp_busy { "Applying the previewed plan…".clone() }
+                            else if s.mcp_from_fixture { "Preview only — fixture data.".clone() }
+                            else { "Confirm runs only this previewed plan (preview → journal intent → act → verify → outcome).".clone() }
+                        v.text("note", ellip(note, 72u64), sk.tiny_muted)
+                        v.space()
+                        if s.mcp_done {
+                            btn(mut v, "mconfirm", p, "Close", true, true, msg0(.CloseOverlay))
+                        } else {
+                            let lbl = if s.mcp_busy { "Uninstalling…".clone() } else if s.mcp_from_fixture { "Preview only".clone() } else { "Uninstall MCP".clone() }
+                            btn(mut v, "mconfirm", p, lbl, true, can_confirm, msg0(.McpConfirm))
+                            btn(mut v, "mcancel", p, "Cancel", false, true, msg0(.CloseOverlay))
+                        }
+                    }
+                }
+                v.spacer("r", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}

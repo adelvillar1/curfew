@@ -100,6 +100,7 @@ fn run_scan(mut s: State) needs {
     s.preview_built = false
     s.preview_sig = "".clone()
     s.preview_plan = curfew.exec.Plan {}
+    s.want_views_load = true
     log("curfew: scan done ${s.last_scan_ms} ms (${s.report.items.len()} items, ${s.report.apps.len()} apps)\n")
 }
 
@@ -381,6 +382,12 @@ fn drive(mut s: State) -> bool needs {
         if s.want_preview { did = true; build_preview(mut s) }
         if s.want_apply { did = true; do_apply(mut s) }
         if s.want_restore { did = true; do_restore(mut s) }
+        if s.want_views_load { did = true; load_views(mut s) }
+        if s.want_startup_plan { did = true; do_startup_plan(mut s) }
+        if s.want_startup_apply { did = true; do_startup_apply(mut s) }
+        if s.want_mcp_plan { did = true; do_mcp_plan(mut s) }
+        if s.want_mcp_apply { did = true; do_mcp_apply(mut s) }
+        if s.want_open { did = true; do_open(mut s) }
         if s.qa_mode && s.loaded && !s.scanning && !s.want_scan {
             if qa_tick(mut s) { did = true }
         }
@@ -422,6 +429,8 @@ pub fn main() -> u8 needs {
         else if v == "ports" { state.view = .Ports }
         else if v == "disk" { state.view = .Disk }
         else if v == "sessions" { state.view = .Sessions }
+        else if v == "startup" { state.view = .Startup }
+        else if v == "mcp" { state.view = .MCP }
         else if v == "apps" { state.view = .Apps }
         else if v == "sweep" { state.view = .Sweep }
     }
@@ -440,9 +449,28 @@ pub fn main() -> u8 needs {
     // Fixture corpus + TempDir store: safe QA surface (no real-machine mutation).
     if std.sys.Env.var_non_empty("CURFEW_FIXTURES") is .Some(fx) {
         state.fixture = true
-        state.fixture_path = if fx.ends_with(".json") { fx.clone() } else { "${fx}/corpus.json" }
+        if fx.ends_with(".json") {
+            state.fixture_path = fx.clone()
+        } else {
+            state.fixture_path = "${fx}/corpus.json"
+            state.fixtures_dir = fx.clone()
+        }
     }
     if std.sys.Env.var_non_empty("CURFEW_STORE") is .Some(st) { state.store_override = st.clone() }
+    // N4 Startup/MCP fixture dirs: explicit overrides, else <CURFEW_FIXTURES>/startup|mcp
+    // when those directories exist (fixtures/ layout). Never used when the dirs are absent.
+    if std.sys.Env.var_non_empty("CURFEW_STARTUP_FIXTURES") is .Some(d) {
+        state.startup_fixture_dir = d.clone()
+    } else if state.fixtures_dir != "" {
+        let cand = "${state.fixtures_dir}/startup".clone()
+        if fs_exists(cand.clone()) { state.startup_fixture_dir = cand.clone() }
+    }
+    if std.sys.Env.var_non_empty("CURFEW_MCP_FIXTURES") is .Some(d) {
+        state.mcp_fixture_dir = d.clone()
+    } else if state.fixtures_dir != "" {
+        let cand = "${state.fixtures_dir}/mcp".clone()
+        if fs_exists(cand.clone()) { state.mcp_fixture_dir = cand.clone() }
+    }
     if state.fixture && state.store_override != "" {
         state.qa_mode = true
         if std.sys.Env.var_non_empty("CURFEW_QA_SELECT") is .Some(sel) {
@@ -458,6 +486,18 @@ pub fn main() -> u8 needs {
         if std.sys.Env.var_non_empty("CURFEW_QA_UNINSTALL_CONFIRM") is .Some(_) { state.qa_uninstall_confirm = true }
         if std.sys.Env.var_non_empty("CURFEW_QA_RESTORE") is .Some(r) { state.qa_restore = r.clone() }
         if std.sys.Env.var_non_empty("CURFEW_QA_RESTORE_CONFIRM") is .Some(_) { state.qa_restore_confirm = true }
+        // N4 QA: select a Startup/MCP row and open a preview modal without a click.
+        if std.sys.Env.var_non_empty("CURFEW_QA_TARGET") is .Some(t) { state.qa_target = t.clone() }
+        if std.sys.Env.var_non_empty("CURFEW_QA_MODAL") is .Some(m) { state.qa_modal = m.clone() }
+        if std.sys.Env.var_non_empty("CURFEW_QA_FROM") is .Some(fs_raw) {
+            for part in std.text.split(fs_raw, ",") {
+                let t = part.trim()
+                if t.len() > 0u64 { state.qa_from.push(t.clone()) }
+            }
+        }
+        if std.sys.Env.var_non_empty("CURFEW_QA_INSTALL_QUARANTINE") is .Some(_) { state.qa_install = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_STOP") is .Some(_) { state.qa_stop = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_MCP_HOME") is .Some(h) { state.qa_mcp_home = h.clone() }
     }
     provide { ui.WindowHost } {
         // The window opens on the scanning state; the first read-only scan runs between

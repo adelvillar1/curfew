@@ -196,41 +196,41 @@ pub struct StartupSummary {
 @derive(std.Json)
 pub struct StartupBTM {
     @std.Json(rename: "Available")
-    available: bool
+    available: bool = false
     @std.Json(rename: "Reason")
-    reason: str
+    reason: str = ""
     @std.Json(rename: "SettingsURL")
-    settings_url: str
+    settings_url: str = ""
 }
 
 @derive(std.Json)
 pub struct StartupDoc {
     @std.Json(rename: "CapturedAt")
-    captured_at: u64
+    captured_at: u64 = 0
     @std.Json(rename: "Hostname")
-    hostname: str
+    hostname: str = ""
     @std.Json(rename: "Version")
-    version: str
+    version: str = ""
     @std.Json(rename: "Home")
-    home: str
+    home: str = ""
     @std.Json(rename: "UID")
-    uid: u32
+    uid: u32 = 501
     @std.Json(rename: "Filter")
-    filter: str
+    filter: str = ""
     @std.Json(rename: "Count")
-    count: u64
+    count: u64 = 0
     @std.Json(rename: "Counts")
-    counts: StartupCounts
+    counts: StartupCounts = StartupCounts {}
     @std.Json(rename: "Summary")
-    summary: StartupSummary
+    summary: StartupSummary = StartupSummary {}
     @std.Json(rename: "Items")
-    items: Vec<StartupItem>
+    items: Vec<StartupItem> = []
     @std.Json(rename: "BTM")
-    btm: StartupBTM
+    btm: StartupBTM = StartupBTM {}
     @std.Json(rename: "Errors")
-    errors: Vec<str>
+    errors: Vec<str> = []
     @std.Json(rename: "Notes")
-    notes: Vec<str>
+    notes: Vec<str> = []
 }
 
 /// What the collector hands to the model: measured facts + counts + errors.

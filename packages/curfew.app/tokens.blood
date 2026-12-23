@@ -165,6 +165,14 @@ pub fn ellip(s: str, max: u64) -> str {
     "${s[0..cut]}…"
 }
 
+/// Replace the capture home prefix with `~` for display (live home or a QA fixture home).
+pub fn pretty_rel(path: str, home: str) -> str {
+    if home.len() > 1u64 && path.starts_with("${home}/") {
+        return "~${path[home.len()..]}"
+    }
+    pretty(path)
+}
+
 /// Replace the user's home prefix with `~` for display.
 pub fn pretty(path: str) -> str {
     if std.text.find_sub_in(path, 0u64, path.len(), "/Users/") is .Some(at) {

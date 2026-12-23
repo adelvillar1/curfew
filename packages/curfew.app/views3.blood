@@ -1,0 +1,899 @@
+/// Views: Startup (launchd plists + login items) and MCP (servers, harness usage,
+/// review queue). Read-only inventory drawn from the N0/N2 model documents; actions
+/// open preview modals (N1/N3 plans) and never mutate directly.
+namespace curfew.app
+
+// ---------------------------------------------------------------- shared bits
+
+pub fn pretty_any(path: str, home: str, store: str) -> str {
+    if store.len() > 1u64 && path == store { return "<store>".clone() }
+    if store.len() > 1u64 && path.starts_with("${store}/") { return "<store>${path[store.len()..]}".clone() }
+    pretty_rel(path, home)
+}
+
+fn ellip_mid(s: str, max: u64) -> str {
+    if max < 9u64 { return ellip(s, max) }
+    if s.len() <= max { return s.clone() }
+    let head = (max - 3u64) / 2u64
+    let tail = max - 3u64 - head
+    let hcut = std.text.floor_char_boundary(s, head)
+    let tstart = std.text.floor_char_boundary(s, s.len() - tail)
+    "${s[0..hcut]}…${s[tstart..s.len()]}"
+}
+
+fn kv_wrap(mut v: ui.View<Msg>, key: str, p: Pal, sk: Skins, k: str, value: str, chars: u64, max_lines: u64) {
+    let kst = st(mut v, 11.0, ui.FACE_REGULAR, p.muted)
+    let vst = st(mut v, 11.0, ui.FACE_MONO, p.ink2)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+        v.col("k", ui.Box { w: .Fixed(78.0), h: .Hug, gap: 0.0 }) { mut v =>
+            v.text("kt", k.clone(), kst)
+        }
+        v.col("v", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            let lines = wrap_lines(value.clone(), chars)
+            let capn = if lines.len() > max_lines { max_lines } else { lines.len() }
+            for i in 0..capn { v.text("vt${i}", lines[i].clone(), vst) }
+            if lines.len() > capn { v.text("vt_more", "… +${lines.len() - capn} line(s)", sk.tiny_muted) }
+        }
+    }
+}
+
+fn tag(mut v: ui.View<Msg>, key: str, p: Pal, word: str, col: ui.Color, filled: bool) {
+    let bg: ui.Color = if filled { p.selection } else { ui.Color.clear() }
+    let st_id = v.style(ui.Style {
+        bg: .Some(bg), border_w: 1.0, border: .Some(col), radius: 8.0,
+        pad: ui.Insets.xy(5.0, 1.5),
+    })
+    let ts = st(mut v, 9.8, ui.FACE_SEMIBOLD, col)
+    v.row(key, ui.Box { style: st_id, w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        v.text("w", word, ts)
+    }
+}
+
+fn metric_card(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, value: str, sub: str, col: ui.Color, hot: bool) {
+    let pan = panel_st(mut v, p)
+    let pad = ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 9.0 }
+    v.col(key, ui.Box { style: pan, w: .Fill, h: .Hug, gap: 1.0, pad }) { mut v =>
+        v.row("k", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if hot { dot(mut v, "d", col, 6.5) }
+            v.text("l", label, sk.tiny_muted)
+        }
+        v.text("v", value, st(mut v, 21.0, ui.FACE_MEDIUM, p.ink))
+        v.text("s", ellip(sub, 36u64), sk.tiny_muted)
+    }
+}
+
+fn search_box(mut v: ui.View<Msg>, p: Pal, sk: Skins, query: str, hint: str) {
+    let st_id = v.style(ui.Style {
+        bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line), hover_border: .Some(p.muted),
+        radius: 8.0, pad: ui.Insets.xy(8.0, 4.0),
+    })
+    v.row("search", ui.Box { style: st_id, w: .Fixed(176.0), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.on_click(msg0(.SearchClear))
+        let qline = if query.len() == 0u64 { hint.clone() } else { "${query}|".clone() }
+        v.text("q", ellip(qline, 30u64), if query.len() == 0u64 { sk.tiny_muted } else { sk.mono })
+    }
+}
+
+fn info_box(mut v: ui.View<Msg>, p: Pal, key: str, text: str, chars: u64, warn: bool) {
+    let col: ui.Color = if warn { p.amber } else { p.ink2 }
+    let st_id = v.style(ui.Style {
+        bg: .Some(if warn { p.panel2 } else { p.panel2 }), border_w: 1.0, border: .Some(if warn { p.amber } else { p.line_soft }),
+        radius: 8.0, pad: ui.Insets.xy(9.0, 7.0),
+    })
+    v.col(key, ui.Box { style: st_id, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        let lines = wrap_lines(text, if chars < 30u64 { 30u64 } else { chars })
+        for i in 0..lines.len() { v.text("l${i}", lines[i].clone(), st(mut v, 10.8, ui.FACE_REGULAR, col)) }
+    }
+}
+
+// ---------------------------------------------------------------- Startup
+
+fn startup_verdict_color(p: Pal, verdict: str) -> ui.Color {
+    if verdict == "Protected" { p.slate }
+    else if verdict == "Retired app" { p.rust }
+    else if verdict == "Restart loop" { p.amber }
+    else if verdict == "Orphaned" { p.rust }
+    else if verdict == "Admin required" { p.amber }
+    else if verdict == "Disabled" { p.slate }
+    else if verdict == "App-managed" { p.sage }
+    else { p.sage }
+}
+
+fn startup_kind_word(it: curfew.model.StartupItem) -> str {
+    if it.kind == "agent" { "Agent".clone() }
+    else if it.kind == "daemon" { "Daemon".clone() }
+    else if it.kind == "login_item" { "Login".clone() }
+    else { "Label".clone() }
+}
+
+fn startup_scope_word(it: curfew.model.StartupItem) -> str {
+    if it.scope == "user" { "User".clone() }
+    else if it.scope == "system" { "System".clone() }
+    else if it.scope == "login" { "Login".clone() }
+    else { cap(it.scope.clone()) }
+}
+
+pub fn startup_state_cell(it: curfew.model.StartupItem) -> str {
+    if it.running {
+        match it.pid {
+            .Some(pid) => {
+                if it.rss_bytes > 0u64 { return "pid ${pid} · ${fmt_bytes(it.rss_bytes)}".clone() }
+                return "pid ${pid}".clone()
+            }
+            .None => (),
+        }
+    }
+    let state = if it.state.len() > 0u64 { it.state.clone() } else { "unknown".clone() }
+    if state == "missing program" {
+        match it.last_exit {
+            .Some(e) => return "missing program · exit ${e}".clone(),
+            .None => return "missing program".clone(),
+        }
+    }
+    if state == "loaded idle" || state == "unloaded" {
+        match it.runs {
+            .Some(r) => return "${state} · ${r} ${plural(r, "run")}".clone(),
+            .None => return state.clone(),
+        }
+    }
+    state
+}
+
+fn startup_item_name(it: curfew.model.StartupItem, home: str) -> str {
+    let _ = home
+    if it.label.len() > 0u64 { it.label.clone() } else { it.name.clone() }
+}
+
+fn startup_item_sub(it: curfew.model.StartupItem, home: str) -> str {
+    if it.plist_path.len() > 0u64 { return pretty_rel(it.plist_path.clone(), home) }
+    if it.kind == "unregistered" { return "loaded label · no plist".clone() }
+    if it.kind == "login_item" {
+        for n in it.notes.clone() {
+            if n.starts_with("resolved app: ") { return "Login item · ${n[14u64..n.len()]}".clone() }
+        }
+        return "Login item · path not reported".clone()
+    }
+    "—".clone()
+}
+
+pub fn startup_program_text(it: curfew.model.StartupItem) -> str {
+    if it.program.len() == 0u64 { return "—".clone() }
+    let out = it.program.clone()
+    for a in it.args.clone() { out = "${out} ${a}" }
+    out
+}
+
+fn startup_holding_text(it: curfew.model.StartupItem) -> str {
+    let procs = it.holding.processes.len()
+    let ports = it.holding.ports.len()
+    if procs == 0u64 && it.rss_bytes == 0u64 && ports == 0u64 {
+        return "not holding memory or ports".clone()
+    }
+    let out = "${fmt_bytes(it.rss_bytes)} · ${procs} proc(s)"
+    if ports > 0u64 {
+        out = "${out} · port(s)"
+        for i in 0..it.holding.ports.len() {
+            if i == 0u64 { out = "${out} ${it.holding.ports[i]}" } else { out = "${out}, ${it.holding.ports[i]}" }
+        }
+    } else {
+        out = "${out} · no ports".clone()
+    }
+    out
+}
+
+fn startup_trigger_text(it: curfew.model.StartupItem) -> str {
+    if it.trigger.len() > 0u64 { it.trigger.clone() } else { "no trigger reported".clone() }
+}
+
+fn startup_filter_counts(doc: curfew.model.StartupDoc) -> (u64, u64, u64, u64, u64, u64, u64) {
+    let login = 0u64
+    let user = 0u64
+    let system = 0u64
+    let running = 0u64
+    let review = 0u64
+    let disabled = 0u64
+    for it in doc.items.clone() {
+        if it.kind == "login_item" { login += 1u64 }
+        if it.scope == "user" && it.kind == "agent" { user += 1u64 }
+        if it.scope == "system" { system += 1u64 }
+        if it.running { running += 1u64 }
+        if it.review { review += 1u64 }
+        if it.disabled || it.verdict == curfew.model.SV_DISABLED { disabled += 1u64 }
+    }
+    (login, user, system, running, review, disabled, doc.items.len())
+}
+
+pub fn view_startup(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide: bool) {
+    let doc = s.startup_doc.clone()
+    let home = doc.home.clone()
+    if !s.startup_loaded {
+        v.col("stload", ui.Box { style: panel_st(mut v, p), w: .Fill, h: .Hug, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text("t", "Reading startup items…", sk.body_bold)
+            v.text("b", "launchd plists and System Events login items; nothing is changed by this read.", sk.small_muted)
+        }
+        return
+    }
+    let (n_login, n_user, n_system, n_running, n_review, n_disabled, n_total) = startup_filter_counts(doc.clone())
+    let n_retired = doc.summary.retired_app
+    let n_loop = doc.summary.restart_loop
+    let n_orphan = doc.summary.orphaned
+    let n_admin = doc.summary.admin_required
+    let n_protected = doc.summary.protected
+    let holding_procs = 0u64
+    let holding_rss = 0u64
+    let holding_ports = 0u64
+    for it in doc.items.clone() {
+        if it.running {
+            holding_procs += it.holding.processes.len()
+            holding_rss += it.rss_bytes
+            holding_ports += it.holding.ports.len()
+        }
+    }
+    let state_line = if n_review > 0u64 { "${n_review} startup ${plural(n_review, "item")} need review".clone() } else { "No startup item needs review".clone() }
+    let ex_ret = if n_retired > 0u64 { "Legacy app labels: ${n_retired}. " } else { "" }.clone()
+    let ex_loop = if n_loop > 0u64 { "Restart loop: ${n_loop}. " } else { "" }.clone()
+    let ex_orph = if n_orphan > 0u64 { "Missing target/orphaned: ${n_orphan}. " } else { "" }.clone()
+    let body = "Launch agents, daemons and login items run before your first click. ${n_user} user agents, ${n_system} system-wide jobs and ${n_login} login items exist in this scan (${n_protected} protected, ${n_admin} admin-required inspect-only). ${ex_ret}${ex_loop}${ex_orph}"
+    let body_chars = ((cw - 240.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "Startup", sk.h1)
+            v.row("state", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                dot(mut v, "d", if n_review > 0u64 { p.amber } else { p.sage }, 7.5)
+                v.text("t", state_line, st(mut v, 12.5, ui.FACE_SEMIBOLD, if n_review > 0u64 { p.amber } else { p.sage }))
+            }
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+        v.col("stamp", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
+            v.text("s1", "sampled ${fmt_hm(doc.captured_at)}", sk.mono_muted)
+            v.text("s2", "launchd · System Events", sk.tiny_muted)
+            v.text("s3", if doc.btm.available { "BTM available" } else { "sfltool BTM unavailable" }, sk.tiny_muted)
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // metrics
+    let mw = cw
+    let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let _ = mw
+    v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
+        metric_card(mut v, p, sk, "m0", "Startup items", "${n_total}", "${n_user} user · ${n_system} system · ${n_login} login", p.slate, false)
+        metric_card(mut v, p, sk, "m1", "Running now", "${n_running}", "${holding_procs} procs · ${fmt_bytes(holding_rss)} RSS", p.sage, false)
+        metric_card(mut v, p, sk, "m2", "Holding", fmt_bytes(holding_rss), "${holding_procs} procs · ${holding_ports} port(s)", p.slate, false)
+        metric_card(mut v, p, sk, "m3", "Need review", "${n_review}", "${n_retired} retired · ${n_orphan} orphaned · ${n_loop} loop", p.amber, n_review > 0u64)
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // filters + local search
+    v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        filter_chip(mut v, p, "f0", "All · ${n_total}", s.startup_filter == 0u64, msg(.StartupFilter, 0u64))
+        filter_chip(mut v, p, "f1", "Login items · ${n_login}", s.startup_filter == 1u64, msg(.StartupFilter, 1u64))
+        filter_chip(mut v, p, "f2", "User agents · ${n_user}", s.startup_filter == 2u64, msg(.StartupFilter, 2u64))
+        filter_chip(mut v, p, "f3", "System-wide · ${n_system}", s.startup_filter == 3u64, msg(.StartupFilter, 3u64))
+        filter_chip(mut v, p, "f4", "Running · ${n_running}", s.startup_filter == 4u64, msg(.StartupFilter, 4u64))
+        filter_chip(mut v, p, "f5", "Review · ${n_review}", s.startup_filter == 5u64, msg(.StartupFilter, 5u64))
+        filter_chip(mut v, p, "f6", "Disabled · ${n_disabled}", s.startup_filter == 6u64, msg(.StartupFilter, 6u64))
+        v.space()
+        search_box(mut v, p, sk, s.startup_query.clone(), "Search…".clone())
+    }
+    if s.startup_query.len() > 0u64 {
+        v.row("shint", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.text("h", "type to filter this inventory · Backspace edits · Esc clears", sk.tiny_muted)
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+
+    let filtered = startup_filtered(s)
+    let iw = if wide { 340.0 } else { cw }
+    if wide {
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            startup_table(mut v, s, p, sk, filtered.clone(), doc.clone(), cw - 18.0 - 340.0)
+            startup_inspector(mut v, s, p, sk, filtered.clone(), doc.clone(), iw, home.clone())
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            startup_table(mut v, s, p, sk, filtered.clone(), doc.clone(), cw)
+            startup_inspector(mut v, s, p, sk, filtered.clone(), doc.clone(), iw, home.clone())
+        }
+    }
+    if n_admin > 0u64 {
+        v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+        info_box(mut v, p, "adminnote", "System-wide /Library jobs (${n_admin}) are visible here for inspection only: they need admin and are never changed from Curfew (no root). Protected items (${n_protected}) are Apple, Hermes or Curfew's own; the exec guards refuse them.", if ((cw - 60.0) / 6.2).to_u64() < 60u64 { 60u64 } else { ((cw - 60.0) / 6.2).to_u64() }, false)
+    }
+    foot_note(mut v, sk, "User LaunchAgents: disable/enable with launchctl; quarantine moves the plist to Curfew's restorable quarantine (never deleted); login-item removal uses System Events (not auto-reversible). Every action is preview → confirm → journal intent → act → verify → outcome; no root.")
+}
+
+fn startup_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, doc: curfew.model.StartupDoc, w: f32) {
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 5] = [ui.GridTrack.Fr { n: 1.7 }, ui.GridTrack.Fixed { pt: 44.0 }, ui.GridTrack.Fixed { pt: 44.0 }, ui.GridTrack.Fixed { pt: 170.0 }, ui.GridTrack.Fixed { pt: 100.0 }]
+    let sel = selected_index(s.selected_startup, filtered.len())
+    let name_c = ((w - 390.0) / 6.2).to_u64()
+    let nc = if name_c < 18u64 { 18u64 } else { name_c }
+    let home = doc.home.clone()
+    let cap_n = if filtered.len() > 120u64 { 120u64 } else { filtered.len() }
+    v.col("stbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("shead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "Startup inventory", sk.h2)
+            v.space()
+            v.text("m", "launchd + login items · Apple hidden", sk.mono_muted)
+        }
+        hairline(mut v, "sthr", p)
+        v.grid("scols", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text("c0", "Item / plist", sk.tiny_muted)
+            v.text("c1", "Type", sk.tiny_muted)
+            v.text("c2", "Scope", sk.tiny_muted)
+            v.text("c3", "State", sk.tiny_muted)
+            v.text("c4", "Verdict", sk.tiny_muted)
+        }
+        hairline(mut v, "sthr2", p)
+        if filtered.len() == 0u64 {
+            v.col("sempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                let empty_note = if doc.items.len() == 0u64 {
+                    if doc.notes.len() > 0u64 { doc.notes[0].clone() } else { "No startup inventory in this capture.".clone() }
+                } else { "Pick All or clear the search to see every item in the snapshot.".clone() }
+                v.text("t", if doc.items.len() == 0u64 { "No startup inventory loaded.".clone() } else { "No startup item matches this filter.".clone() }, sk.body_bold)
+                v.text("b", empty_note, sk.small_muted)
+            }
+        }
+        for i in 0..cap_n {
+            let it = doc.items[filtered[i]].clone()
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            v.grid("srow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickStartup, i))
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(startup_item_name(it.clone(), home.clone()), nc), sk.body_bold)
+                    v.text("sb", ellip_mid(startup_item_sub(it.clone(), home.clone()), nc), sk.tiny_muted)
+                }
+                v.text("c1", startup_kind_word(it.clone()), sk.small_muted)
+                v.text("c2", startup_scope_word(it.clone()), sk.small_muted)
+                v.text("c3", ellip(startup_state_cell(it.clone()), 29u64), sk.small_muted)
+                v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    chip(mut v, "cv", 10.5, p, it.verdict.clone(), startup_verdict_color(p, it.verdict.clone()))
+                }
+            }
+            hairline(mut v, "sthr_${i}", p)
+        }
+        if filtered.len() > cap_n {
+            v.col("smore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.text("m", "Showing the first ${cap_n} of ${filtered.len()} items — narrow with a filter or search.", sk.tiny_muted)
+            }
+        }
+    }
+}
+
+fn startup_action_reason(it: curfew.model.StartupItem) -> str {
+    if it.kind == "unregistered" { return "loaded label with no plist — inspect only (never modified)".clone() }
+    if it.verdict == curfew.model.SV_ADMIN { return "/Library job needs admin — Curfew never uses root; inspect only".clone() }
+    if it.verdict == curfew.model.SV_PROTECTED { return "Protected (${it.rule}) — never disabled, quarantined or removed".clone() }
+    if it.inspect_only { return "Inspect only (${it.rule})".clone() }
+    "".clone()
+}
+
+fn startup_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, doc: curfew.model.StartupDoc, iw: f32, home: str) {
+    let pan = panel_st(mut v, p)
+    let n = filtered.len()
+    let sel = selected_index(s.selected_startup, n)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    let kv_c = ((iw - 40.0 - 86.0) / 6.6).to_u64()
+    let kv_c = if kv_c < 20u64 { 20u64 } else { kv_c }
+    v.col("sinsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected item", "none")
+            v.col("si0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+        } else {
+            let it = doc.items[filtered[sel]].clone()
+            detail_head(mut v, p, sk, "Selected item", "${startup_kind_word(it.clone())} · ${startup_scope_word(it.clone())}")
+            v.col("si1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } }) { mut v =>
+                v.row("rst", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                    v.col("nmw", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("nm", ellip(startup_item_name(it.clone(), home.clone()), chars), st(mut v, 12.5, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("sb", ellip_mid(startup_item_sub(it.clone(), home.clone()), chars), sk.mono_tiny)
+                    }
+                }
+                v.row("vd", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    chip(mut v, "cv", 11.0, p, it.verdict.clone(), startup_verdict_color(p, it.verdict.clone()))
+                }
+                if it.warning.len() > 0u64 {
+                    info_box(mut v, p, "warn", it.warning.clone(), chars, true)
+                }
+                kv_row(mut v, "k1", p, "Trigger", startup_trigger_text(it.clone()), kv_c)
+                kv_wrap(mut v, "k2", p, sk, "Program", startup_program_text(it.clone()), kv_c, 3u64)
+                kv_row(mut v, "k3", p, "Holding", startup_holding_text(it.clone()), kv_c)
+                let scope_note = if it.kind == "login_item" { "System Events" } else { "launchd" }.clone()
+                kv_row(mut v, "k4", p, "Scope", "${it.scope} · ${scope_note}", kv_c)
+                kv_row(mut v, "k5", p, "State", startup_state_cell(it.clone()), kv_c)
+                let runs_s = match it.runs { .Some(r) => "${r}", .None => "—".clone() }
+                let exit_s = match it.last_exit { .Some(e) => "${e}", .None => "—".clone() }
+                kv_row(mut v, "k6", p, "Runs", runs_s, kv_c)
+                kv_row(mut v, "k7", p, "Last exit", exit_s, kv_c)
+                kv_row(mut v, "k8", p, "Owner", if it.owner_app.len() > 0u64 { "${it.owner} · ${pretty_rel(it.owner_app.clone(), home.clone())}" } else if it.owner.len() > 0u64 { it.owner.clone() } else { "—".clone() }, kv_c)
+                kv_row(mut v, "k9", p, "Rule", if it.rule.len() > 0u64 { it.rule.clone() } else { "—".clone() }, kv_c)
+                let note = startup_action_reason(it.clone())
+                if note.len() > 0u64 {
+                    info_box(mut v, p, "inspect", "Inspect only: ${note}", chars, false)
+                }
+                // Actions: user agents (disable/enable, quarantine, reveal), login items (remove),
+                // plus the Login Items settings deep link. The exec planner can still refuse;
+                // a refusal and its reason are shown in the modal.
+                if startup_can_act(it.clone(), 0u64) {
+                    v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        if it.disabled || it.verdict == curfew.model.SV_DISABLED {
+                            btn(mut v, "a_en", p, "Enable agent…", false, true, msg(.StartupAsk, 1u64))
+                        } else {
+                            btn(mut v, "a_dis", p, "Disable agent…", true, true, msg(.StartupAsk, 0u64))
+                        }
+                        btn(mut v, "a_quar", p, "Quarantine plist…", false, true, msg(.StartupAsk, 2u64))
+                        btn(mut v, "a_rev", p, "Reveal plist", false, it.plist_path.len() > 0u64, msg0(.RevealStartup))
+                    }
+                } else if startup_can_act(it.clone(), 3u64) {
+                    v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        btn(mut v, "a_rm", p, "Remove login item…", true, true, msg(.StartupAsk, 3u64))
+                        btn(mut v, "a_rev", p, "Reveal plist", false, false, msg0(.RevealStartup))
+                    }
+                }
+                if s.open_note.len() > 0u64 {
+                    v.text("onote", ellip(s.open_note.clone(), chars), sk.tiny_muted)
+                }
+                sec_label(mut v, sk, p, "Why it exists")
+                let why_fallback = "Recorded from the plist and launchctl/System Events state; no behavior is guessed.".clone()
+                let why_mid = if it.warning.len() > 0u64 { it.warning.clone() } else if it.notes.len() > 0u64 { it.notes[0].clone() } else { why_fallback.clone() }.clone()
+                let why = "${startup_trigger_text(it.clone())}. ${it.state}. ${why_mid}".clone()
+                let wl = wrap_lines(why, chars)
+                let cap_wl = if wl.len() > 4u64 { 4u64 } else { wl.len() }
+                for j in 0..cap_wl { v.text("w${j}", wl[j].clone(), sk.tiny) }
+                if it.notes.len() > 0u64 {
+                    sec_label(mut v, sk, p, "Notes · ${it.notes.len()}")
+                    let capn = if it.notes.len() > 3u64 { 3u64 } else { it.notes.len() }
+                    for j in 0..capn { v.text("nt${j}", ellip_mid("· ${it.notes[j]}", chars), sk.tiny_muted) }
+                }
+                sec_label(mut v, sk, p, "Other startup items")
+                let shown = 0u64
+                for o in doc.items.clone() {
+                    if shown < 3u64 && o.review && o.label != it.label {
+                        let wtail = if o.warning.len() > 0u64 { " · ${o.warning}" } else { "" }.clone()
+                        v.text("hl${shown}", ellip_mid("${o.label} — ${o.verdict}${wtail}", chars), sk.tiny_muted)
+                        shown += 1u64
+                    }
+                }
+                if shown == 0u64 { v.text("hl0", "No other item is flagged for review.", sk.tiny_muted) }
+                info_box(mut v, p, "btm", "Background Items list unavailable: sfltool dumpbtm hung >20 s and is never invoked. Open System Settings → General → Login Items for Apple's view.", chars, false)
+                v.row("btmact", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    btn(mut v, "a_li", p, "Open Login Items settings", false, true, msg0(.OpenSettings))
+                    v.space()
+                    v.text("btmurl", "x-apple.systempreferences", sk.mono_tiny)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- MCP
+
+pub fn mcp_status_color(p: Pal, status: str) -> ui.Color {
+    if status == "In use" { p.sage }
+    else if status == "Configured idle" { p.amber }
+    else if status == "Remote idle" { p.amber }
+    else if status == "App-managed/launchd" { p.slate }
+    else if status == "Disabled" { p.rust }
+    else if status == "Orphaned" { p.rust }
+    else if status == "Broken" { p.rust }
+    else { p.slate }
+}
+
+fn mcp_source_word(source: str) -> str {
+    if source == "Config" { "cfg".clone() }
+    else if source == "Observed" { "obs".clone() }
+    else if source == "Config+Observed" { "cfg+obs".clone() }
+    else { source.clone() }
+}
+
+fn mcp_used_harness_label(h: str) -> str {
+    if h == "app-managed" { "App".clone() }
+    else if h == "launchd" { "launchd".clone() }
+    else { harness_name(h) }
+}
+
+fn mcp_used_tag(e: curfew.model.McpUsedBy) -> str {
+    "${mcp_used_harness_label(e.harness.clone())} · ${mcp_source_word(e.source.clone())}"
+}
+
+fn mcp_used_color(p: Pal, u: curfew.model.McpUsedBy) -> ui.Color {
+    if u.source == "Observed" { p.slate }
+    else if u.harness == "launchd" || u.harness == "app-managed" { p.slate }
+    else { p.accent }
+}
+
+fn mcp_config_label(e: curfew.model.McpServerEntry) -> str {
+    if e.owner.len() > 0u64 { return if e.owner == "launchd" { "launchd".clone() } else { "app-managed".clone() } }
+    let out = ""
+    for r in e.config_refs.clone() {
+        let h = harness_name(r.harness.clone())
+        if out.len() == 0u64 { out = h.clone() } else if !out.contains(h.clone()) { out = "${out} + ${h}" }
+    }
+    if out.len() > 0u64 { return out }
+    if e.used_by.len() > 0u64 { return "observed only".clone() }
+    "—".clone()
+}
+
+fn mcp_rss_sum(servers: Vec<curfew.model.McpServerEntry>) -> u64 {
+    let t = 0u64
+    for e in servers { t += e.rss_bytes }
+    t
+}
+
+fn mcp_harness_running_summary(servers: Vec<curfew.model.McpServerEntry>) -> str {
+    let dsh = 0u64
+    let hermes = 0u64
+    let other = 0u64
+    for e in servers.clone() {
+        if !e.running { continue }
+        for u in e.used_by.clone() {
+            if u.harness == "dsh" { if u.source == "Config+Observed" || u.source == "Observed" { dsh += 1u64 } }
+            else if u.harness == "hermes" { if u.source == "Config+Observed" || u.source == "Observed" { hermes += 1u64 } }
+            else if u.harness == "launchd" || u.harness == "app-managed" { other += 1u64 }
+        }
+    }
+    let out = ""
+    if dsh > 0u64 { out = "DSH ${dsh}" }
+    if hermes > 0u64 { if out.len() > 0u64 { out = "${out} · " }; out = "${out}Hermes ${hermes}" }
+    if other > 0u64 { if out.len() > 0u64 { out = "${out} · " }; out = "${out}${other} launchd/app" }
+    if out.len() == 0u64 { return "no running server attributed".clone() }
+    out
+}
+
+fn mcp_harness_counts(servers: Vec<curfew.model.McpServerEntry>) -> str {
+    let out = ""
+    for h in ["dsh".clone(), "hermes".clone(), "codex".clone(), "opencode".clone(), "claude".clone(), "omp".clone(), "zcode".clone()] {
+        let n = 0u64
+        for e in servers.clone() {
+            for u in e.used_by.clone() { if u.harness == h { n += 1u64 } }
+        }
+        if n > 0u64 {
+            if out.len() > 0u64 { out = "${out} · " }
+            out = "${out}${harness_name(h.clone())} ${n}"
+        }
+    }
+    if out.len() == 0u64 { return "no harness reference".clone() }
+    out
+}
+
+fn mcp_config_counts(entries: Vec<curfew.model.McpConfigEntry>) -> str {
+    let out = ""
+    for h in ["hermes".clone(), "codex".clone(), "opencode".clone(), "claude".clone(), "omp".clone(), "zcode".clone()] {
+        let n = 0u64
+        for c in entries.clone() { if c.harness == h { n += 1u64 } }
+        if n > 0u64 {
+            if out.len() > 0u64 { out = "${out} · " }
+            out = "${out}${harness_name(h.clone())} ${n}"
+        }
+    }
+    if out.len() == 0u64 { return "no config entries".clone() }
+    out
+}
+
+fn mcp_filter_counts(doc: curfew.model.McpDoc) -> (u64, u64, u64, u64, u64, u64) {
+    let running = 0u64
+    let in_use = 0u64
+    let review = 0u64
+    let idle = 0u64
+    let disabled = 0u64
+    for e in doc.servers.clone() {
+        if e.running { running += 1u64 }
+        if e.status == curfew.model.MV_IN_USE { in_use += 1u64 }
+        if e.review { review += 1u64 }
+        if e.status == curfew.model.MV_CONFIGURED_IDLE { idle += 1u64 }
+        if e.status == curfew.model.MV_DISABLED { disabled += 1u64 }
+    }
+    (running, in_use, review, idle, disabled, doc.servers.len())
+}
+
+pub fn view_mcp(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide: bool) {
+    let doc = s.mcp_doc.clone()
+    let home = if s.mcp_cap.home.len() > 0u64 { s.mcp_cap.home.clone() } else { s.ctx.home.clone() }
+    if !s.mcp_loaded {
+        v.col("mload", ui.Box { style: panel_st(mut v, p), w: .Fill, h: .Hug, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text("t", "Reading MCP servers…", sk.body_bold)
+            v.text("b", "Process ancestry and harness configs are read-only; nothing is changed by this read.", sk.small_muted)
+        }
+        return
+    }
+    let c = doc.counts.clone()
+    let (n_running, n_in_use, n_review, n_idle, n_disabled, n_servers) = mcp_filter_counts(doc.clone())
+    let state_line = if c.review > 0u64 {
+        "${c.review} MCP ${plural(c.review, "server")} in review — ${c.disabled} disabled · ${c.orphaned} orphaned · ${c.broken} broken".clone()
+    } else {
+        "No MCP server needs review".clone()
+    }
+    let body = "Model Context Protocol servers are stdio children of a harness or app-managed daemons. ${mcp_harness_running_summary(doc.servers.clone())}. ${c.config_entries} config entries; ${c.harnesses} harnesses scanned. Uninstalling removes the config entry and stops the server; project source is never deleted."
+    let body_chars = ((cw - 240.0) / 6.3).to_u64()
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
+        v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h1", "MCP", sk.h1)
+            v.row("state", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                dot(mut v, "d", if c.review > 0u64 { p.amber } else { p.sage }, 7.5)
+                v.text("t", state_line, st(mut v, 12.5, ui.FACE_SEMIBOLD, if c.review > 0u64 { p.amber } else { p.sage }))
+            }
+            hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
+        }
+        v.col("stamp", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
+            v.text("s1", "sampled ${fmt_hm(doc.captured_at)}", sk.mono_muted)
+            v.text("s2", "ps ancestry + config readers", sk.tiny_muted)
+            v.text("s3", "${c.harnesses} harnesses scanned", sk.tiny_muted)
+        }
+    }
+    v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    let mcol: [ui.GridTrack; 4] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    v.grid("metrics", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, mcol) { mut v =>
+        metric_card(mut v, p, sk, "m0", "Running servers", "${c.running_servers}", "${c.running} procs · ${fmt_bytes(mcp_rss_sum(doc.servers.clone()))} RSS · ${c.app_managed} app/launchd", p.sage, false)
+        metric_card(mut v, p, sk, "m1", "Harnesses", "${c.harnesses}", mcp_harness_counts(doc.servers.clone()), p.slate, false)
+        metric_card(mut v, p, sk, "m2", "Review", "${c.review}", "${c.disabled} disabled · ${c.orphaned} orphaned · ${c.broken} broken", p.amber, c.review > 0u64)
+        metric_card(mut v, p, sk, "m3", "Config entries", "${c.config_entries}", mcp_config_counts(doc.config_entries.clone()), p.slate, false)
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        filter_chip(mut v, p, "f0", "All · ${n_servers}", s.mcp_filter == 0u64, msg(.McpFilter, 0u64))
+        filter_chip(mut v, p, "f1", "Running · ${n_running}", s.mcp_filter == 1u64, msg(.McpFilter, 1u64))
+        filter_chip(mut v, p, "f2", "In use · ${n_in_use}", s.mcp_filter == 2u64, msg(.McpFilter, 2u64))
+        filter_chip(mut v, p, "f3", "Review · ${n_review}", s.mcp_filter == 3u64, msg(.McpFilter, 3u64))
+        filter_chip(mut v, p, "f4", "Configured idle · ${n_idle}", s.mcp_filter == 4u64, msg(.McpFilter, 4u64))
+        filter_chip(mut v, p, "f5", "Disabled · ${n_disabled}", s.mcp_filter == 5u64, msg(.McpFilter, 5u64))
+        v.space()
+        search_box(mut v, p, sk, s.mcp_query.clone(), "Search…".clone())
+    }
+    if s.mcp_query.len() > 0u64 {
+        v.text("shint", "type to filter this inventory · Backspace edits · Esc clears", sk.tiny_muted)
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
+
+    let filtered = mcp_filtered(s)
+    let iw = if wide { 340.0 } else { cw }
+    if wide {
+        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
+            mcp_table(mut v, s, p, sk, filtered.clone(), doc.clone(), cw - 18.0 - 340.0, home.clone())
+            mcp_inspector(mut v, s, p, sk, filtered.clone(), doc.clone(), iw, home.clone())
+        }
+    } else {
+        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            mcp_table(mut v, s, p, sk, filtered.clone(), doc.clone(), cw, home.clone())
+            mcp_inspector(mut v, s, p, sk, filtered.clone(), doc.clone(), iw, home.clone())
+        }
+    }
+    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
+    mcp_review_panel(mut v, s, p, sk, doc.clone(), cw, home.clone())
+    foot_note(mut v, sk, "Uninstall removes the entry from the selected harness config (whole-file backup 0600, restorable), stops running MCP pids with SIGTERM after an identity check (no SIGKILL), and optionally quarantines a user-local versioned install dir. Project source, /Applications, Hermes runtime/cache and system paths are never deleted; no harness is restarted. Configured idle is not unused.")
+}
+
+fn mcp_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, doc: curfew.model.McpDoc, w: f32, home: str) {
+    let pan = panel_st(mut v, p)
+    let cols: [ui.GridTrack; 5] = [ui.GridTrack.Fr { n: 1.35 }, ui.GridTrack.Fixed { pt: 96.0 }, ui.GridTrack.Fixed { pt: 126.0 }, ui.GridTrack.Fixed { pt: 78.0 }, ui.GridTrack.Fixed { pt: 132.0 }]
+    let sel = selected_index(s.selected_mcp, filtered.len())
+    let name_c = ((w - 480.0) / 6.2).to_u64()
+    let nc = if name_c < 16u64 { 16u64 } else { name_c }
+    let cap_n = if filtered.len() > 120u64 { 120u64 } else { filtered.len() }
+    v.col("mtbl", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("mhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
+            v.text("t", "MCP servers", sk.h2)
+            v.space()
+            v.text("m", "commands + ancestry · config + observed harnesses", sk.mono_muted)
+        }
+        hairline(mut v, "mhr", p)
+        v.grid("mcols", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+            v.text("c0", "Server / command", sk.tiny_muted)
+            v.text_box("c1", "Running", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+            v.text("c2", "Used by", sk.tiny_muted)
+            v.text("c3", "Config", sk.tiny_muted)
+            v.text("c4", "Status", sk.tiny_muted)
+        }
+        hairline(mut v, "mhr2", p)
+        if filtered.len() == 0u64 {
+            v.col("mempty", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                let empty_note = if doc.servers.len() == 0u64 {
+                    if doc.notes.len() > 0u64 { doc.notes[0].clone() } else { "No MCP server inventory in this capture.".clone() }
+                } else { "Pick All or clear the search to see every server in the snapshot.".clone() }
+                v.text("t", if doc.servers.len() == 0u64 { "No MCP server inventory loaded.".clone() } else { "No MCP server matches this filter.".clone() }, sk.body_bold)
+                v.text("b", empty_note, sk.small_muted)
+            }
+        }
+        for i in 0..cap_n {
+            let e = doc.servers[filtered[i]].clone()
+            let is_sel = i == sel
+            let bg: ui.Color = if is_sel { p.selection } else { ui.Color.clear() }
+            let rst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.panel2) })
+            let run_txt = if e.pids.len() > 0u64 { "${e.pids.len()} pid · ${fmt_bytes(e.rss_bytes)}" } else { "—".clone() }
+            let cmd_txt = if e.command.len() > 0u64 { pretty_rel(e.command.clone(), home.clone()) } else if e.url.len() > 0u64 { e.url.clone() } else { "—".clone() }
+            let status_word = if e.review { "${e.status} · review" } else { e.status.clone() }
+            v.grid("mrow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
+                v.on_click(msg(.PickMcp, i))
+                v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("nm", ellip(e.name.clone(), nc), st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                    v.text("cmd", ellip_mid(cmd_txt.clone(), nc), sk.mono_tiny)
+                }
+                v.text_box("c1", run_txt, .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_MONO, p.ink2))
+                v.col("c2", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Start }) { mut v =>
+                    if e.used_by.len() == 0u64 {
+                        v.text("none", "—", sk.tiny_muted)
+                    } else {
+                        let capu = if e.used_by.len() > 2u64 { 2u64 } else { e.used_by.len() }
+                        for j in 0..capu {
+                            let u = e.used_by[j].clone()
+                            tag(mut v, "u${j}", p, ellip(mcp_used_tag(u.clone()), 17u64), mcp_used_color(p, u.clone()), u.source != "Observed")
+                        }
+                        if e.used_by.len() > capu { v.text("umore", "+${e.used_by.len() - capu} more", sk.tiny_muted) }
+                    }
+                }
+                v.text("c3", ellip(mcp_config_label(e.clone()), 12u64), sk.tiny_muted)
+                v.col("c4", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    tag(mut v, "st", p, status_word.clone(), mcp_status_color(p, e.status.clone()), false)
+                }
+            }
+            hairline(mut v, "mhr_${i}", p)
+        }
+        if filtered.len() > cap_n {
+            v.col("mmore", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.text("m", "Showing the first ${cap_n} of ${filtered.len()} servers — narrow with a filter or search.", sk.tiny_muted)
+            }
+        }
+    }
+}
+
+fn mcp_pids_for_harness(cap: curfew.model.McpCapture, e: curfew.model.McpServerEntry, harness: str) -> str {
+    let out = ""
+    let n = 0u64
+    for p in cap.procs.clone() {
+        if curfew.model.mcp_proc_key(p.clone()) == e.key && (p.harness == harness || (p.owner.len() > 0u64 && p.owner == harness)) {
+            if n > 0u64 { out = "${out}, " }
+            out = "${out}${p.pid}"
+            n += 1u64
+        }
+    }
+    if n == 0u64 { return "no live pid".clone() }
+    "pid ${out}".clone()
+}
+
+fn mcp_ref_for_harness(e: curfew.model.McpServerEntry, harness: str) -> Option<curfew.model.McpConfigRef> {
+    for r in e.config_refs.clone() {
+        if r.harness == harness { return .Some(r.clone()) }
+    }
+    .None
+}
+
+fn mcp_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64>, doc: curfew.model.McpDoc, iw: f32, home: str) {
+    let pan = panel_st(mut v, p)
+    let n = filtered.len()
+    let sel = selected_index(s.selected_mcp, n)
+    let chars = ((iw - 40.0) / 6.2).to_u64()
+    let kv_c = ((iw - 40.0 - 86.0) / 6.6).to_u64()
+    let kv_c = if kv_c < 20u64 { 20u64 } else { kv_c }
+    v.col("minsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
+        if n == 0u64 {
+            detail_head(mut v, p, sk, "Selected server", "none")
+            v.col("mi0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.text("e", "Nothing selected.", sk.small_muted)
+            }
+        } else {
+            let e = doc.servers[filtered[sel]].clone()
+            detail_head(mut v, p, sk, "Selected server", if e.running { "${e.pids.len()} pid(s) · ${fmt_bytes(e.rss_bytes)}" } else { e.status.clone() })
+            v.col("mi1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } }) { mut v =>
+                v.text("nm", ellip(e.name.clone(), chars), st(mut v, 13.0, ui.FACE_SEMIBOLD, p.ink))
+                let cmd_sp = if e.args.len() > 0u64 { " " } else { "" }.clone()
+                let args_join = std.text.join(e.args.clone(), " ".clone())
+                let cmd = if e.command.len() > 0u64 { "${pretty_rel(e.command.clone(), home.clone())}${cmd_sp}${args_join}" } else if e.url.len() > 0u64 { e.url.clone() } else { "—".clone() }
+                v.text("cmd", ellip_mid(cmd.clone(), chars), sk.mono_tiny)
+                v.row("st", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    tag(mut v, "chtag", p, e.status.clone(), mcp_status_color(p, e.status.clone()), false)
+                }
+                if e.warning.len() > 0u64 {
+                    info_box(mut v, p, "warn", e.warning.clone(), chars, true)
+                }
+                kv_row(mut v, "k1", p, "Used by", {
+                    let hs = ""
+                    for u in e.used_by.clone() {
+                        if hs.len() > 0u64 { hs = "${hs}, " }
+                        hs = "${hs}${harness_name(u.harness.clone())}"
+                    }
+                    if hs.len() == 0u64 { "—".clone() } else { hs }
+                }, kv_c)
+                kv_row(mut v, "k2", p, "Running", if e.running { "${e.pids.len()} pid(s) · ${fmt_bytes(e.rss_bytes)} · age ${fmt_age(e.age_secs)}" } else { "no process".clone() }, kv_c)
+                let cfgs = ""
+                for r in e.config_refs.clone() {
+                    let pth = pretty_rel(r.path.clone(), home.clone())
+                    if cfgs.len() > 0u64 { cfgs = "${cfgs} · " }
+                    cfgs = "${cfgs}${harness_name(r.harness.clone())} ${pth}"
+                }
+                if cfgs.len() == 0u64 { cfgs = if e.owner.len() > 0u64 { "${e.owner} owner".clone() } else { "no config entry (observed only)".clone() } }
+                kv_wrap(mut v, "k3", p, sk, "Config", cfgs, kv_c, 2u64)
+                kv_row(mut v, "k4", p, "Transport", if e.url.len() > 0u64 { "${e.transport} · ${e.url}" } else { "${e.transport} · 0 ports".clone() }, kv_c)
+                kv_row(mut v, "k5", p, "Install", if e.install_source.len() > 0u64 { e.install_source.clone() } else { "—".clone() }, kv_c)
+                kv_row(mut v, "k6", p, "Rule", if e.rule.len() > 0u64 { e.rule.clone() } else { "—".clone() }, kv_c)
+                if e.owner.len() > 0u64 {
+                    info_box(mut v, p, "own", "App-managed/launchd (${e.owner}) — Curfew never signals launchd or app-owned processes; manage it in its owning app or with launchctl.", chars, false)
+                }
+                // actions: primary uninstall on its own row, secondary links below
+                let can_un = e.owner.len() == 0u64
+                v.row("acts1", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    btn(mut v, "a_un", p, "Uninstall MCP…", true, can_un, msg0(.McpAsk))
+                }
+                v.row("acts2", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    btn(mut v, "a_rev", p, "Reveal configs", false, e.config_refs.len() > 0u64, msg0(.RevealMcpConfigs))
+                    btn(mut v, "a_proc", p, "Open in Processes", false, e.pids.len() > 0u64, msg0(.OpenMcpInProcesses))
+                }
+                if e.owner.len() > 0u64 {
+                    v.text("unwhy", ellip("Uninstall is refused: app-managed/launchd entries are never signalled or edited.", chars), sk.tiny_muted)
+                }
+                if s.open_note.len() > 0u64 { v.text("onote", ellip(s.open_note.clone(), chars), sk.tiny_muted) }
+                sec_label(mut v, sk, p, "Which harness uses it")
+                if e.used_by.len() == 0u64 {
+                    v.text("used0", "No harness config reference or observed parent (orphan candidate or launchd/app-owned).", sk.tiny_muted)
+                } else {
+                    for j in 0..e.used_by.len() {
+                        let u = e.used_by[j].clone()
+                        let ref = mcp_ref_for_harness(e.clone(), u.harness.clone())
+                        let refs = match ref {
+                            .Some(r) => if r.enabled { "entry '${r.name}' enabled · ${pretty_rel(r.path.clone(), home.clone())}" } else { "entry '${r.name}' DISABLED · ${pretty_rel(r.path.clone(), home.clone())}" }.clone(),
+                            .None => if u.harness == "dsh" { "no editable config (read-only/manual)".clone() } else { "no config entry".clone() },
+                        }
+                        let obs = mcp_pids_for_harness(s.mcp_cap.clone(), e.clone(), u.harness.clone())
+                        let hline = "${harness_name(u.harness.clone())} — ${u.source} · ${refs} · ${obs}".clone()
+                        let hl = wrap_lines(hline, chars)
+                        let caph = if hl.len() > 2u64 { 2u64 } else { hl.len() }
+                        for q in 0..caph { v.text("hu${j}_${q}", hl[q].clone(), sk.tiny) }
+                        if hl.len() > caph { v.text("hu${j}_more", "… +${hl.len() - caph} line(s)", sk.tiny_muted) }
+                    }
+                }
+                sec_label(mut v, sk, p, "Notes · ${e.notes.len()}")
+                if e.notes.len() == 0u64 {
+                    v.text("nt0", "No extra note on this server.", sk.tiny_muted)
+                } else {
+                    let capn = if e.notes.len() > 4u64 { 4u64 } else { e.notes.len() }
+                    for j in 0..capn { v.text("nt${j}", ellip_mid("· ${e.notes[j]}", chars), sk.tiny_muted) }
+                }
+                info_box(mut v, p, "rulebox", "Review queue: Disabled / Orphaned / Broken. Configured idle is not unused — stdio servers start on demand; 'not started since boot' is an observation only.", chars, false)
+            }
+        }
+    }
+}
+
+fn mcp_review_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.model.McpDoc, cw: f32, home: str) {
+    let _ = home
+    let _ = s
+    let pan = panel_st(mut v, p)
+    let chars = ((cw - 60.0) / 6.2).to_u64()
+    let c = doc.counts.clone()
+    v.col("mrev", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        detail_head(mut v, p, sk, "Review / unused candidates", "${doc.review.len()} row(s) · ${c.configured_idle} configured idle (not unused)")
+        v.col("mrev_in", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            if doc.review.len() == 0u64 {
+                v.text("r0", "No MCP server in review (disabled / orphaned / broken).", sk.small_muted)
+            } else {
+                let capr = if doc.review.len() > 6u64 { 6u64 } else { doc.review.len() }
+                for i in 0..capr {
+                    let r = doc.review[i].clone()
+                    v.row("rr${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        tag(mut v, "rs", p, r.status.clone(), mcp_status_color(p, r.status.clone()), false)
+                        v.text("nm", ellip(r.name.clone(), 26u64), st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("det", ellip_mid(r.detail.clone(), if chars > 70u64 { chars - 40u64 } else { 30u64 }), sk.tiny_muted)
+                    }
+                }
+                if doc.review.len() > capr { v.text("rmore", "… and ${doc.review.len() - capr} more review row(s)", sk.tiny_muted) }
+            }
+            let idle_names = ""
+            for e in doc.servers.clone() {
+                if e.status == curfew.model.MV_CONFIGURED_IDLE {
+                    if idle_names.len() > 0u64 { idle_names = "${idle_names}, " }
+                    idle_names = "${idle_names}${e.name}"
+                }
+            }
+            if idle_names.len() > 0u64 {
+                v.text("idle", ellip("Configured idle (not unused): ${idle_names} — enabled in config; may start on demand.", chars), sk.tiny_muted)
+            }
+            v.text("notunused", ellip("Configured idle is NOT called unused. 'Not started since boot' is an observation only. Review = Disabled / Orphaned / Broken.", chars), sk.tiny_muted)
+            for i in 0..doc.errors.clone().len() { v.text("err${i}", ellip("error: ${doc.errors[i]}", chars), sk.tiny_muted) }
+        }
+    }
+}

@@ -5,7 +5,7 @@
 namespace curfew.app
 
 @derive(Copy, Eq)
-pub enum ViewKind { Overview, Processes, Ports, Disk, Sessions, Apps, Sweep }
+pub enum ViewKind { Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep }
 
 @derive(Copy, Eq)
 pub struct Msg {
@@ -51,6 +51,25 @@ pub enum MsgKind {
     ConfirmUninstall
     RestoreAsk
     RestoreConfirm
+    StartupFilter
+    PickStartup
+    McpFilter
+    PickMcp
+    SearchType
+    SearchErase
+    SearchClear
+    StartupAsk
+    StartupConfirm
+    McpAsk
+    McpHarness
+    McpAll
+    McpInstall
+    McpStop
+    McpConfirm
+    OpenMcpInProcesses
+    RevealStartup
+    OpenSettings
+    RevealMcpConfigs
 }
 
 /// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
@@ -61,7 +80,7 @@ pub struct AppNote {
 }
 
 pub fn view_of(i: u64) -> ViewKind {
-    if i == 1u64 { .Processes } else if i == 2u64 { .Ports } else if i == 3u64 { .Disk } else if i == 4u64 { .Sessions } else if i == 5u64 { .Apps } else if i == 6u64 { .Sweep } else { .Overview }
+    if i == 1u64 { .Processes } else if i == 2u64 { .Ports } else if i == 3u64 { .Disk } else if i == 4u64 { .Sessions } else if i == 5u64 { .Startup } else if i == 6u64 { .MCP } else if i == 7u64 { .Apps } else if i == 8u64 { .Sweep } else { .Overview }
 }
 
 pub fn view_index(k: ViewKind) -> u64 {
@@ -71,20 +90,23 @@ pub fn view_index(k: ViewKind) -> u64 {
         .Ports => 2u64
         .Disk => 3u64
         .Sessions => 4u64
-        .Apps => 5u64
-        .Sweep => 6u64
+        .Startup => 5u64
+        .MCP => 6u64
+        .Apps => 7u64
+        .Sweep => 8u64
     }
 }
 
-/// Move to palette destination `i` (clamped to 0..6), close the palette and clear the query.
+/// Move to palette destination `i` (clamped to 0..8), close the palette and clear the query.
 pub fn palette_go(mut s: State, i: u64) {
     s.palette_open = false
     s.palette_query = "".clone()
     s.uninstall_open = false
-    let ix = if i > 6u64 { 6u64 } else { i }
+    let ix = if i > 8u64 { 8u64 } else { i }
     let v = view_of(ix)
     if v is .Disk { s.disk_drill = "".clone() }
     if v is .Sweep { s.want_store_load = true }
+    if (v is .Startup || v is .MCP) && s.loaded && !s.views_loaded { s.want_views_load = true }
     s.view = v
 }
 
@@ -95,6 +117,8 @@ pub fn view_title(k: ViewKind) -> str {
         .Ports => "Ports".clone()
         .Disk => "Disk".clone()
         .Sessions => "Sessions".clone()
+        .Startup => "Startup".clone()
+        .MCP => "MCP".clone()
         .Apps => "Apps".clone()
         .Sweep => "Sweep".clone()
     }
@@ -195,6 +219,64 @@ pub struct State {
     qa_restore: str = ""
     qa_restore_confirm: bool = false
     qa_step: u64 = 0
+    // N4: Startup + MCP views (read-only inventory; actions preview -> confirm -> apply
+    // through curfew.exec with the N1/N3 guards). Fixture QA loads fixtures/startup and
+    // fixtures/mcp (plus an optional seeded TempDir home for MCP previews); apply is
+    // refused in fixture mode so QA/captures never mutate real configs or launchd.
+    startup_doc: curfew.model.StartupDoc = curfew.model.StartupDoc {}
+    mcp_doc: curfew.model.McpDoc = curfew.model.McpDoc {}
+    mcp_cap: curfew.model.McpCapture = curfew.model.McpCapture {}
+    startup_loaded: bool = false
+    mcp_loaded: bool = false
+    views_loaded: bool = false
+    want_views_load: bool = false
+    startup_from_fixture: bool = false
+    mcp_from_fixture: bool = false
+    startup_filter: u64 = 0
+    selected_startup: u64 = 0
+    startup_query: str = ""
+    mcp_filter: u64 = 0
+    selected_mcp: u64 = 0
+    mcp_query: str = ""
+    startup_modal_open: bool = false
+    startup_ask_act: u64 = 0
+    startup_ask_target: str = ""
+    startup_action_doc: curfew.exec.StartupActionDoc = curfew.exec.StartupActionDoc {}
+    startup_planning: bool = false
+    startup_busy: bool = false
+    startup_done: bool = false
+    want_startup_plan: bool = false
+    want_startup_apply: bool = false
+    mcp_modal_open: bool = false
+    mcp_modal_server: str = ""
+    mcp_modal_from: Vec<str> = []
+    mcp_modal_all: bool = false
+    mcp_modal_install: bool = false
+    mcp_modal_stop: bool = false
+    mcp_action_doc: curfew.exec.McpActionDoc = curfew.exec.McpActionDoc {}
+    mcp_modal_sig: str = ""
+    mcp_planning: bool = false
+    mcp_busy: bool = false
+    mcp_done: bool = false
+    want_mcp_plan: bool = false
+    want_mcp_apply: bool = false
+    // /usr/bin/open requests (Reveal plist, Login Items settings, Reveal configs).
+    // Suppressed in fixture/QA mode so captures never open Finder or Settings.
+    want_open: bool = false
+    open_kind: u64 = 0
+    open_paths: Vec<str> = []
+    open_note: str = ""
+    // QA fixture paths / overrides (honored only with CURFEW_FIXTURES + CURFEW_STORE).
+    fixtures_dir: str = ""
+    startup_fixture_dir: str = ""
+    mcp_fixture_dir: str = ""
+    qa_mcp_home: str = ""
+    qa_target: str = ""
+    qa_modal: str = ""
+    qa_from: Vec<str> = []
+    qa_install: bool = false
+    qa_stop: bool = false
+    qa_views_applied: bool = false
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -220,6 +302,138 @@ pub fn sweep_sig(s: State) -> str {
 
 pub fn sweep_selection(s: State) -> curfew.exec.Selection {
     curfew.exec.Selection { ids: sweep_ids(s), apps: Vec.new<str>() }
+}
+
+// ---------------------------------------------------------------- Startup/MCP view helpers (N4)
+
+/// Startup chip index → model filter key (all · login · user · system · running · review · disabled).
+pub fn startup_filter_key(i: u64) -> str {
+    if i == 1u64 { "login".clone() }
+    else if i == 2u64 { "user".clone() }
+    else if i == 3u64 { "system".clone() }
+    else if i == 4u64 { "running".clone() }
+    else if i == 5u64 { "review".clone() }
+    else if i == 6u64 { "disabled".clone() }
+    else { "all".clone() }
+}
+
+/// MCP chip index → model filter key (all · running · in_use · review · configured_idle · disabled).
+pub fn mcp_filter_key(i: u64) -> str {
+    if i == 1u64 { "running".clone() }
+    else if i == 2u64 { "in_use".clone() }
+    else if i == 3u64 { "review".clone() }
+    else if i == 4u64 { "configured_idle".clone() }
+    else if i == 5u64 { "disabled".clone() }
+    else { "all".clone() }
+}
+
+pub fn startup_filtered(s: State) -> Vec<u64> {
+    curfew.model.startup_view_indices(s.startup_doc.clone(), startup_filter_key(s.startup_filter), s.startup_query.clone())
+}
+
+pub fn mcp_filtered(s: State) -> Vec<u64> {
+    curfew.model.mcp_view_indices(s.mcp_doc.clone(), mcp_filter_key(s.mcp_filter), s.mcp_query.clone())
+}
+
+pub fn startup_target_of(it: curfew.model.StartupItem) -> str {
+    if it.kind == "login_item" {
+        if it.name.len() > 0u64 { return it.name.clone() }
+    }
+    if it.label.len() > 0u64 { it.label.clone() } else { it.name.clone() }
+}
+
+/// Which Startup actions the inspector offers for an item. Admin-required (/Library),
+/// Protected (Apple / Hermes / Curfew self) and unregistered labels are inspect-only;
+/// login items use the System Events remove path; user LaunchAgents use disable /
+/// enable / quarantine. The exec planner is still the authority (a refusal is shown).
+pub fn startup_can_act(it: curfew.model.StartupItem, code: u64) -> bool {
+    if it.inspect_only || it.verdict == curfew.model.SV_PROTECTED || it.verdict == curfew.model.SV_ADMIN {
+        return false
+    }
+    if code == 3u64 { return it.kind == "login_item" }
+    it.kind == "agent" && it.scope == "user"
+}
+
+pub fn startup_act_of(code: u64) -> curfew.exec.StartupAct {
+    if code == 1u64 { curfew.exec.StartupAct.Enable }
+    else if code == 2u64 { curfew.exec.StartupAct.Quarantine }
+    else if code == 3u64 { curfew.exec.StartupAct.LoginRemove }
+    else { curfew.exec.StartupAct.Disable }
+}
+
+/// Open the Startup action modal for `act_code` on `target`; the plan doc is computed
+/// between turns (live `startup_plan` or the pure fixture preview) and is the safety gate.
+pub fn open_startup_ask(mut s: State, act_code: u64, target: str) {
+    s.startup_modal_open = true
+    s.startup_ask_act = act_code
+    s.startup_ask_target = target.clone()
+    s.startup_action_doc = curfew.exec.StartupActionDoc {}
+    s.startup_planning = true
+    s.startup_busy = false
+    s.startup_done = false
+    s.want_startup_plan = true
+    s.uninstall_open = false
+    s.palette_open = false
+    s.palette_query = "".clone()
+}
+
+/// Open the MCP uninstall modal for one server entry. A single config harness is
+/// pre-selected; a shared server starts with no selection so the N3 preview refuses
+/// `refused:select-harness` until a harness (or All) is chosen.
+pub fn open_mcp_ask(mut s: State, e: curfew.model.McpServerEntry) {
+    let opts = curfew.model.mcp_view_cfg_harnesses(e.clone())
+    s.mcp_modal_open = true
+    s.mcp_modal_server = e.name.clone()
+    s.mcp_modal_from = Vec.new<str>()
+    if opts.len() == 1u64 { s.mcp_modal_from.push(opts[0].clone()) }
+    s.mcp_modal_all = false
+    s.mcp_modal_install = false
+    s.mcp_modal_stop = false
+    s.mcp_action_doc = curfew.exec.McpActionDoc {}
+    s.mcp_modal_sig = "".clone()
+    s.mcp_planning = true
+    s.mcp_busy = false
+    s.mcp_done = false
+    s.want_mcp_plan = true
+    s.uninstall_open = false
+    s.palette_open = false
+    s.palette_query = "".clone()
+}
+
+pub fn mcp_modal_entry(s: State) -> Option<curfew.model.McpServerEntry> {
+    for e in s.mcp_doc.servers.clone() {
+        if e.name == s.mcp_modal_server { return .Some(e.clone()) }
+    }
+    .None
+}
+
+pub fn mcp_modal_options(s: State) -> Vec<str> {
+    match mcp_modal_entry(s) {
+        .Some(e) => curfew.model.mcp_view_cfg_harnesses(e),
+        .None => Vec.new<str>(),
+    }
+}
+
+/// The exact N3 request for the modal's current selection (`--from`, `--all`,
+/// `--stop`, `--quarantine-install` semantics — no `--no-stop`: selected config
+/// harnesses' pids are always stopped).
+pub fn mcp_modal_req(s: State) -> curfew.exec.McpUninstallReq {
+    let from = Vec.new<str>()
+    if !s.mcp_modal_all {
+        for h in s.mcp_modal_from.clone() { from.push(h.clone()) }
+    }
+    curfew.exec.McpUninstallReq {
+        server: s.mcp_modal_server.clone(),
+        from,
+        all: s.mcp_modal_all,
+        stop: s.mcp_modal_stop,
+        quarantine_install: s.mcp_modal_install,
+    }
+}
+
+pub fn mcp_modal_sig_of(s: State) -> str {
+    let fs = std.text.join(s.mcp_modal_from.clone(), ",")
+    "${s.mcp_modal_server}|${fs}|${s.mcp_modal_all}|${s.mcp_modal_install}|${s.mcp_modal_stop}".clone()
 }
 
 pub fn app_note_for(notes: Vec<AppNote>, name: str) -> Option<AppNote> {
@@ -298,6 +512,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.uninstall_open = false
             if v is .Disk { s.disk_drill = "".clone() }
             if v is .Sweep { s.want_store_load = true }
+            if (v is .Startup || v is .MCP) && s.loaded && !s.views_loaded { s.want_views_load = true }
             s.view = v
         }
         .PickTile => { s.selected_tile = msg.a }
@@ -398,10 +613,23 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CloseOverlay => {
+            let had_overlay = s.uninstall_open || s.palette_open || s.startup_modal_open || s.mcp_modal_open || s.restore_confirm != ""
             s.uninstall_open = false
             s.palette_open = false
             s.palette_query = "".clone()
             s.restore_confirm = "".clone()
+            if !s.startup_busy && !s.startup_planning {
+                s.startup_modal_open = false
+                s.want_startup_plan = false
+            }
+            if !s.mcp_busy && !s.mcp_planning {
+                s.mcp_modal_open = false
+                s.want_mcp_plan = false
+            }
+            if !had_overlay {
+                if s.view is .Startup { s.startup_query = "".clone(); s.selected_startup = 0u64 }
+                else if s.view is .MCP { s.mcp_query = "".clone(); s.selected_mcp = 0u64 }
+            }
         }
         .PaletteOpen => {
             // Every open starts from an empty filter: the palette behaves exactly as before
@@ -486,6 +714,208 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.restore_confirm = "".clone()
                 s.restore_busy = true
                 s.want_restore = true
+            }
+        }
+        .StartupFilter => {
+            s.startup_filter = msg.a
+            s.selected_startup = 0u64
+        }
+        .PickStartup => { s.selected_startup = msg.a }
+        .McpFilter => {
+            s.mcp_filter = msg.a
+            s.selected_mcp = 0u64
+        }
+        .PickMcp => { s.selected_mcp = msg.a }
+        .SearchType => {
+            // Local search on Startup/MCP only; ignored while a modal/palette owns the keyboard.
+            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open && s.restore_confirm == "" {
+                if s.view is .Startup {
+                    s.startup_query = curfew.model.palette_type(s.startup_query.clone(), msg.a.to_u32())
+                    s.selected_startup = 0u64
+                } else if s.view is .MCP {
+                    s.mcp_query = curfew.model.palette_type(s.mcp_query.clone(), msg.a.to_u32())
+                    s.selected_mcp = 0u64
+                }
+            }
+        }
+        .SearchErase => {
+            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open {
+                if s.view is .Startup { s.startup_query = curfew.model.palette_backspace(s.startup_query.clone()); s.selected_startup = 0u64 }
+                else if s.view is .MCP { s.mcp_query = curfew.model.palette_backspace(s.mcp_query.clone()); s.selected_mcp = 0u64 }
+            }
+        }
+        .SearchClear => {
+            if s.view is .Startup { s.startup_query = "".clone(); s.selected_startup = 0u64 }
+            else if s.view is .MCP { s.mcp_query = "".clone(); s.selected_mcp = 0u64 }
+        }
+        .StartupAsk => {
+            if s.startup_loaded && !s.startup_planning && !s.startup_busy {
+                let filtered = startup_filtered(s)
+                let sel = selected_index(s.selected_startup, filtered.len())
+                if sel < filtered.len() {
+                    let it = s.startup_doc.items[filtered[sel]].clone()
+                    if startup_can_act(it.clone(), msg.a) {
+                        open_startup_ask(mut s, msg.a, startup_target_of(it))
+                    }
+                }
+            }
+        }
+        .StartupConfirm => {
+            if s.startup_modal_open && s.startup_action_doc.ok && !s.startup_action_doc.refused
+                && s.startup_action_doc.action != "" && !s.startup_planning && !s.startup_busy && !s.startup_done
+                && !s.startup_from_fixture && s.startup_action_doc.commands.len() > 0u64 {
+                s.startup_busy = true
+                s.want_startup_apply = true
+                s.startup_planning = false
+            }
+        }
+        .McpAsk => {
+            if s.mcp_loaded && !s.mcp_planning && !s.mcp_busy {
+                let filtered = mcp_filtered(s)
+                let sel = selected_index(s.selected_mcp, filtered.len())
+                if sel < filtered.len() {
+                    let e = s.mcp_doc.servers[filtered[sel]].clone()
+                    // App-managed/launchd entries are never uninstalled from Curfew: the
+                    // button is disabled and the inspector names the reason.
+                    if e.owner == "" { open_mcp_ask(mut s, e) }
+                }
+            }
+        }
+        .McpHarness => {
+            if s.mcp_modal_open && !s.mcp_busy {
+                let opts = mcp_modal_options(s)
+                if msg.a < opts.len() {
+                    let h = opts[msg.a].clone()
+                    s.mcp_modal_from = toggled(s.mcp_modal_from.clone(), h)
+                    s.mcp_modal_all = false
+                    s.mcp_done = false
+                    s.mcp_modal_sig = "".clone()
+                    s.want_mcp_plan = true
+                    s.mcp_planning = true
+                }
+            }
+        }
+        .McpAll => {
+            if s.mcp_modal_open && !s.mcp_busy {
+                s.mcp_modal_all = !s.mcp_modal_all
+                s.mcp_done = false
+                s.mcp_modal_sig = "".clone()
+                s.want_mcp_plan = true
+                s.mcp_planning = true
+            }
+        }
+        .McpInstall => {
+            if s.mcp_modal_open && !s.mcp_busy {
+                let ok = match mcp_modal_entry(s) {
+                    .Some(e) => e.install_source.starts_with("user-local"),
+                    .None => false,
+                }
+                if ok {
+                    s.mcp_modal_install = !s.mcp_modal_install
+                    s.mcp_done = false
+                    s.mcp_modal_sig = "".clone()
+                    s.want_mcp_plan = true
+                    s.mcp_planning = true
+                }
+            }
+        }
+        .McpStop => {
+            if s.mcp_modal_open && !s.mcp_busy {
+                let is_orphan = match mcp_modal_entry(s) {
+                    .Some(e) => e.status == curfew.model.MV_ORPHANED,
+                    .None => false,
+                }
+                if is_orphan {
+                    s.mcp_modal_stop = !s.mcp_modal_stop
+                    s.mcp_done = false
+                    s.mcp_modal_sig = "".clone()
+                    s.want_mcp_plan = true
+                    s.mcp_planning = true
+                }
+            }
+        }
+        .McpConfirm => {
+            if s.mcp_modal_open && s.mcp_action_doc.ok && !s.mcp_action_doc.refused && s.mcp_action_doc.action != ""
+                && !s.mcp_planning && !s.mcp_busy && !s.mcp_done && !s.mcp_from_fixture
+                && s.mcp_modal_sig != "" && s.mcp_modal_sig == mcp_modal_sig_of(s) {
+                s.mcp_busy = true
+                s.want_mcp_apply = true
+                s.mcp_planning = false
+            }
+        }
+        .OpenMcpInProcesses => {
+            if s.mcp_loaded {
+                let filtered = mcp_filtered(s)
+                let sel = selected_index(s.selected_mcp, filtered.len())
+                if sel < filtered.len() {
+                    let e = s.mcp_doc.servers[filtered[sel]].clone()
+                    let allp = proc_indices(s.report, 0u64, "".clone())
+                    let pid = if e.pids.len() > 0u64 { e.pids[0] } else { 0u32 }
+                    let found = false
+                    for i in 0..allp.len() {
+                        if !found {
+                            let it = s.report.items[allp[i]]
+                            match it.evidence.pid {
+                                .Some(p) => if p == pid && pid > 0u32 { s.selected_proc = i; found = true },
+                                .None => (),
+                            }
+                        }
+                    }
+                    s.proc_filter = 0u64
+                    s.proc_session = "".clone()
+                    s.view = .Processes
+                    s.palette_open = false
+                }
+            }
+        }
+        .RevealStartup => {
+            if s.startup_loaded {
+                let filtered = startup_filtered(s)
+                let sel = selected_index(s.selected_startup, filtered.len())
+                if sel < filtered.len() {
+                    let it = s.startup_doc.items[filtered[sel]].clone()
+                    s.open_paths = Vec.new<str>()
+                    if it.plist_path.len() > 0u64 {
+                        s.open_paths.push(it.plist_path.clone())
+                        s.open_kind = 1u64
+                        s.open_note = "revealing ${pretty_rel(it.plist_path.clone(), s.startup_doc.home.clone())}".clone()
+                        s.want_open = true
+                    } else {
+                        s.open_note = "no plist path for this login item (System Events does not report a path)".clone()
+                    }
+                }
+            }
+        }
+        .OpenSettings => {
+            let url = s.startup_doc.btm.settings_url.clone()
+            s.open_paths = Vec.new<str>()
+            if url.starts_with("x-apple.systempreferences:") {
+                s.open_paths.push(url.clone())
+                s.open_kind = 2u64
+                s.open_note = "opening System Settings → General → Login Items".clone()
+                s.want_open = true
+            } else {
+                s.open_note = "no Login Items settings deep link reported (${s.startup_doc.btm.reason})".clone()
+            }
+        }
+        .RevealMcpConfigs => {
+            if s.mcp_loaded {
+                let filtered = mcp_filtered(s)
+                let sel = selected_index(s.selected_mcp, filtered.len())
+                if sel < filtered.len() {
+                    let e = s.mcp_doc.servers[filtered[sel]].clone()
+                    s.open_paths = Vec.new<str>()
+                    for r in e.config_refs.clone() {
+                        if !str_in(s.open_paths.clone(), r.path.clone()) { s.open_paths.push(r.path.clone()) }
+                    }
+                    if s.open_paths.len() > 0u64 {
+                        s.open_kind = 3u64
+                        s.open_note = "revealing ${s.open_paths.len()} config path(s)".clone()
+                        s.want_open = true
+                    } else {
+                        s.open_note = "no editable config path for this server (observed only or app-managed)".clone()
+                    }
+                }
             }
         }
     }

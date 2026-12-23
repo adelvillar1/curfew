@@ -1,0 +1,315 @@
+/// N4 data loading and between-turn executor for Startup + MCP views.
+/// Read-only inventory (fixtures for QA; live `collect_startup` / `collect_mcp` in the
+/// real app). Previews go through the N1/N3 exec planners (the safety gate); apply
+/// calls the live exec apply only outside fixture mode so QA/captures never mutate
+/// launchd, System Events, harness configs or signals any process.
+namespace curfew.app
+
+fn replace_all(s: str, needle: str, repl: str) -> str {
+    if needle.len() == 0u64 { return s.clone() }
+    let out = ""
+    let pos = 0u64
+    loop {
+        if pos > s.len() { break }
+        match std.text.find_sub_in(s, pos, s.len(), needle) {
+            .Some(at) => {
+                out = "${out}${s[pos..at]}${repl}"
+                pos = at + needle.len()
+            }
+            .None => {
+                out = "${out}${s[pos..s.len()]}"
+                break
+            }
+        }
+    }
+    out
+}
+
+fn read_opt(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+pub fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+}
+
+/// QA fixture home capture (N4): the fixture ps/launchctl/meta/exists texts with the
+/// fixture home prefix rewritten to `qa_home`, read through the N2 config readers with
+/// the explicit exists list. No subprocess, no host path, nothing written.
+fn qa_mcp_home_capture(s: State) -> Option<curfew.model.McpCapture> needs { std.sys.Fs } {
+    let home = s.qa_mcp_home.clone()
+    if home.len() == 0u64 { return .None }
+    let dir = s.mcp_fixture_dir.clone()
+    if dir.len() == 0u64 { return .None }
+    let meta = read_opt("${dir}/meta.txt".clone())
+    let fixture_home = "/Users/owner".clone()
+    let uid = 501u32
+    let host = "curfew-fixture-mac".clone()
+    let captured_at = 1797940800u64
+    for line in meta.lines() {
+        let l = line.trim().clone()
+        if !l.contains("=") { continue }
+        let parts = l.split("=")
+        if parts.len() < 2u64 { continue }
+        let k = parts[0].trim().clone()
+        let v = parts[1].trim().clone()
+        if k == "home" { fixture_home = v.clone() }
+    }
+    let ps = replace_all(read_opt("${dir}/ps.txt".clone()), fixture_home.clone(), home.clone())
+    let lc = read_opt("${dir}/launchctl_list.txt".clone())
+    let exists_text = read_opt("${dir}/exists.txt".clone())
+    let exists = Vec.new<str>()
+    for line in exists_text.lines() {
+        let t = line.trim()
+        if t.len() > 0u64 { exists.push(replace_all(t.clone(), fixture_home.clone(), home.clone())) }
+    }
+    .Some(curfew.scan.collect_mcp_fixture_home(home.clone(), exists, home.clone(), uid, captured_at, host, ps, lc))
+}
+
+fn load_startup(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if s.startup_fixture_dir != "" {
+        let cap = curfew.scan.collect_startup_fixture(s.startup_fixture_dir.clone())
+        s.startup_doc = curfew.model.startup_doc(cap, "all".clone())
+        s.startup_from_fixture = true
+    } else if s.fixture {
+        let cap = curfew.model.StartupCapture {}
+        cap.notes.push("no startup fixture dir: set CURFEW_STARTUP_FIXTURES or point CURFEW_FIXTURES at the fixtures directory (run from the repo root)".clone())
+        s.startup_doc = curfew.model.startup_doc(cap, "all".clone())
+        s.startup_from_fixture = true
+    } else {
+        let cap = curfew.scan.collect_startup(s.store_override.clone())
+        s.startup_doc = curfew.model.startup_doc(cap, "all".clone())
+        s.startup_from_fixture = false
+    }
+    s.startup_loaded = true
+    if s.selected_startup >= s.startup_doc.items.len() { s.selected_startup = 0u64 }
+}
+
+fn load_mcp(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.FsSys } {
+    if s.mcp_fixture_dir != "" {
+        if s.qa_mcp_home != "" {
+            match qa_mcp_home_capture(s) {
+                .Some(cap) => {
+                    s.mcp_cap = cap.clone()
+                    s.mcp_doc = curfew.model.mcp_doc(cap, "all".clone())
+                }
+                .None => {
+                    let cap = curfew.scan.collect_mcp_fixture(s.mcp_fixture_dir.clone())
+                    s.mcp_cap = cap.clone()
+                    s.mcp_doc = curfew.model.mcp_doc(cap, "all".clone())
+                }
+            }
+        } else {
+            let cap = curfew.scan.collect_mcp_fixture(s.mcp_fixture_dir.clone())
+            s.mcp_cap = cap.clone()
+            s.mcp_doc = curfew.model.mcp_doc(cap, "all".clone())
+        }
+        s.mcp_from_fixture = true
+    } else if s.fixture {
+        let cap = curfew.model.McpCapture {}
+        cap.notes.push("no MCP fixture dir: set CURFEW_MCP_FIXTURES or point CURFEW_FIXTURES at the fixtures directory (run from the repo root)".clone())
+        s.mcp_cap = cap.clone()
+        s.mcp_doc = curfew.model.mcp_doc(cap, "all".clone())
+        s.mcp_from_fixture = true
+    } else {
+        let cap = curfew.scan.collect_mcp(s.store_override.clone())
+        s.mcp_cap = cap.clone()
+        s.mcp_doc = curfew.model.mcp_doc(cap, "all".clone())
+        s.mcp_from_fixture = false
+    }
+    s.mcp_loaded = true
+    if s.selected_mcp >= s.mcp_doc.servers.len() { s.selected_mcp = 0u64 }
+}
+
+/// Load both inventories (once per scan). In QA mode (`CURFEW_FIXTURES` + `CURFEW_STORE`)
+/// apply the QA selection/modal script once: CURFEW_QA_TARGET selects a row and
+/// CURFEW_QA_MODAL (`startup-disable|startup-enable|startup-quarantine|startup-login-remove|
+/// mcp-uninstall`, plus CURFEW_QA_FROM / CURFEW_QA_INSTALL_QUARANTINE / CURFEW_QA_STOP)
+/// opens the preview modal without any click. Never mutates anything.
+pub fn load_views(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.FsSys } {
+    s.want_views_load = false
+    load_startup(mut s)
+    load_mcp(mut s)
+    s.views_loaded = true
+    if s.qa_mode && !s.qa_views_applied { apply_qa_views(mut s) }
+}
+
+fn apply_qa_views(mut s: State) {
+    s.qa_views_applied = true
+    let target = s.qa_target.clone()
+    if target == "" { return }
+    // select the target row in Startup and/or MCP (by label/name)
+    let sf = startup_filtered(s)
+    let sfound = false
+    for i in 0..sf.len() {
+        if !sfound {
+            let it = s.startup_doc.items[sf[i]].clone()
+            if it.label == target || it.name == target || startup_target_of(it) == target {
+                s.selected_startup = i
+                sfound = true
+            }
+        }
+    }
+    let mf = mcp_filtered(s)
+    let mfound = false
+    for i in 0..mf.len() {
+        if !mfound {
+            if s.mcp_doc.servers[mf[i]].name == target {
+                s.selected_mcp = i
+                mfound = true
+            }
+        }
+    }
+    // MCP uninstall modal
+    if s.qa_modal == "mcp-uninstall" {
+        let e_opt: Option<curfew.model.McpServerEntry> = mcp_server_by_name(s.mcp_doc.clone(), target.clone())
+        match e_opt {
+            .Some(e) => {
+                open_mcp_ask(mut s, e)
+                if s.qa_from.len() > 0u64 {
+                    s.mcp_modal_from = s.qa_from.clone()
+                    s.mcp_modal_all = false
+                }
+                s.mcp_modal_install = s.qa_install
+                s.mcp_modal_stop = s.qa_stop
+                s.mcp_modal_sig = "".clone()
+                s.mcp_planning = true
+                s.want_mcp_plan = true
+            }
+            .None => ()
+        }
+        return
+    }
+    if s.qa_modal.starts_with("startup-") {
+        let code = if s.qa_modal == "startup-enable" { 1u64 }
+            else if s.qa_modal == "startup-quarantine" { 2u64 }
+            else if s.qa_modal == "startup-login-remove" { 3u64 }
+            else { 0u64 }
+        let it_opt = startup_item_by_target(s.startup_doc.clone(), target.clone())
+        match it_opt {
+            .Some(it) => open_startup_ask(mut s, code, startup_target_of(it)),
+            .None => (),
+        }
+    }
+}
+
+fn mcp_server_by_name(doc: curfew.model.McpDoc, name: str) -> Option<curfew.model.McpServerEntry> {
+    for e in doc.servers {
+        if e.name == name { return .Some(e.clone()) }
+    }
+    .None
+}
+
+fn startup_item_by_target(doc: curfew.model.StartupDoc, target: str) -> Option<curfew.model.StartupItem> {
+    for it in doc.items.clone() {
+        if it.label == target || it.name == target || startup_target_of(it) == target { return .Some(it.clone()) }
+    }
+    .None
+}
+
+/// Compute the exact N1 Startup preview (between turns). Fixture mode uses the pure
+/// `startup_preview_from_item` (same guards/plan builder, no tool call); live mode calls
+/// `startup_plan` with the live runner.
+pub fn do_startup_plan(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    s.want_startup_plan = false
+    let act = startup_act_of(s.startup_ask_act)
+    let target = s.startup_ask_target.clone()
+    if s.startup_from_fixture {
+        match startup_item_by_target(s.startup_doc.clone(), target.clone()) {
+            .Some(it) => {
+                s.startup_action_doc = curfew.exec.startup_preview_from_item(s.store.clone(), s.startup_doc.uid, act, it)
+            }
+            .None => {
+                s.startup_action_doc = curfew.exec.StartupActionDoc {}
+                s.open_note = "QA fixture preview: no startup item '${target}' in the fixture inventory".clone()
+            }
+        }
+        s.startup_planning = false
+        s.startup_done = false
+        return
+    }
+    let d = provide { curfew.exec.LiveStartupTools } {
+        curfew.exec.startup_plan(s.ctx.clone(), s.store.clone(), s.startup_doc.uid, act, target.clone(), curfew.exec.startup_default_roots())
+    }
+    s.startup_action_doc = d
+    s.startup_planning = false
+    s.startup_done = false
+}
+
+/// Apply the previewed Startup action (live mode only; fixture mode never gets here).
+pub fn do_startup_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    s.want_startup_apply = false
+    if s.startup_from_fixture || s.startup_action_doc.refused || !s.startup_action_doc.ok || s.startup_action_doc.commands.len() == 0u64 {
+        s.startup_busy = false
+        s.startup_planning = false
+        return
+    }
+    let act = startup_act_of(s.startup_ask_act)
+    let target = s.startup_ask_target.clone()
+    let d = provide { curfew.exec.LiveStartupTools } {
+        curfew.exec.startup_apply(s.ctx.clone(), s.store.clone(), s.startup_doc.uid, act, target.clone(), curfew.exec.startup_default_roots())
+    }
+    log("curfew: startup ${d.action} ${target} -> ${d.result} verified=${d.verified} qid=${d.qid}\n")
+    s.startup_action_doc = d
+    s.startup_busy = false
+    s.startup_done = true
+    s.startup_planning = false
+    s.want_store_load = true
+    s.want_views_load = true
+}
+
+/// Compute the exact N3 MCP uninstall preview for the modal's current selection.
+pub fn do_mcp_plan(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    s.want_mcp_plan = false
+    let sig = mcp_modal_sig_of(s)
+    let req = mcp_modal_req(s)
+    let d = curfew.exec.mcp_uninstall_plan(s.mcp_cap.clone(), s.store.clone(), req)
+    s.mcp_action_doc = d
+    s.mcp_modal_sig = sig
+    s.mcp_planning = false
+    s.mcp_done = false
+}
+
+/// Apply the previewed MCP uninstall (live mode only; fixture mode never gets here).
+pub fn do_mcp_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.sys.Stdio } {
+    s.want_mcp_apply = false
+    if s.mcp_from_fixture || s.mcp_action_doc.refused || !s.mcp_action_doc.ok {
+        s.mcp_busy = false
+        s.mcp_planning = false
+        return
+    }
+    let req = mcp_modal_req(s)
+    let d = provide { curfew.exec.LiveMcpTools } {
+        curfew.exec.mcp_uninstall_apply(s.mcp_cap.clone(), s.store.clone(), req)
+    }
+    log("curfew: mcp uninstall ${d.server} -> ${d.result} verified=${d.verified} qid=${d.qid}\n")
+    s.mcp_action_doc = d
+    s.mcp_busy = false
+    s.mcp_done = true
+    s.mcp_planning = false
+    s.want_store_load = true
+    s.want_views_load = true
+}
+
+/// Reveal a plist / config in Finder or open the Login Items settings deep link with
+/// `/usr/bin/open` (bounded 3 s). Never runs in fixture/QA mode: the note says so and
+/// no Finder/Settings window opens during captures.
+pub fn do_open(mut s: State) needs { std.sys.Process, std.sys.Clock } {
+    s.want_open = false
+    if s.open_paths.len() == 0u64 { return }
+    if s.fixture || s.qa_mode {
+        s.open_note = "${s.open_note} — fixture/QA mode: open suppressed (no Finder or Settings window)".clone()
+        return
+    }
+    for p in s.open_paths.clone() {
+        let cmd = std.sys.command("/usr/bin/open".clone())
+        if s.open_kind != 2u64 { std.sys.arg(mut cmd, "-R".clone()) }
+        std.sys.arg(mut cmd, p.clone())
+        std.sys.timeout(mut cmd, 3000000000u64)
+        let ok = try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { s.open_note = "${s.open_note} — open failed for ${p}".clone() }
+    }
+}
