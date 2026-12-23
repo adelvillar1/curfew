@@ -284,7 +284,7 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
                 }
             }
             v.row("tleg", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 15.0, top: 4.0, right: 15.0, bottom: 4.0 } }) { mut v =>
-                v.text("l", "○ root   ● child   size = RSS   dashed = parent gone", sk.tiny_muted)
+                v.text("l", "○ root   ● child   size = RSS   rust ring = parent gone", sk.tiny_muted)
             }
         }
         hairline(mut v, "thr", p)
@@ -600,7 +600,7 @@ fn proc_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Ve
                 }
                 sec_label(mut v, sk, p, if it.verdict is .ClearNow { "Action" } else { "Why no action" })
                 let act = if it.verdict is .ClearNow && it.action is .Reap {
-                    "Reap… re-checks pid, start time and command before signalling. Available in M4.".clone()
+                    "Reap… re-checks pid, start time, command hash and uid immediately before signalling. Select it, then preview and confirm the exact plan in Sweep.".clone()
                 } else {
                     "Protected — not offered for action. ${it.rule}"
                 }
