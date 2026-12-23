@@ -1118,3 +1118,21 @@ Captures: `~/.hermes/profiles/builder/cache/scratch/m5b1/m5b1-{sessions,overview
 - KI-48: `why --pid <QA tail>` after root exit returned exit 2 in the capture while scan/app showed the Observed orphan candidate; why's light collector witness join for a witness-only orphan not confirmed — investigate M5b2.
 - `witness --interval` loop/signal stop not e2e-exercised (once twice only); retention prune/cap now covered by unit test, cap path still not.
 - No M5b2 packaging/docs/close-out; no real-machine store writes; no root/network/Jev; no contract/mockup edits.
+
+**M5b2a final packaging — 2026-12-23 — commit `10c141b`; base `7284e72`. Plan stays `status: active` (docs/close-out M5b2b pending).**
+
+### 1. What shipped
+
+- `scripts/package-app.sh` — builds `curfew.app.main` → `build/curfew-ui`, assembles `build/Curfew.app` (binary + `Curfew.icns` + `Info.plist`), ad-hoc codesign + strict verify; `--install` copies to `~/Applications/Curfew.app` and refuses to replace the legacy `dev.curfew.menubar` bundle.
+- `scripts/Info.plist` template (`dev.curfew.app`, `Curfew`, 2.0.0, LSMinimumSystemVersion 14.0, icon, high-res), `scripts/make-icon.py` + `scripts/Curfew.icns` (51,151 B, sha256 2a784c78…1240, reproducible).
+- **Legacy app (KI-1):** moved, not deleted: `~/Applications/Curfew.app` → `~/Applications/Curfew-legacy-0.2.1.app`; verified mtime Nov 30 09:53, bundle id `dev.curfew.menubar`, 0.2.1, `CurfewRepoPath=~/Projects/dev-mode`, executable sha256 f7e3d0f7…50ae, arm64, codesign valid. M0 `Curfew-v2-spike.app` untouched.
+- **v2 install/launch:** `sh scripts/package-app.sh` → build/Curfew.app valid; `--install` → `~/Applications/Curfew.app`, binary sha256 715520d8…c0fc; `open -n` → pid 81161 **uid 501** (no root), window 1280×880 `Curfew — residue`; capture `~/.hermes/profiles/builder/cache/scratch/m5b2a/pkg-launch-overview.png` vision-read: loaded Overview, rail Processes 806 · Ports 37 · Disk 108.7 GB · Sessions 4 trees · Apps 108, Witness not started, Last scan 12:53 · 9164 ms, 73 unreadable paths warning, 4-tile atlas, 3 session trees, Start-here rows, no clipping/overlap/blank rows; quit cleanly. Real launch wrote `~/Library/Application Support/Curfew/scan-cache.json` (135,370 B, Dec 23 06:54; KI-13 path).
+- **KI-48 root-caused (no code change):** the M5b1 exit 2 was a QA-script ordering artifact (capture killed the tail before `why --pid` ran). Verified with TempDir HOME + real sampler: root 86165 codex → tail 86166; sample1 7 roots/30 tracked/0 orphans; after root kill sample2 6 roots/29 tracked/1 orphan; `why --pid 86166` (HOME=TempDir) exit 1, Context verdict Review, note `witness observed: root pid 86165 (codex) exited · 2 sample(s)`; same pid with real HOME (no ledger) → `proc.candidate_no_evidence` (never fabricated); scan sees `proc:86166 Review Inspect orphan Observed`.
+- **KI-46 update:** root noise reproduced (Hermes osascript 87719, bare omp 41845/20757, witness's own ps helper); QA roots under `~/.hermes/...` are classified hermes first and claimed by the live Hermes root — QA roots must live outside `~/.hermes` (e.g. `/tmp`).
+- **Tests:** 101 pass unchanged (no .blood changed in this run).
+
+### 2. Open
+
+- KI-47 open: `curfew scan` still has no `--store`/witness-dir override; workaround `HOME=<TempDir>`; design noted in KI-47.
+- KI-49: `scripts/package-app.sh --install` replaces an existing `dev.curfew.app` install (moves it to `build/Curfew-prev.app`) by design; legacy is refused — document in TECHNICAL/packaging docs (M5b2b).
+- Docs (DESIGN, FUNCTIONAL, TECHNICAL, feature doc), plan status close-out and reviewer remain M5b2b.
