@@ -1,0 +1,160 @@
+/// Port rules (spec §3.2): launchd socket-activated jobs, dead jobs, unowned.
+namespace curfew.model
+
+fn port_evidence(pf: PortFact, pid: Option<u32>, source: Source, note: str, warnings: Vec<Warning>, extra: Evidence) -> Evidence {
+    Evidence {
+        pid,
+        ports: [pf.port],
+        launchd_label: extra.launchd_label.clone(),
+        start_time: extra.start_time,
+        cmdline: extra.cmdline.clone(),
+        cwd: extra.cwd.clone(),
+        uid: extra.uid,
+        ppid: extra.ppid,
+        source: source.clone(),
+        why_exists: extra.why_exists.clone(),
+        parent_exited: extra.parent_exited,
+        warnings: warnings.clone(),
+        file_holders: [],
+        note: note.clone(),
+        ..Evidence { source: unknown_source("") }
+    }
+}
+
+fn socket_source(pf: PortFact, job: SocketJobFact) -> Source {
+    let details = Map.new<str, str>()
+    details.insert("label", job.label.clone())
+    details.insert("plist", job.plist.clone())
+    details.insert("program", job.program.clone())
+    details.insert("socket", "port ${pf.port}".clone())
+    Source {
+        kind: .Launchd,
+        name: job.label.clone(),
+        description: "socket-activated launchd job",
+        unit_file: if job.plist == "" { .None } else { .Some(job.plist.clone()) },
+        logs: .None,
+        details,
+    }
+}
+
+pub fn port_item(pf: PortFact, procs: [ProcFact], ctx: ScanContext) -> ResidueItem {
+    let base_note = ""
+    let title = "port ${pf.port} (${pf.address})"
+    let warnings = Vec.new<Warning>()
+
+    // A port owned by a dead launchd job's executable is a defect: Review.
+    if pf.dead_label is .Some(label) {
+        let source = Source {
+            kind: .Launchd, name: label.clone(), description: "launchd job is loaded but not running",
+            details: Map.new<str, str>(),
+        }
+        let w = Vec.new<Warning>()
+        if is_public_addr(pf.address) {
+            w.push(Warning { code: W_PUBLIC_BIND.clone(), text: "listens on a public address (${pf.address}:${pf.port})" })
+        }
+        let ev = port_evidence(pf.clone(), pf.pid, source, "dead launchd job: ${label}", w,
+            Evidence { source: unknown_source("") })
+        return ResidueItem {
+            id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+            verdict: .Review, action: .Inspect, origin: "launchd-dead-job",
+            confidence: .Logged, evidence: ev, rule: "port.dead_job", restore: "",
+        }
+    }
+
+    match pf.pid {
+        .None => {
+            let source = unknown_source("no process owns this listening socket (gap, never hidden)")
+            let ev = port_evidence(pf.clone(), .None, source, "owner pid absent from process table; gap", warnings,
+                Evidence { source: unknown_source("") })
+            ResidueItem {
+                id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+                verdict: .Review, action: .Inspect, origin: "unowned",
+                confidence: .Unknown, evidence: ev, rule: "port.unowned", restore: "",
+            }
+        }
+        .Some(pid) => {
+            if pid == 1u32 {
+                // launchd owns the socket: resolve socket-activated job when exactly one claims it.
+                if pf.socket_jobs.len() == 1u64 {
+                    let job = pf.socket_jobs[0].clone()
+                    let source = socket_source(pf.clone(), job.clone())
+                    let note = "Sockets: port ${pf.port} (launchd starts ${job.program} on a connection)"
+                    let w = Vec.new<Warning>()
+                    if is_public_addr(pf.address) {
+                        w.push(Warning { code: W_PUBLIC_BIND.clone(), text: "listens on a public address (${pf.address}:${pf.port})" })
+                    }
+                    let ev = port_evidence(pf.clone(), .Some(1u32), source, note, w,
+                        Evidence { launchd_label: .Some(job.label.clone()), source: unknown_source("") })
+                    return ResidueItem {
+                        id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+                        verdict: .Keep, action: .Inspect, origin: "launchd",
+                        confidence: .Logged, evidence: ev, rule: "port.socket_job",
+                        restore: "",
+                    }
+                }
+                if pf.socket_jobs.len() >= 2u64 {
+                    let w = Vec.new<Warning>()
+                    if is_public_addr(pf.address) {
+                        w.push(Warning { code: W_PUBLIC_BIND.clone(), text: "listens on a public address (${pf.address}:${pf.port})" })
+                    }
+                    let source = Source {
+                        kind: .Launchd, name: "launchd",
+                        description: "ambiguous: ${pf.socket_jobs.len()} jobs claim port ${pf.port}; stays launchd",
+                        details: Map.new<str, str>(),
+                    }
+                    let ev = port_evidence(pf.clone(), .Some(1u32), source, "ambiguous socket job: stays launchd", w,
+                        Evidence { source: unknown_source("") })
+                    return ResidueItem {
+                        id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+                        verdict: .Keep, action: .Inspect, origin: "launchd",
+                        confidence: .Inferred, evidence: ev, rule: "port.socket_job_ambiguous",
+                        restore: "",
+                    }
+                }
+                let source = Source {
+                    kind: .Launchd, name: "launchd", description: "launchd owns this listening socket",
+                    details: Map.new<str, str>(),
+                }
+                let ev = port_evidence(pf.clone(), .Some(1u32), source, "socket held by launchd; no socket-activated job claims it",
+                    warnings, Evidence { source: unknown_source("") })
+                return ResidueItem {
+                    id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+                    verdict: .Keep, action: .Inspect, origin: "launchd", confidence: .Logged,
+                    evidence: ev, rule: "port.launchd", restore: "",
+                }
+            }
+            let owner = find_proc(procs, pid)
+            match owner {
+                .None => {
+                    let source = unknown_source("owner pid ${pid} is not present in the process table")
+                    let ev = port_evidence(pf.clone(), .Some(pid), source, "owner pid ${pid} missing; gap", warnings,
+                        Evidence { source: unknown_source("") })
+                    ResidueItem {
+                        id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: 0,
+                        verdict: .Review, action: .Inspect, origin: "missing-owner",
+                        confidence: .Unknown, evidence: ev, rule: "port.missing_owner",
+                        restore: "",
+                    }
+                }
+                .Some(p) => {
+                    let d = decide_process(p.clone(), procs, [pf.clone()], ctx)
+                    let ev = d.evidence.clone()
+                    ev.ports = [pf.port]
+                    let rule = if d.verdict is .ClearNow {
+                        "port.orphan_clear"
+                    } else if d.verdict is .Review {
+                        "port.orphan_review"
+                    } else {
+                        "port.owner_keep"
+                    }
+                    ev.note = if ev.note == "" { base_note } else { ev.note.clone() }
+                    ResidueItem {
+                        id: "port:${pf.port}", category: .Port, title, bytes: 0, age_secs: p.age_secs,
+                        verdict: d.verdict, action: d.action, origin: d.origin, confidence: d.confidence,
+                        evidence: ev, rule, restore: "",
+                    }
+                }
+            }
+        }
+    }
+}

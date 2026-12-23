@@ -1,0 +1,238 @@
+/// Disk verdict rules, protected set, path safety, worktrees, sessions, totals.
+namespace curfew.tests
+
+test "temp scratch precedence: >48 h + no owner is Clear now, beating Regenerable" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let temp_uv = need_item(r.clone(), "disk-temp-uv")?
+        assert temp_uv.verdict is .ClearNow
+        assert temp_uv.action is .Reclaim
+        assert temp_uv.rule == "disk.temp_precedence"
+        assert temp_uv.restore == "deletion is permanent"
+
+        let temp_tsx = need_item(r.clone(), "disk-tmp-tsx")?
+        assert temp_tsx.verdict is .ClearNow && temp_tsx.rule == "disk.temp_precedence"
+
+        let boundary = need_item(r.clone(), "disk-tmp-boundary")?
+        assert boundary.verdict is .Keep && boundary.rule == "disk.temp_recent"
+
+        let young = need_item(r.clone(), "disk-tmp-young")?
+        assert young.verdict is .Keep && young.rule == "disk.temp_recent"
+
+        let owned = need_item(r.clone(), "disk-tmp-owned")?
+        assert owned.verdict is .Keep && owned.rule == "disk.live_owner"
+    }
+}
+
+test "disk verdicts: regenerable, disposable, build, worktree, session history, unlabeled" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let uv = need_item(r.clone(), "disk-uv")?
+        assert uv.verdict is .Regenerable && uv.rule == "disk.regenerable"
+        assert uv.restore.contains("re-download uv wheels")
+
+        let hf = need_item(r.clone(), "disk-hf")?
+        assert hf.verdict is .Regenerable && hf.restore.contains("re-download")
+
+        let sccache = need_item(r.clone(), "disk-sccache")?
+        assert sccache.verdict is .Regenerable
+
+        let compile = need_item(r.clone(), "disk-node-compile")?
+        assert compile.verdict is .ClearNow && compile.rule == "disk.disposable"
+
+        let dsh = need_item(r.clone(), "disk-dsh-ws")?
+        assert dsh.verdict is .ClearNow && dsh.rule == "disk.disposable"
+
+        let stale = need_item(r.clone(), "disk-build-stale")?
+        assert stale.verdict is .Review && stale.rule == "disk.build_stale"
+        assert stale.action is .Quarantine
+        assert stale.restore.contains("quarantine")
+
+        let warm = need_item(r.clone(), "disk-build-warm")?
+        assert warm.verdict is .Keep && warm.rule == "disk.build_warm"
+
+        let dirty = need_item(r.clone(), "disk-worktree-dirty")?
+        assert dirty.verdict is .Review && dirty.rule == "disk.worktree_dirty"
+        assert dirty.action is .Inspect
+
+        let codex = need_item(r.clone(), "disk-codex-sessions")?
+        assert codex.verdict is .Review && codex.rule == "disk.session_history"
+
+        let opencode = need_item(r.clone(), "disk-opencode")?
+        assert opencode.verdict is .Review && opencode.rule == "disk.session_history"
+
+        let unlabeled = need_item(r.clone(), "disk-unlabeled")?
+        assert unlabeled.verdict is .Review && unlabeled.rule == "disk.unlabeled_cache"
+
+        let keep_other = need_item(r.clone(), "disk-keep-other")?
+        assert keep_other.verdict is .Keep && keep_other.rule == "disk.keep"
+
+        // Every regenerable/review row states its rule and rebuild/restore cost.
+        for it in r.items {
+            if it.category is .Disk && (it.verdict is .Regenerable || it.verdict is .Review) {
+                assert it.rule.len() > 0u64
+                assert it.restore.len() > 0u64
+            }
+        }
+    }
+}
+
+test "protected set refusals (C2): hermes, Curfew store, system, app bundle, git, cwd, remote, live-held" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+        let ctx = base_ctx()
+
+        let hermes = need_item(r.clone(), "disk-hermes")?
+        assert hermes.verdict is .Keep && hermes.rule == "disk.protected:hermes-protected"
+        assert hermes.bytes == 0u64
+        assert !curfew.model.is_selectable(hermes, [], ctx)
+
+        let hermes_log = need_item(r.clone(), "disk-hermes-log")?
+        assert hermes_log.verdict is .Keep && hermes_log.rule == "disk.protected:hermes-protected"
+
+        let store = need_item(r.clone(), "disk-curfew-store")?
+        assert store.verdict is .Keep && store.rule == "disk.protected:curfew-store"
+
+        let sys = need_item(r.clone(), "disk-system")?
+        assert sys.verdict is .Keep && sys.rule == "disk.protected:system-path"
+
+        let usr = need_item(r.clone(), "disk-usr")?
+        assert usr.verdict is .Keep && usr.rule == "disk.protected:system-path"
+
+        let bundle = need_item(r.clone(), "disk-app-bundle")?
+        assert bundle.verdict is .Keep && bundle.rule == "disk.protected:app-bundle"
+
+        let git = need_item(r.clone(), "disk-git")?
+        assert git.verdict is .Keep && git.rule == "disk.protected:git"
+
+        let cwd = need_item(r.clone(), "disk-cwd")?
+        assert cwd.verdict is .Keep && cwd.rule == "disk.protected:current-session-cwd"
+
+        let ssh = need_item(r.clone(), "disk-ssh")?
+        assert ssh.verdict is .Keep && ssh.rule == "disk.protected:remote-access"
+
+        let held = need_item(r.clone(), "disk-live-held")?
+        assert held.verdict is .Keep && held.rule == "disk.protected:live-held"
+
+        let escape = need_item(r.clone(), "disk-symlink-escape")?
+        assert escape.verdict is .Keep
+        assert escape.rule == "disk.protected:hermes-protected"
+        assert !curfew.model.is_selectable(escape, [curfew.model.SymlinkFact { path: "/tmp/scratch-link", target: "/Users/owner/.hermes/cache" }], ctx)
+
+        // Protected refusals return a reason for every protected category.
+        assert curfew.model.disk_protected_reason("/Users/owner/.hermes/x", ctx, false, []) == "hermes-protected"
+        assert curfew.model.disk_protected_reason("/Users/owner/Library/Application Support/Curfew/v2/x", ctx, false, []) == "curfew-store"
+        assert curfew.model.disk_protected_reason("/System/Library/x", ctx, false, []) == "system-path"
+        assert curfew.model.disk_protected_reason("/usr/bin/x", ctx, false, []) == "system-path"
+        assert curfew.model.disk_protected_reason("/Applications/Blender.app/Contents/x", ctx, false, []) == "app-bundle"
+        assert curfew.model.disk_protected_reason("/Users/owner/Projects/app/.git/objects", ctx, false, []) == "git"
+        assert curfew.model.disk_protected_reason("/Users/owner/Projects/curfew/x", ctx, false, []) == "current-session-cwd"
+        assert curfew.model.disk_protected_reason("/Users/owner/.ssh/id_ed25519", ctx, false, []) == "remote-access"
+        assert curfew.model.disk_protected_reason("/Users/owner/.cache/uv/x", ctx, true, [4099]) == "live-held"
+    }
+}
+
+test "path safety: allowed roots, no dotdot, no symlink escape; selectable only when safe" {
+    let ctx = base_ctx()
+    assert curfew.model.path_is_safe("/tmp/x", ctx)
+    assert curfew.model.path_is_safe("/var/folders/ab/cd/T/x", ctx)
+    assert curfew.model.path_is_safe("/Users/owner/.cache/uv", ctx)
+    assert curfew.model.path_is_safe("/Users/owner/Library/Caches/foo", ctx)
+    assert curfew.model.path_is_safe("/Users/owner/Projects/app/.next", ctx)
+    assert !curfew.model.path_is_safe("/tmp/../etc/passwd", ctx)
+    assert !curfew.model.path_is_safe("/Users/owner/.cache/../.hermes/x", ctx)
+    assert !curfew.model.path_is_safe("/System/Library/x", ctx)
+    assert !curfew.model.path_is_safe("/usr/lib/x", ctx)
+    assert !curfew.model.path_is_safe("relative/path", ctx)
+    assert !curfew.model.path_is_safe("/Users/owner/.hermes/cache", ctx)
+    assert !curfew.model.path_is_safe("/Users/owner/Library/Application Support/Curfew/v2", ctx)
+    assert !curfew.model.path_is_safe("/etc/passwd", ctx)
+
+    // A clear-now item at a symlink that resolves to ~/.hermes is not selectable.
+    let fact = disk_fact("t", "/tmp/scratch-link", 1000, 300000, "uv-cache")
+    let symlinks = [curfew.model.SymlinkFact { path: "/tmp/scratch-link", target: "/Users/owner/.hermes/cache" }]
+    let it = curfew.model.disk_item(fact, symlinks, ctx)
+    assert !curfew.model.is_selectable(it, symlinks, ctx)
+
+    // A safe regenerable path is selectable.
+    let ok_fact = disk_fact("ok", "/Users/owner/.cache/uv", 1000, 300000, "uv-cache")
+    let ok_item = curfew.model.disk_item(ok_fact, [], ctx)
+    assert ok_item.verdict is .Regenerable
+    assert curfew.model.is_selectable(ok_item, [], ctx)
+
+    // A symlink to a safe root stays selectable.
+    let safe_link = disk_fact("sl", "/tmp/link", 1000, 300000, "uv-cache")
+    let safe_syms = [curfew.model.SymlinkFact { path: "/tmp/link", target: "/Users/owner/.cache/uv" }]
+    let sl_item = curfew.model.disk_item(safe_link, safe_syms, ctx)
+    assert sl_item.verdict is .Regenerable
+    assert curfew.model.is_selectable(sl_item, safe_syms, ctx)
+}
+
+test "worktrees and sessions: review vs keep, Hermes protected and never counted" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let dirty = need_item(r.clone(), "wt-dirty")?
+        assert dirty.verdict is .Review && dirty.rule == "worktree.dirty" && dirty.action is .Inspect
+        let merged = need_item(r.clone(), "wt-merged")?
+        assert merged.verdict is .Review && merged.rule == "worktree.merged"
+        let old = need_item(r.clone(), "wt-old")?
+        assert old.verdict is .Review && old.rule == "worktree.old"
+        let clean = need_item(r.clone(), "wt-clean")?
+        assert clean.verdict is .Keep && clean.rule == "worktree.clean"
+
+        let live = need_item(r.clone(), "sess-live-1")?
+        assert live.verdict is .Keep && live.rule == "session.live" && live.confidence is .Observed
+        let ended = need_item(r.clone(), "sess-ended-9")?
+        assert ended.verdict is .Review && ended.rule == "session.history"
+        let hermes = need_item(r.clone(), "sess-hermes")?
+        assert hermes.verdict is .Keep && hermes.rule == "session.hermes_protected"
+        assert hermes.bytes == 0u64
+        let omp = need_item(r.clone(), "sess-omp")?
+        assert omp.verdict is .Keep && omp.confidence is .Logged
+        let opencode = need_item(r.clone(), "sess-opencode")?
+        assert opencode.verdict is .Review && opencode.confidence is .Logged
+        let inferred = need_item(r.clone(), "sess-inferred")?
+        assert inferred.verdict is .Review && inferred.confidence is .Unknown
+    }
+}
+
+test "totals reconcile exactly with the items (C3)" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+        assert curfew.model.reconcile(r.clone())
+
+        let clear: u64 = 0
+        let regen: u64 = 0
+        let review: u64 = 0
+        let keep: u64 = 0
+        let procs: u64 = 0
+        let ports: u64 = 0
+        for it in r.items {
+            match it.verdict {
+                .ClearNow => clear += it.bytes,
+                .Regenerable => regen += it.bytes,
+                .Review => review += it.bytes,
+                .Keep => keep += it.bytes,
+            }
+            if it.category is .Process { procs += 1u64 }
+            if it.category is .Port { ports += 1u64 }
+        }
+        assert clear == r.totals.clear_now
+        assert regen == r.totals.regenerable
+        assert review == r.totals.review
+        assert keep == r.totals.keep
+        assert procs == r.totals.processes && procs == 29u64
+        assert ports == r.totals.ports && ports == 9u64
+        assert r.total == r.items.len() && r.total == 80u64
+        assert r.totals.apps == r.apps.len() && r.totals.apps == 6u64
+
+        // Hermes bytes never counted: the hermes disk item and session are 0.
+        let hermes = need_item(r.clone(), "disk-hermes")?
+        assert hermes.bytes == 0u64
+        let hermes_sess = need_item(r.clone(), "sess-hermes")?
+        assert hermes_sess.bytes == 0u64
+    }
+}

@@ -1,0 +1,18 @@
+/// Fixture corpus loader (M1). M2 replaces this with real collectors; the model
+/// and JSON contract stay the same.
+namespace curfew.cli.fixtures
+
+pub fn corpus_path(dir: str) -> str {
+    if dir.len() == 0 { return "fixtures/corpus.json" }
+    if dir.ends_with(".json") { return dir.clone() }
+    "${dir}/corpus.json"
+}
+
+pub fn load_file(path: str) -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text(path)?
+    std.json.decode<curfew.model.Corpus>(text)?
+}
+
+pub fn load(dir: str) -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    load_file(corpus_path(dir.clone()))?
+}

@@ -1,0 +1,418 @@
+/// Why-It-Exists chain, Source taxonomy, and review warnings.
+/// Parent start-time invariant, session-mismatch adoption, unreadable vs gone.
+namespace curfew.model
+
+pub struct ScanContext {
+    home: str = "/Users/owner"
+    caller_uid: u32 = 501
+    current_session_id: str = ""
+    current_cwd: str = ""
+    temp_root: str = "/var/folders/ab/cd/T"
+    curfew_ancestors: Vec<u32> = []
+    live_sessions: Vec<str> = []
+    ended_sessions: Vec<str> = []
+    captured_at: u64 = 0
+}
+
+pub fn context_of(meta: ScanMeta) -> ScanContext {
+    ScanContext {
+        home: meta.home.clone(),
+        caller_uid: meta.caller_uid,
+        current_session_id: meta.current_session_id.clone(),
+        current_cwd: meta.current_cwd.clone(),
+        temp_root: meta.temp_root.clone(),
+        curfew_ancestors: meta.curfew_ancestors.clone(),
+        live_sessions: meta.live_sessions.clone(),
+        ended_sessions: meta.ended_sessions.clone(),
+        captured_at: meta.captured_at,
+    }
+}
+
+pub struct Chain {
+    refs: Vec<ProcessRef> = []
+    parent_exited: bool = false
+    adopted: bool = false
+    unreadable: bool = false
+    note: str = ""
+}
+
+pub fn find_proc(procs: [ProcFact], pid: u32) -> Option<ProcFact> {
+    for p in procs {
+        if p.pid == pid { return .Some(p.clone()) }
+    }
+    .None
+}
+
+fn prepend_ref(refs: Vec<ProcessRef>, r: ProcessRef) -> Vec<ProcessRef> {
+    let out = Vec.new<ProcessRef>()
+    out.push(r.clone())
+    for x in refs { out.push(x.clone()) }
+    out
+}
+
+fn ref_of(p: ProcFact) -> ProcessRef {
+    ProcessRef {
+        pid: p.pid, ppid: p.ppid, command: p.command.clone(),
+        start_time: p.start_time, parent_exited: false, unreadable: false,
+    }
+}
+
+/// Walk pid -> ppid -> ... to the root, loop-protected.
+/// A parent must have started no later than its child; if the process now at
+/// ppid started after the child, its PID was recycled: stop and mark the break.
+/// A child in a different session from its parent was adopted after the original
+/// parent exited: stop and mark the break. A parent that exists but is unreadable
+/// is marked unreadable, not gone.
+pub fn walk_chain(procs: [ProcFact], target: ProcFact, ctx: ScanContext) -> Chain {
+    let refs = Vec.new<ProcessRef>()
+    refs.push(ref_of(target.clone()))
+    let parent_exited = false
+    let adopted = false
+    let unreadable = false
+    let note = ""
+    loop (cur: ProcFact = target.clone(), depth: u64 = 0) {
+        if depth >= 64u64 { break }
+        if cur.ppid == 0 || cur.ppid == cur.pid { break }
+        if cur.parent_unreadable {
+            let idx = refs.len() - 1
+            refs[idx].unreadable = true
+            unreadable = true
+            note = "parent unreadable (exists, not gone)"
+            break
+        }
+        let parent = find_proc(procs, cur.ppid)
+        match parent {
+            .None => {
+                let idx = refs.len() - 1
+                refs[idx].parent_exited = true
+                parent_exited = true
+                if cur.ppid == 1 {
+                    note = "adopted by init (original parent exited)"
+                } else {
+                    note = "original parent exited; parent pid absent"
+                }
+                break
+            }
+            .Some(p) => {
+                if p.start_time > cur.start_time {
+                    let idx = refs.len() - 1
+                    refs[idx].parent_exited = true
+                    parent_exited = true
+                    note = "pid recycled: parent started after child"
+                    break
+                }
+                if cur.session_id != "" && p.session_id != "" && cur.session_id != p.session_id {
+                    let idx = refs.len() - 1
+                    refs[idx].parent_exited = true
+                    parent_exited = true
+                    adopted = true
+                    note = "adopted after session mismatch (original parent exited)"
+                    break
+                }
+                refs = prepend_ref(refs, ref_of(p.clone()))
+                if p.pid == 1 { break }
+                continue(p, depth + 1u64)
+            }
+        }
+    }
+    Chain { refs, parent_exited, adopted, unreadable, note }
+}
+
+const SUPERVISOR_TOKENS: [str; 13] = [
+    "pm2", "supervisord", "supervisor", "gunicorn", "uwsgi", "s6",
+    "runsv", "runit", "openrc", "monit", "circus", "daemontools", "tini",
+]
+
+const SHELLS: [str; 7] = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh"]
+
+fn supervisor_name(cmd: str) -> str {
+    let base = basename(first_token(cmd))
+    for t in SUPERVISOR_TOKENS {
+        if base == t { return t.clone() }
+    }
+    if base == "forever" || base == "god" || base == "nssm" || base == "initctl" { return base }
+    ""
+}
+
+fn is_shell(base: str) -> bool {
+    for s in SHELLS {
+        if base == s { return true }
+    }
+    false
+}
+
+/// Nearest process in the chain (target included) whose command matches a predicate.
+fn chain_facts(procs: [ProcFact], refs: [ProcessRef]) -> Vec<ProcFact> {
+    let out = Vec.new<ProcFact>()
+    for r in refs {
+        match find_proc(procs, r.pid) {
+            .Some(p) => out.push(p),
+            .None => out.push(ProcFact {
+                pid: r.pid, ppid: r.ppid, command: r.command.clone(), start_time: r.start_time,
+            }),
+        }
+    }
+    out
+}
+
+fn detail_map(pairs: [(str, str)]) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    for (k, v) in pairs {
+        m.insert(k.clone(), v.clone())
+    }
+    m
+}
+
+fn launchd_domain(plist: Option<str>) -> str {
+    match plist {
+        .Some(path) => {
+            if path.contains("/LaunchDaemons/") { "LaunchDaemon" } else { "LaunchAgent" }
+        }
+        .None => "LaunchAgent",
+    }
+}
+
+/// Only one primary source is chosen. Precedence:
+/// launchd label -> supervisor -> ssh -> cron -> shell -> init -> unknown.
+/// Nothing explains it -> unknown with the reason, never a guess.
+pub fn resolve_source(target: ProcFact, refs: [ProcessRef], procs: [ProcFact], chain: Chain) -> Source {
+    if target.launchd_label is .Some(label) {
+        let plist = target.launchd_plist.clone()
+        let details = detail_map([
+            ("label", label.clone()),
+            ("plist", plist.clone() ?? "not reported"),
+            ("domain", launchd_domain(plist.clone())),
+            ("keep_alive", if target.launchd_keepalive { "true" } else { "false" }),
+            ("trigger", if target.launchd_trigger == "" { "RunAtLoad" } else { target.launchd_trigger.clone() }),
+        ])
+        return Source {
+            kind: .Launchd,
+            name: label.clone(),
+            description: "launchd job ${label}".clone(),
+            unit_file: plist,
+            logs: target.launchd_logs.clone(),
+            details,
+        }
+    }
+    let facts = chain_facts(procs, refs)
+    // supervisor
+    for p in facts {
+        let sup = supervisor_name(p.command.clone())
+        if sup != "" {
+            let details = detail_map([
+                ("manager", sup.clone()),
+                ("pid", "${p.pid}"),
+                ("logs", p.launchd_logs.clone() ?? "not reported"),
+            ])
+            return Source {
+                kind: .Supervisor,
+                name: sup.clone(),
+                description: "supervised by ${sup}",
+                details,
+            }
+        }
+    }
+    // ssh
+    let ssh_found = false
+    for p in facts {
+        let base = basename(first_token(p.command.clone()))
+        if base == "sshd" || base == "ssh" { ssh_found = true; break }
+    }
+    if ssh_found {
+        let remote = ""
+        let tty = ""
+        for p in facts {
+            if remote == "" && p.remote_addr != "" { remote = p.remote_addr.clone() }
+            if tty == "" && p.tty != "" { tty = p.tty.clone() }
+        }
+        let details = detail_map([
+            ("remote_ip", if remote == "" { "not reported" } else { remote.clone() }),
+            ("tty", if tty == "" { "not reported" } else { tty.clone() }),
+        ])
+        return Source {
+            kind: .Ssh,
+            name: "sshd",
+            description: "remote session via sshd",
+            details,
+        }
+    }
+    // cron
+    for p in facts {
+        if basename(first_token(p.command.clone())) == "cron" {
+            let details = detail_map([("schedule", "cron")])
+            return Source {
+                kind: .Cron,
+                name: "cron",
+                description: "scheduled by cron",
+                details,
+            }
+        }
+    }
+    // shell
+    for p in facts {
+        let base = basename(first_token(p.command.clone()))
+        if is_shell(base) {
+            let details = detail_map([
+                ("shell", base.clone()),
+                ("tty", if p.tty == "" { "not reported" } else { p.tty.clone() }),
+                ("session", if p.session_id == "" { "none" } else { p.session_id.clone() }),
+            ])
+            return Source {
+                kind: .Shell,
+                name: base.clone(),
+                description: "interactive shell ${base}",
+                details,
+            }
+        }
+    }
+    // adopted by init: parent is PID 1 (or adoption break) with no launchd label
+    if chain.adopted {
+        let details = detail_map([("why", "session-mismatch")])
+        return Source {
+            kind: .Init,
+            name: "init",
+            description: "adopted by init after original parent exited",
+            details,
+        }
+    }
+    if target.ppid == 1 && target.launchd_label is .None && !chain.unreadable {
+        let details = detail_map([("why", "parent-exited")])
+        return Source {
+            kind: .Init,
+            name: "init",
+            description: "adopted by init (original parent exited)",
+            details,
+        }
+    }
+    if chain.unreadable {
+        let details = detail_map([("why", "parent-unreadable")])
+        return Source {
+            kind: .Unknown,
+            name: "unknown",
+            description: "parent unreadable (permission or other user); chain cut",
+            details,
+        }
+    }
+    if chain.parent_exited {
+        let details = detail_map([("why", "parent-exited")])
+        return Source {
+            kind: .Unknown,
+            name: "unknown",
+            description: "chain cut: original parent exited and nothing explains this process",
+            details,
+        }
+    }
+    let details = detail_map([("why", "no-explaining-ancestor")])
+    Source {
+        kind: .Unknown,
+        name: "unknown",
+        description: "no explaining ancestor in the chain",
+        details,
+    }
+}
+
+pub const W_ZOMBIE: str = "zombie_or_stopped"
+pub const W_PUBLIC_BIND: str = "public_bind"
+pub const W_ROOT: str = "root"
+pub const W_HIGH_RSS: str = "high_rss"
+pub const W_HIGH_CPU: str = "high_cpu"
+pub const W_LONG_UPTIME: str = "long_uptime"
+pub const W_TEMP_CWD: str = "temp_cwd"
+pub const W_TEMP_EXE: str = "temp_exe"
+pub const W_DELETED_BINARY: str = "deleted_binary"
+pub const W_DYLD_INJECTION: str = "dyld_injection"
+pub const W_NO_SUPERVISOR: str = "no_supervisor"
+pub const W_PARENT_EXITED: str = "parent_exited"
+pub const W_NAME_MISMATCH: str = "name_mismatch"
+
+pub const HIGH_RSS_BYTES: u64 = 1073741824
+pub const HIGH_CPU_SECS: u64 = 7200
+pub const LONG_UPTIME_SECS: u64 = 7776000
+
+fn warn(code: str, text: str) -> Warning {
+    Warning { code: code.clone(), text: text.clone() }
+}
+
+fn is_temp_path(path: str) -> bool {
+    path_under(path, "/tmp") || path_under(path, "/var/tmp")
+        || path_under(path, "/private/tmp") || path_under(path, "/private/var/tmp")
+        || path_under(path, "/dev/shm") || path.starts_with("/var/folders/")
+}
+
+pub fn is_public_addr(addr: str) -> bool {
+    addr == "0.0.0.0" || addr == "::" || addr == "*" || addr == "[::]"
+}
+
+fn label_tail(label: str) -> str {
+    let parts = label.split(".")
+    if parts.len() == 0 { return "" }
+    parts[parts.len() - 1].clone()
+}
+
+fn name_mismatch(p: ProcFact) -> bool {
+    match p.launchd_label {
+        .None => false,
+        .Some(label) => {
+            let tail = label_tail(label)
+            if tail == "" { return false }
+            let base = basename(first_token(if p.exe != "" { p.exe.clone() } else { p.command.clone() }))
+            if base == "" { return false }
+            !(base.contains(tail) || tail.contains(base))
+        }
+    }
+}
+
+/// Review reasons only, never verdicts or actions. Each warning carries its code.
+pub fn warnings_for(p: ProcFact, ports: [PortFact], chain: Chain, source: Source, ctx: ScanContext) -> Vec<Warning> {
+    let out = Vec.new<Warning>()
+    if p.zombie_or_stopped {
+        out.push(warn(W_ZOMBIE, "process is a zombie or stopped"))
+    }
+    for pf in ports {
+        match pf.pid {
+            .Some(pid) => {
+                if pid == p.pid && is_public_addr(pf.address) {
+                    out.push(warn(W_PUBLIC_BIND, "listens on a public address (${pf.address}:${pf.port})"))
+                    break
+                }
+            }
+            .None => ()
+        }
+    }
+    if p.uid == 0 {
+        out.push(warn(W_ROOT, "runs as root (uid 0)"))
+    }
+    if p.rss_bytes > HIGH_RSS_BYTES {
+        out.push(warn(W_HIGH_RSS, "resident memory above 1 GB (${p.rss_bytes} bytes)"))
+    }
+    if p.cpu_secs > HIGH_CPU_SECS {
+        out.push(warn(W_HIGH_CPU, "total CPU time above 2 h (${p.cpu_secs} s)"))
+    }
+    if p.age_secs > LONG_UPTIME_SECS {
+        out.push(warn(W_LONG_UPTIME, "running longer than 90 days (${p.age_secs} s)"))
+    }
+    if is_temp_path(p.cwd) || (p.cwd == "/" && p.launchd_label is .None) {
+        out.push(warn(W_TEMP_CWD, "working directory is temporary or root (${p.cwd})"))
+    }
+    if is_temp_path(p.exe) {
+        out.push(warn(W_TEMP_EXE, "executable is in a temporary location (${p.exe})"))
+    }
+    if p.deleted_binary {
+        out.push(warn(W_DELETED_BINARY, "executable has been deleted on disk"))
+    }
+    if p.dyld_injection {
+        out.push(warn(W_DYLD_INJECTION, "DYLD_* injection variable is set"))
+    }
+    if (source.kind is .Init || source.kind is .Unknown) && p.ppid == 1
+        && p.launchd_label is .None && p.protected_reason == "" {
+        out.push(warn(W_NO_SUPERVISOR, "no known supervisor and parent exited"))
+    }
+    if chain.parent_exited {
+        out.push(warn(W_PARENT_EXITED, "original parent exited (${chain.note})"))
+    }
+    if name_mismatch(p) {
+        out.push(warn(W_NAME_MISMATCH, "launchd label does not match the executable name"))
+    }
+    let _ = ctx
+    out
+}

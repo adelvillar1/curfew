@@ -1,0 +1,61 @@
+/// JSON contract shape, golden scan, incomplete scan, round-trip stability.
+namespace curfew.tests
+
+test "JSON shape: contract keys, evidence on every item, round-trip stable" {
+    provide { std.sys.SystemFs } {
+        let corpus = load_corpus()?
+        let encoded = curfew.model.report_json(corpus)
+        assert encoded.contains("\"CapturedAt\":")
+        assert encoded.contains("\"Hostname\":")
+        assert encoded.contains("\"Version\":")
+        assert encoded.contains("\"BootedAt\":")
+        assert encoded.contains("\"Total\":")
+        assert encoded.contains("\"Filters\":")
+        assert encoded.contains("\"scan\":\"complete\"")
+        assert encoded.contains("\"totals\":")
+        assert encoded.contains("\"Items\":")
+        assert encoded.contains("\"Apps\":")
+        assert encoded.contains("\"Errors\":")
+        assert encoded.contains("\"Notes\":")
+        assert encoded.contains("\"evidence\":")
+        assert encoded.contains("\"source\":")
+        assert encoded.contains("\"why_exists\":")
+        assert encoded.contains("\"parent_exited\":")
+        assert encoded.contains("\"warnings\":")
+        assert encoded.contains("\"file_holders\":")
+        assert encoded.contains("\"rule\":")
+
+        let decoded = std.json.decode<curfew.model.ScanReport>(encoded.clone())?
+        let again = std.json.encode(decoded.clone())
+        assert again == encoded
+        for it in decoded.items {
+            assert it.rule.len() > 0u64
+            assert it.evidence.source.name.len() > 0u64
+            assert it.title.len() > 0u64
+        }
+    }
+}
+
+test "golden scan: fixtures/scan.golden.json matches the model report" {
+    provide { std.sys.SystemFs } {
+        let corpus = load_corpus()?
+        let got = curfew.model.report_json(corpus)
+        let golden = std.sys.Fs.read_text("fixtures/scan.golden.json")?
+        assert got == golden.trim()
+    }
+}
+
+test "incomplete scan names its reasons and errors (never no findings)" {
+    provide { std.sys.SystemFs } {
+        let corpus = curfew.cli.fixtures.load_file("fixtures/corpus_incomplete.json")?
+        let r = curfew.model.build_report(corpus)
+        assert r.scan == "incomplete"
+        assert r.errors.len() == 1u64
+        assert r.errors[0].contains("unreadable path:")
+        assert r.notes.len() == 2u64
+        assert curfew.model.reconcile(r.clone())
+        let uv = need_item(r.clone(), "disk-uv")?
+        assert uv.verdict is .Regenerable
+        assert r.total == r.items.len() && r.total == 2u64
+    }
+}

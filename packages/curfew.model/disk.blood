@@ -1,0 +1,380 @@
+/// Disk verdict rules (spec §3.4), protected set, path safety, worktrees, sessions.
+namespace curfew.model
+
+pub const HOUR: u64 = 3600
+pub const DAY: u64 = 86400
+pub const TEMP_CLEAR_AGE: u64 = 48 * HOUR
+pub const REPO_STALE_AGE: u64 = 21 * DAY
+pub const ARTIFACT_STALE_AGE: u64 = 14 * DAY
+
+const DISPOSABLE_LABELS: [str; 5] = [
+    "node-compile-cache", "tsx-cache", "dsh-workspace-changes", "swift-generated-sources", "dead-session-scratch",
+]
+const REGENERABLE_LABELS: [str; 12] = [
+    "uv-cache", "huggingface", "hy3dgen", "sccache", "homebrew", "pnpm",
+    "npm", "rustup", "bun", "cargo", "browser-cache", "playwright",
+]
+const SESSION_HISTORY_LABELS: [str; 4] = ["codex-sessions", "opencode-store", "claude-projects", "omp-store"]
+const CACHE_ROOTS: [str; 9] = [
+    "/Library/Caches", "/.cache", "/.npm", "/Library/pnpm", "/.bun", "/.cargo", "/.rustup", "/Library/Developer", "/Library/Logs",
+]
+
+fn in_list(s: str, list: [str]) -> bool {
+    for x in list {
+        if s == x { return true }
+    }
+    false
+}
+
+pub fn is_temp_root(path: str, ctx: ScanContext) -> bool {
+    path_under(path, "/tmp") || path_under(path, "/var/tmp")
+        || path_under(path, "/private/tmp") || path_under(path, "/private/var/tmp")
+        || (ctx.temp_root != "" && path_under(path, ctx.temp_root))
+}
+
+/// Protected set is code, not config (spec §5.5): ~/.hermes/**, Curfew store,
+/// /System, /usr, app bundles, .git, current session cwd, remote access, live-held.
+pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_holders: [u32]) -> str {
+    let p = normalize_path(path)
+    let home = ctx.home.clone()
+    if path_under(p, "${home}/.hermes") { return "hermes-protected" }
+    if path_under(p, "${home}/Library/Application Support/Curfew") { return "curfew-store" }
+    if path_under(p, "/System") || path_under(p, "/usr") { return "system-path" }
+    if p.ends_with(".app") || p.contains(".app/") { return "app-bundle" }
+    if path_under(p, "${home}/.ssh") || path_under(p, "/etc/ssh")
+        || path_under(p, "/Library/Application Support/Tailscale")
+        || path_under(p, "${home}/Library/Application Support/Tailscale") {
+        return "remote-access"
+    }
+    // .git directory or anything inside it
+    let segs = p.split("/")
+    for s in segs {
+        if s == ".git" { return "git" }
+    }
+    if ctx.current_cwd != "" && path_under(p, ctx.current_cwd) { return "current-session-cwd" }
+    if live_held || file_holders.len() > 0 { return "live-held" }
+    ""
+}
+
+/// Allowed roots: user cache/temp/build locations and project dirs; never system paths.
+pub fn allowed_root(path: str, ctx: ScanContext) -> bool {
+    let p = normalize_path(path)
+    let home = ctx.home.clone()
+    if path_under(p, "/tmp") || path_under(p, "/var/tmp")
+        || path_under(p, "/private/tmp") || path_under(p, "/private/var/tmp") { return true }
+    if ctx.temp_root != "" && path_under(p, ctx.temp_root) { return true }
+    for c in CACHE_ROOTS {
+        if path_under(p, "${home}${c}") { return true }
+    }
+    if path_under(p, "${home}/Projects") { return true }
+    if path_under(p, "${home}/.local/share/opencode") { return true }
+    if path_under(p, "${home}/.codex") { return true }
+    if path_under(p, "${home}/.claude") { return true }
+    if path_under(p, "${home}/.omp") { return true }
+    if path_under(p, "${home}/Library/Application Support/Tern/omp") { return true }
+    if path_under(p, "${home}/Library/Logs") { return true }
+    false
+}
+
+/// Path safety: absolute, no "..", inside an allowed root, not protected.
+pub fn path_is_safe(path: str, ctx: ScanContext) -> bool {
+    if !path.starts_with("/") { return false }
+    if has_dotdot(path) { return false }
+    if disk_protected_reason(path, ctx, false, []).len() > 0 { return false }
+    allowed_root(path, ctx)
+}
+
+/// Follow symlink prefixes (longest match first); returns the resolved path.
+pub fn resolve_symlinks(path: str, symlinks: [SymlinkFact], ctx: ScanContext) -> str {
+    let _ = ctx
+    loop (cur: str = path.clone(), depth: u64 = 0) {
+        if depth >= 16u64 { break cur }
+        let best = ""
+        let target = ""
+        for sl in symlinks {
+            if (cur == sl.path || cur.starts_with("${sl.path}/")) && sl.path.len() > best.len() {
+                best = sl.path.clone()
+                target = sl.target.clone()
+            }
+        }
+        if best == "" { break cur }
+        let rest = cur[best.len()..]
+        continue("${target}${rest}", depth + 1u64)
+    }
+}
+
+/// Selectable: only Clear now / Regenerable disk paths that are safe, unprotected,
+/// and whose symlink-resolved target is still safe. Never symlink-escape.
+pub fn is_selectable(item: ResidueItem, symlinks: [SymlinkFact], ctx: ScanContext) -> bool {
+    if !(item.category is .Disk) { return false }
+    if !(item.verdict is .ClearNow) && !(item.verdict is .Regenerable) { return false }
+    let path = match item.evidence.path {
+        .Some(p) => p.clone(),
+        .None => return false,
+    }
+    if has_dotdot(path.clone()) { return false }
+    let resolved = resolve_symlinks(path.clone(), symlinks, ctx)
+    if disk_protected_reason(resolved.clone(), ctx, false, item.evidence.file_holders).len() > 0 { return false }
+    path_is_safe(resolved, ctx)
+}
+
+pub fn rebuild_cost(label: str) -> str {
+    if label == "uv-cache" { return "deletion is permanent; re-download uv wheels" }
+    if label == "huggingface" { return "deletion is permanent; re-download model weights" }
+    if label == "hy3dgen" { return "deletion is permanent; re-download models" }
+    if label == "sccache" || label == "homebrew" || label == "browser-cache" {
+        return "deletion is permanent; caches rebuild on demand"
+    }
+    if label == "pnpm" || label == "npm" || label == "bun" || label == "cargo" || label == "rustup" {
+        return "deletion is permanent; packages re-download"
+    }
+    if label == "playwright" { return "deletion is permanent; browsers re-download" }
+    "deletion is permanent; rebuilds on demand"
+}
+
+fn disk_evidence(d: DiskFact, resolved: str, source: Source, note: str) -> Evidence {
+    Evidence {
+        path: .Some(resolved.clone()),
+        bytes: .Some(d.bytes),
+        mtime: .Some(d.mtime),
+        repo_last_commit: if d.repo_last_commit > 0 { .Some(d.repo_last_commit) } else { .None },
+        file_holders: d.file_holders.clone(),
+        source: source.clone(),
+        note: note.clone(),
+        ..Evidence { source: unknown_source("") }
+    }
+}
+
+fn disk_source(description: str) -> Source {
+    Source { kind: .Unknown, name: "filesystem", description: description.clone(), details: Map.new<str, str>() }
+}
+
+pub fn disk_item(d: DiskFact, symlinks: [SymlinkFact], ctx: ScanContext) -> ResidueItem {
+    let resolved = resolve_symlinks(d.path.clone(), symlinks, ctx)
+    let title = d.path.clone()
+    let prot = disk_protected_reason(resolved.clone(), ctx, d.live_held, d.file_holders)
+    if prot != "" {
+        let note = "protected: ${prot}".clone()
+        if resolved != d.path { note = "${note}; symlink target ${resolved}".clone() }
+        let counted_bytes = if prot == "hermes-protected" { 0u64 } else { d.bytes }
+        if prot == "hermes-protected" { note = "${note}; never counted or swept".clone() }
+        let ev = disk_evidence(d.clone(), resolved, disk_source("protected path"), note)
+        ev.bytes = .Some(counted_bytes)
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: counted_bytes, age_secs: d.age_secs,
+            verdict: .Keep, action: .Inspect, origin: "protected", confidence: .Observed,
+            evidence: ev, rule: "disk.protected:${prot}".clone(), restore: "",
+        }
+    }
+    // live owner (session/process) -> Keep
+    if d.owner != "" {
+        let ev = disk_evidence(d.clone(), resolved, disk_source("live owner"), "live owner: ${d.owner}")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Keep, action: .Inspect, origin: "owner:${d.owner}".clone(), confidence: .Observed,
+            evidence: ev, rule: "disk.live_owner", restore: "",
+        }
+    }
+    let temp = is_temp_root(resolved.clone(), ctx)
+    // Precedence: temp root + >48 h + no owner -> Clear now beats Regenerable.
+    if temp && d.age_secs > TEMP_CLEAR_AGE {
+        let ev = disk_evidence(d.clone(), resolved, disk_source("OS temp scratch"),
+            "temp root, older than 48 h, no owner: Clear now beats Regenerable")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .ClearNow, action: .Reclaim, origin: "temp-scratch", confidence: .Observed,
+            evidence: ev, rule: "disk.temp_precedence", restore: "deletion is permanent",
+        }
+    }
+    if temp {
+        if in_list(d.label.clone(), REGENERABLE_LABELS) {
+            let ev = disk_evidence(d.clone(), resolved, disk_source("rebuildable cache"), "rebuildable cache younger than 48 h")
+            return ResidueItem {
+                id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+                verdict: .Regenerable, action: .Reclaim, origin: "cache", confidence: .Observed,
+                evidence: ev, rule: "disk.regenerable", restore: rebuild_cost(d.label.clone()),
+            }
+        }
+        let ev = disk_evidence(d.clone(), resolved, disk_source("young temp scratch"), "temp scratch younger than 48 h: stays warm")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Keep, action: .Inspect, origin: "temp-scratch", confidence: .Observed,
+            evidence: ev, rule: "disk.temp_recent", restore: "",
+        }
+    }
+    if in_list(d.label.clone(), DISPOSABLE_LABELS) {
+        let ev = disk_evidence(d.clone(), resolved, disk_source("disposable scratch"),
+            "disposable pattern, older than 48 h, no owner")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .ClearNow, action: .Reclaim, origin: "disposable", confidence: .Observed,
+            evidence: ev, rule: "disk.disposable", restore: "deletion is permanent",
+        }
+    }
+    if in_list(d.label.clone(), REGENERABLE_LABELS) {
+        let ev = disk_evidence(d.clone(), resolved, disk_source("rebuildable cache"), "known regenerable cache")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Regenerable, action: .Reclaim, origin: "cache", confidence: .Observed,
+            evidence: ev, rule: "disk.regenerable", restore: rebuild_cost(d.label.clone()),
+        }
+    }
+    if d.label == "worktree" {
+        if d.uncommitted > 0 {
+            let ev = disk_evidence(d.clone(), resolved, disk_source("git worktree"),
+                "dirty worktree: ${d.uncommitted} uncommitted files; never auto-reclaimable")
+            return ResidueItem {
+                id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+                verdict: .Review, action: .Inspect, origin: "worktree", confidence: .Observed,
+                evidence: ev, rule: "disk.worktree_dirty",
+                restore: "git worktree remove refuses dirty; inspect first",
+            }
+        }
+        let ev = disk_evidence(d.clone(), resolved, disk_source("git worktree"), "clean worktree")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Keep, action: .Inspect, origin: "worktree", confidence: .Observed,
+            evidence: ev, rule: "disk.worktree_clean", restore: "",
+        }
+    }
+    if d.label == "build-output" || d.repo_last_commit > 0 {
+        let repo_age = if ctx.captured_at > d.repo_last_commit { ctx.captured_at - d.repo_last_commit } else { 0 }
+        let mtime_age = if ctx.captured_at > d.mtime { ctx.captured_at - d.mtime } else { 0 }
+        if repo_age > REPO_STALE_AGE && mtime_age > ARTIFACT_STALE_AGE {
+            let ev = disk_evidence(d.clone(), resolved, disk_source("stale repo build artifact"),
+                "repo last commit ${repo_age} s ago and artifact ${mtime_age} s old")
+            return ResidueItem {
+                id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+                verdict: .Review, action: .Quarantine, origin: "build-artifact", confidence: .Observed,
+                evidence: ev, rule: "disk.build_stale",
+                restore: "rebuild; quarantine move is restorable",
+            }
+        }
+        let ev = disk_evidence(d.clone(), resolved, disk_source("active repo build artifact"),
+            "repo last commit ${repo_age} s ago, artifact ${mtime_age} s old: stays warm")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Keep, action: .Inspect, origin: "build-artifact", confidence: .Observed,
+            evidence: ev, rule: "disk.build_warm", restore: "",
+        }
+    }
+    if in_list(d.label.clone(), SESSION_HISTORY_LABELS) {
+        let ev = disk_evidence(d.clone(), resolved, disk_source("agent session history"),
+            "agent session history: inspect first")
+        return ResidueItem {
+            id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+            verdict: .Review, action: .Quarantine, origin: "session-history", confidence: .Logged,
+            evidence: ev, rule: "disk.session_history",
+            restore: "quarantine move is restorable; history kept",
+        }
+    }
+    if d.label == "" {
+        let home = ctx.home.clone()
+        for c in CACHE_ROOTS {
+            if path_under(resolved, "${home}${c}") {
+                let ev = disk_evidence(d.clone(), resolved, disk_source("unlabeled cache"),
+                    "unlabeled cache bucket: needs review")
+                return ResidueItem {
+                    id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+                    verdict: .Review, action: .Inspect, origin: "unlabeled-cache", confidence: .Inferred,
+                    evidence: ev, rule: "disk.unlabeled_cache", restore: "inspect first",
+                }
+            }
+        }
+    }
+    let ev = disk_evidence(d.clone(), resolved, disk_source("kept path"), "no reclaim rule matched")
+    ResidueItem {
+        id: d.id.clone(), category: .Disk, title, bytes: d.bytes, age_secs: d.age_secs,
+        verdict: .Keep, action: .Inspect, origin: "keep", confidence: .Observed,
+        evidence: ev, rule: "disk.keep", restore: "",
+    }
+}
+
+/// Worktree rules (spec §3.5): Review when dirty or merged/old; never remove automatically.
+pub fn worktree_item(w: WorktreeFact, ctx: ScanContext) -> ResidueItem {
+    let _ = ctx
+    let old = w.age_secs > REPO_STALE_AGE
+    let verdict = if w.dirty_files > 0 || w.merged || old { Verdict.Review } else { Verdict.Keep }
+    let rule = if w.dirty_files > 0 {
+        "worktree.dirty"
+    } else if w.merged {
+        "worktree.merged"
+    } else if old {
+        "worktree.old"
+    } else {
+        "worktree.clean"
+    }
+    let note = "branch ${w.branch}; dirty files ${w.dirty_files}; merged=${w.merged}; age ${w.age_secs} s"
+    let ev = Evidence {
+        path: .Some(w.path.clone()),
+        bytes: .Some(w.bytes),
+        mtime: .Some(w.last_commit),
+        repo_last_commit: if w.last_commit > 0 { .Some(w.last_commit) } else { .None },
+        source: Source { kind: .Unknown, name: "git", description: "git worktree list", details: Map.new<str, str>() },
+        note,
+        ..Evidence { source: unknown_source("") }
+    }
+    ResidueItem {
+        id: w.id.clone(), category: .Worktree, title: "${w.repo} ${w.path}", bytes: w.bytes,
+        age_secs: w.age_secs, verdict, action: .Inspect, origin: "worktree",
+        confidence: .Observed, evidence: ev, rule,
+        restore: if verdict is .Review { "git worktree remove preview refuses dirty; inspect first" } else { "" },
+    }
+}
+
+/// Agent session stores (spec §3.6). Hermes is protected: never counted or swept.
+pub fn session_item(s: SessionFact, ctx: ScanContext) -> ResidueItem {
+    let _ = ctx
+    let base = Evidence {
+        pid: s.root_pid,
+        path: if s.store_path == "" { .None } else { .Some(s.store_path.clone()) },
+        bytes: .Some(s.bytes),
+        session_id: .Some(s.id.clone()),
+        source: Source {
+            kind: .Unknown, name: "session-store",
+            description: "agent harness ${s.harness}", details: Map.new<str, str>(),
+        },
+        ..Evidence { source: unknown_source("") }
+    }
+    if s.harness == "hermes" {
+        let ev = base
+        ev.bytes = .Some(0u64)
+        ev.note = "~/.hermes is protected: never counted or swept"
+        return ResidueItem {
+            id: s.id.clone(), category: .SessionStore, title: "Hermes session store (protected)",
+            bytes: 0, age_secs: 0, verdict: .Keep, action: .Inspect, origin: "hermes",
+            confidence: .Observed, evidence: ev, rule: "session.hermes_protected", restore: "",
+        }
+    }
+    let conf = if s.witness_events > 0 {
+        Confidence.Observed
+    } else if s.logged_events > 0 {
+        Confidence.Logged
+    } else if s.root_pid is .Some(_) {
+        Confidence.Inferred
+    } else {
+        Confidence.Unknown
+    }
+    let root_label = match s.root_pid {
+        .Some(pid) => "${pid}",
+        .None => "none",
+    }
+    let note = "harness ${s.harness}; root pid ${root_label}; children ${s.child_pids.len()}; witness events ${s.witness_events}; logged events ${s.logged_events}"
+    let ev = base
+    ev.note = note
+    ev.why_exists = []
+    if s.live {
+        ResidueItem {
+            id: s.id.clone(), category: .SessionStore, title: "${s.harness} session ${s.id} (live)",
+            bytes: s.bytes, age_secs: 0, verdict: .Keep, action: .Inspect, origin: s.harness.clone(),
+            confidence: conf, evidence: ev, rule: "session.live", restore: "",
+        }
+    } else {
+        ResidueItem {
+            id: s.id.clone(), category: .SessionStore, title: "${s.harness} session ${s.id} (history)",
+            bytes: s.bytes, age_secs: 0, verdict: .Review, action: .Quarantine, origin: s.harness.clone(),
+            confidence: conf, evidence: ev, rule: "session.history",
+            restore: "quarantine move is restorable; history kept",
+        }
+    }
+}

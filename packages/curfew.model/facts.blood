@@ -1,0 +1,159 @@
+/// Fixture facts: what a collector observes (M2 fills these from the machine).
+/// The model never invents facts; every field here is measured or witnessed.
+namespace curfew.model
+
+@derive(std.Json)
+pub struct ScanMeta {
+    captured_at: u64 = 0
+    hostname: str = ""
+    version: str = "2.0.0-m1"
+    booted_at: u64 = 0
+    home: str = "/Users/owner"
+    caller_uid: u32 = 501
+    current_session_id: str = ""
+    current_cwd: str = ""
+    temp_root: str = "/var/folders/ab/cd/T"
+    curfew_ancestors: Vec<u32> = []
+    live_sessions: Vec<str> = []
+    ended_sessions: Vec<str> = []
+    scan: str = "complete"
+    incomplete_reasons: Vec<str> = []
+    unreadable_paths: Vec<str> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct ProcFact {
+    pid: u32
+    ppid: u32
+    uid: u32 = 501
+    rss_bytes: u64 = 0
+    command: str = ""
+    exe: str = ""
+    cwd: str = ""
+    start_time: u64 = 0
+    session_id: str = ""
+    launchd_label: Option<str> = .None
+    launchd_plist: Option<str> = .None
+    launchd_keepalive: bool = false
+    launchd_trigger: str = ""
+    launchd_logs: Option<str> = .None
+    ports: Vec<u16> = []
+    open_files: Vec<str> = []
+    age_secs: u64 = 0
+    cpu_secs: u64 = 0
+    dyld_injection: bool = false
+    deleted_binary: bool = false
+    zombie_or_stopped: bool = false
+    witness_observed: bool = false
+    witness_root_exited: bool = false
+    logged_session: Option<str> = .None
+    parent_unreadable: bool = false
+    app_owned: bool = false
+    protected_reason: str = ""
+    remote_addr: str = ""
+    tty: str = ""
+}
+
+@derive(std.Json)
+pub struct SocketJobFact {
+    label: str
+    plist: str = ""
+    program: str = ""
+    sock_service: str = ""
+}
+
+@derive(std.Json)
+pub struct PortFact {
+    port: u16
+    address: str = "127.0.0.1"
+    pid: Option<u32> = .None
+    dead_label: Option<str> = .None
+    socket_jobs: Vec<SocketJobFact> = []
+}
+
+@derive(std.Json)
+pub struct DiskFact {
+    id: str
+    path: str
+    bytes: u64 = 0
+    age_secs: u64 = 0
+    owner: str = ""
+    label: str = ""
+    mtime: u64 = 0
+    repo_last_commit: u64 = 0
+    uncommitted: u64 = 0
+    live_held: bool = false
+    file_holders: Vec<u32> = []
+    is_symlink: bool = false
+    symlink_target: str = ""
+}
+
+@derive(std.Json)
+pub struct SymlinkFact {
+    path: str
+    target: str
+}
+
+@derive(std.Json)
+pub struct WorktreeFact {
+    id: str
+    path: str
+    repo: str = ""
+    branch: str = ""
+    last_commit: u64 = 0
+    age_secs: u64 = 0
+    bytes: u64 = 0
+    dirty_files: u64 = 0
+    merged: bool = false
+}
+
+@derive(std.Json)
+pub struct SessionFact {
+    id: str
+    harness: str
+    root_pid: Option<u32> = .None
+    store_path: str = ""
+    bytes: u64 = 0
+    live: bool = false
+    last_used: u64 = 0
+    witness_events: u64 = 0
+    logged_events: u64 = 0
+    child_pids: Vec<u32> = []
+}
+
+@derive(std.Json)
+pub struct ResidueFact {
+    path: str
+    bytes: u64 = 0
+    kind: str = ""
+    match_kind: str = "exact"
+}
+
+@derive(std.Json)
+pub struct AppFact {
+    name: str
+    bundle_path: str
+    bundle_id: str = ""
+    version: str = ""
+    last_used: Option<u64> = .None
+    bundle_bytes: u64 = 0
+    residue: Vec<ResidueFact> = []
+    running_pids: Vec<u32> = []
+    system: bool = false
+    package_manager: bool = false
+    protected_app: bool = false
+}
+
+@derive(std.Json)
+pub struct Corpus {
+    meta: ScanMeta = ScanMeta {}
+    processes: Vec<ProcFact> = []
+    ports: Vec<PortFact> = []
+    disk: Vec<DiskFact> = []
+    worktrees: Vec<WorktreeFact> = []
+    sessions: Vec<SessionFact> = []
+    apps: Vec<AppFact> = []
+    symlinks: Vec<SymlinkFact> = []
+}

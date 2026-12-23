@@ -1,0 +1,258 @@
+/// Process classification and orphan-candidate rules (spec §3.1).
+namespace curfew.model
+
+const PROTECTED_BASES: [str; 12] = [
+    "launchd", "loginwindow", "WindowServer", "sudo", "tmux", "screen",
+    "Terminal", "iTerm2", "sshd", "tailscaled", "Tailscale", "ssh",
+]
+
+fn is_protected_base(base: str) -> bool {
+    for b in PROTECTED_BASES {
+        if base == b { return true }
+    }
+    false
+}
+
+/// Protected processes are Keep: Curfew's own tree/ancestors, terminal/shell
+/// ancestors, sudo/tmux, loginwindow/WindowServer, remote access, system paths.
+pub fn protected_process_reason(p: ProcFact, ctx: ScanContext) -> str {
+    if p.protected_reason != "" { return p.protected_reason.clone() }
+    if p.pid == 1 { return "launchd" }
+    if ctx.curfew_ancestors.contains(p.pid) { return "curfew-self-or-ancestor" }
+    let base = basename(first_token(if p.exe != "" { p.exe.clone() } else { p.command.clone() }))
+    if is_protected_base(base) { return "protected-process:${base}" }
+    if p.exe.starts_with("/System/") || p.exe.starts_with("/usr/sbin/") || p.exe.starts_with("/sbin/") {
+        return "system-path"
+    }
+    ""
+}
+
+fn chain_has_app(procs: [ProcFact], refs: [ProcessRef]) -> bool {
+    for r in refs {
+        match find_proc(procs, r.pid) {
+            .Some(p) => {
+                if p.exe.contains(".app/Contents/") || p.app_owned { return true }
+            }
+            .None => ()
+        }
+    }
+    false
+}
+
+const AGENT_BASES: [str; 8] = ["node", "bun", "deno", "tsx", "playwright", "python", "python3", "npm"]
+
+/// Known agent-spawned command classes.
+pub fn is_agent_spawned(command: str) -> bool {
+    let base = basename(first_token(command))
+    for b in AGENT_BASES {
+        if base == b { return true }
+    }
+    if base.starts_with("python3.") { return true }
+    if command.contains("tail -f /dev/null") { return true }
+    if command.contains("__omp_worker_") { return true }
+    if command.contains("tsx") { return true }
+    false
+}
+
+pub fn is_daemon_helper(command: str) -> bool {
+    command.contains("__omp_worker_daemon")
+}
+
+fn has_listening_port(p: ProcFact, ports: [PortFact]) -> bool {
+    if p.ports.len() > 0 { return true }
+    for pf in ports {
+        match pf.pid {
+            .Some(pid) => if pid == p.pid { return true },
+            .None => ()
+        }
+    }
+    false
+}
+
+fn evidence_ended_session(p: ProcFact, ctx: ScanContext) -> bool {
+    if p.witness_observed && p.witness_root_exited { return true }
+    match p.logged_session {
+        .Some(s) => ctx.ended_sessions.contains(s),
+        .None => false,
+    }
+}
+
+fn candidate_confidence(p: ProcFact, agent_spawned: bool) -> Confidence {
+    if p.witness_observed { return .Observed }
+    if p.logged_session is .Some(_) { return .Logged }
+    if agent_spawned { return .Inferred }
+    .Unknown
+}
+
+pub struct ProcessDecision {
+    verdict: Verdict = .Keep
+    action: Action = .Inspect
+    origin: str = ""
+    confidence: Confidence = .Unknown
+    rule: str = ""
+    evidence: Evidence
+    warnings: Vec<Warning> = []
+}
+
+fn process_evidence(p: ProcFact, chain: Chain, source: Source, warnings: Vec<Warning>) -> Evidence {
+    let port_list = p.ports.clone()
+    Evidence {
+        pid: .Some(p.pid),
+        ppid: .Some(p.ppid),
+        uid: .Some(p.uid),
+        start_time: .Some(p.start_time),
+        cmdline: .Some(p.command.clone()),
+        cwd: if p.cwd == "" { .None } else { .Some(p.cwd.clone()) },
+        ports: port_list,
+        launchd_label: p.launchd_label.clone(),
+        session_id: if p.session_id == "" { .None } else { .Some(p.session_id.clone()) },
+        note: chain.note.clone(),
+        source: source.clone(),
+        why_exists: chain.refs.clone(),
+        parent_exited: chain.parent_exited,
+        warnings: warnings.clone(),
+        file_holders: [],
+        path: .None,
+        bytes: .None,
+        mtime: .None,
+        repo_last_commit: .None,
+    }
+}
+
+/// Classification in spec order: protected -> launchd service -> app-owned ->
+/// session-owned -> orphan candidate -> keep.
+pub fn decide_process(p: ProcFact, procs: [ProcFact], ports: [PortFact], ctx: ScanContext) -> ProcessDecision {
+    let chain = walk_chain(procs, p.clone(), ctx)
+    let source = resolve_source(p.clone(), chain.refs, procs, chain)
+    let warnings = warnings_for(p.clone(), ports, chain, source.clone(), ctx)
+    let evidence = process_evidence(p.clone(), chain, source.clone(), warnings.clone())
+
+    let prot = protected_process_reason(p.clone(), ctx)
+    if prot != "" {
+        return ProcessDecision {
+            verdict: .Keep, action: .Inspect, origin: "protected", confidence: .Observed,
+            rule: "proc.protected:${prot}", evidence, warnings,
+        }
+    }
+    if p.launchd_label is .Some(_) {
+        return ProcessDecision {
+            verdict: .Keep, action: .Inspect, origin: "launchd", confidence: .Logged,
+            rule: "proc.launchd_service", evidence, warnings,
+        }
+    }
+    if p.app_owned || chain_has_app(procs, chain.refs) {
+        return ProcessDecision {
+            verdict: .Keep, action: .Inspect, origin: "app", confidence: .Observed,
+            rule: "proc.app_owned", evidence, warnings,
+        }
+    }
+    // session-owned: live session root observed by witness, current session, or live logged session
+    if ctx.current_session_id != "" && p.session_id == ctx.current_session_id {
+        return ProcessDecision {
+            verdict: .Keep, action: .Inspect, origin: "session", confidence: .Observed,
+            rule: "proc.session_owned", evidence, warnings,
+        }
+    }
+    if p.witness_observed && !p.witness_root_exited {
+        return ProcessDecision {
+            verdict: .Keep, action: .Inspect, origin: "session", confidence: .Observed,
+            rule: "proc.session_owned", evidence, warnings,
+        }
+    }
+    match p.logged_session {
+        .Some(s) => {
+            if ctx.live_sessions.contains(s) {
+                return ProcessDecision {
+                    verdict: .Keep, action: .Inspect, origin: "session", confidence: .Logged,
+                    rule: "proc.session_owned", evidence, warnings,
+                }
+            }
+        }
+        .None => ()
+    }
+
+    let parent_absent = find_proc(procs, p.ppid) is .None && !p.parent_unreadable
+    let parent_gone = (p.ppid == 1 || chain.parent_exited || parent_absent) && !chain.unreadable
+    let agent_spawned = is_agent_spawned(p.command.clone())
+    let daemon_helper = is_daemon_helper(p.command.clone())
+
+    if parent_gone && p.uid == ctx.caller_uid {
+        let ended = evidence_ended_session(p.clone(), ctx)
+        let listening = has_listening_port(p.clone(), ports)
+        let clear_ok = agent_spawned && !daemon_helper && !listening
+            && p.open_files.len() == 0 && p.age_secs > 60 && ended
+        if clear_ok {
+            return ProcessDecision {
+                verdict: .ClearNow, action: .Reap, origin: "orphan",
+                confidence: candidate_confidence(p.clone(), agent_spawned),
+                rule: "proc.orphan_clear", evidence, warnings,
+            }
+        }
+        let conf = candidate_confidence(p.clone(), agent_spawned)
+        if listening {
+            return ProcessDecision {
+                verdict: .Review, action: .Inspect, origin: "orphan", confidence: conf,
+                rule: "proc.candidate_port", evidence, warnings,
+            }
+        }
+        if daemon_helper {
+            return ProcessDecision {
+                verdict: .Review, action: .Inspect, origin: "omp", confidence: conf,
+                rule: "proc.daemon_helper", evidence, warnings,
+            }
+        }
+        if !ended {
+            return ProcessDecision {
+                verdict: .Review, action: .Inspect, origin: "orphan", confidence: conf,
+                rule: "proc.candidate_no_evidence", evidence, warnings,
+            }
+        }
+        return ProcessDecision {
+            verdict: .Review, action: .Inspect, origin: "orphan", confidence: conf,
+            rule: "proc.candidate_review", evidence, warnings,
+        }
+    }
+    let keep_rule = if parent_gone { "proc.other_uid" } else { "proc.keep" }
+    ProcessDecision {
+        verdict: .Keep, action: .Inspect, origin: "keep", confidence: .Observed,
+        rule: keep_rule, evidence, warnings,
+    }
+}
+
+pub fn process_item(p: ProcFact, procs: [ProcFact], ports: [PortFact], ctx: ScanContext) -> ResidueItem {
+    let d = decide_process(p.clone(), procs, ports, ctx)
+    ResidueItem {
+        id: "proc:${p.pid}",
+        category: .Process,
+        title: p.command.clone(),
+        bytes: p.rss_bytes,
+        age_secs: p.age_secs,
+        verdict: d.verdict,
+        action: d.action,
+        origin: d.origin,
+        confidence: d.confidence,
+        evidence: d.evidence,
+        rule: d.rule,
+        restore: "",
+    }
+}
+
+/// C2 guard: no process is offered for reap unless its parent is gone, it is not
+/// in launchd, it is the caller's uid and not protected.
+pub fn reap_guard(item: ResidueItem, ctx: ScanContext) -> bool {
+    if !(item.category is .Process) { return false }
+    if !(item.verdict is .ClearNow) || !(item.action is .Reap) { return false }
+    if item.rule != "proc.orphan_clear" { return false }
+    if item.evidence.launchd_label is .Some(_) { return false }
+    let uid_ok = match item.evidence.uid {
+        .Some(uid) => uid == ctx.caller_uid,
+        .None => false,
+    }
+    if !uid_ok { return false }
+    let parent_gone = item.evidence.parent_exited
+        || match item.evidence.ppid { .Some(ppid) => ppid == 1, .None => true }
+    if !parent_gone { return false }
+    if !(item.evidence.source.kind is .Init) && !(item.evidence.source.kind is .Unknown) { return false }
+    if item.evidence.ports.len() > 0 || item.evidence.file_holders.len() > 0 { return false }
+    item.evidence.pid is .Some(_)
+}

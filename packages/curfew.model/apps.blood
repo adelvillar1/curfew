@@ -1,0 +1,84 @@
+/// Apps and uninstall model (spec §3.7): eligibility facts, residue certainty,
+/// last-used null -> Never (never guessed).
+namespace curfew.model
+
+pub fn residue_certain(match_kind: str) -> bool {
+    match_kind == "bundle-id" || match_kind == "exact"
+}
+
+pub fn last_used_label(last_used: Option<u64>, now: u64) -> str {
+    match last_used {
+        .None => "Never",
+        .Some(ts) => {
+            if now <= ts { return "Today" }
+            let days = (now - ts) / DAY
+            if days == 0u64 { "Today" }
+            else if days == 1u64 { "Yesterday" }
+            else { "${days} days ago" }
+        }
+    }
+}
+
+pub fn app_eligibility(a: AppFact) -> UninstallEligibility {
+    if a.protected_app || a.name == "Hermes" || a.name == "Curfew" {
+        return .Protected
+    }
+    if a.system || a.bundle_path.starts_with("/System/") {
+        return .System
+    }
+    if a.package_manager || a.bundle_path.starts_with("/opt/homebrew/Caskroom") {
+        return .PackageManager
+    }
+    if a.running_pids.len() > 0 {
+        return .Running
+    }
+    .Normal
+}
+
+pub fn eligibility_reason(e: UninstallEligibility) -> str {
+    match e {
+        .Normal => "Uninstallable",
+        .Running => "Running — quit first",
+        .System => "System app — refused",
+        .PackageManager => "Package-manager managed — refused",
+        .Protected => "Protected (Hermes/Curfew) — never uninstalled",
+    }
+}
+
+pub fn classify_app(a: AppFact, ctx: ScanContext) -> AppRecord {
+    let _ = ctx
+    let e = app_eligibility(a.clone())
+    let residue = Vec.new<ResiduePath>()
+    for r in a.residue {
+        residue.push(ResiduePath {
+            path: r.path.clone(),
+            bytes: r.bytes,
+            kind: r.kind.clone(),
+            certain: residue_certain(r.match_kind.clone()),
+        })
+    }
+    AppRecord {
+        name: a.name.clone(),
+        bundle_path: a.bundle_path.clone(),
+        bundle_id: a.bundle_id.clone(),
+        version: a.version.clone(),
+        last_used: a.last_used,
+        bundle_bytes: a.bundle_bytes,
+        residue,
+        running_pids: a.running_pids.clone(),
+        system: a.system || a.bundle_path.starts_with("/System/"),
+        uninstallable: e is .Normal,
+        eligibility: e,
+        reason: eligibility_reason(e),
+    }
+}
+
+pub fn app_residue_bytes(a: AppRecord, certain_only: bool) -> u64 {
+    let total: u64 = 0
+    for r in a.residue {
+        if !certain_only || r.certain {
+            total += r.bytes
+        }
+    }
+    total
+}

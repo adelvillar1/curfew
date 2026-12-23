@@ -1,0 +1,34 @@
+/// Totals reconciliation: disk verdicts sum exactly into the three buckets + keep.
+namespace curfew.model
+
+pub fn compute_totals(items: [ResidueItem], apps: [AppRecord]) -> Totals {
+    let clear_now: u64 = 0
+    let regenerable: u64 = 0
+    let review: u64 = 0
+    let keep: u64 = 0
+    let processes: u64 = 0
+    let ports: u64 = 0
+    for it in items {
+        match it.verdict {
+            .ClearNow => clear_now += it.bytes,
+            .Regenerable => regenerable += it.bytes,
+            .Review => review += it.bytes,
+            .Keep => keep += it.bytes,
+        }
+        if it.category is .Process { processes += 1u64 }
+        if it.category is .Port { ports += 1u64 }
+    }
+    Totals {
+        clear_now, regenerable, review, keep,
+        processes, ports, items: items.len(), apps: apps.len(),
+    }
+}
+
+pub fn reconcile(report: ScanReport) -> bool {
+    let t = compute_totals(report.items, report.apps)
+    let ok = t == report.totals
+        && report.total == report.items.len()
+        && report.totals.items == report.items.len()
+        && report.totals.apps == report.apps.len()
+    ok
+}

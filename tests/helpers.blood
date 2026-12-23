@@ -1,0 +1,70 @@
+/// Shared test helpers (same package, short names callable from sibling files).
+namespace curfew.tests
+
+@derive(Copy, Eq)
+pub struct MissingItem {}
+
+pub fn load_corpus() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load("fixtures")?
+}
+
+pub fn find_item(r: curfew.model.ScanReport, id: str) -> Option<curfew.model.ResidueItem> {
+    for it in r.items {
+        if it.id == id { return .Some(it.clone()) }
+    }
+    .None
+}
+
+pub fn need_item(r: curfew.model.ScanReport, id: str) -> curfew.model.ResidueItem fails { MissingItem } {
+    match find_item(r, id) {
+        .Some(it) => it,
+        .None => fail MissingItem {},
+    }
+}
+
+pub fn map_is(m: Map<str, str>, k: str, want: str) -> bool {
+    match m.lookup(k) {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+pub fn has_warning(it: curfew.model.ResidueItem, code: str) -> bool {
+    for w in it.evidence.warnings {
+        if w.code == code { return true }
+    }
+    false
+}
+
+pub fn base_ctx() -> curfew.model.ScanContext {
+    curfew.model.ScanContext {
+        home: "/Users/owner",
+        caller_uid: 501,
+        current_session_id: "sess-live-1",
+        current_cwd: "/Users/owner/Projects/curfew",
+        temp_root: "/var/folders/ab/cd/T",
+        captured_at: 1797940800,
+    }
+}
+
+pub fn proc(pid: u32, ppid: u32, command: str, start_time: u64) -> curfew.model.ProcFact {
+    curfew.model.ProcFact { pid, ppid, command: command.clone(), start_time }
+}
+
+pub fn find_app(r: curfew.model.ScanReport, name: str) -> Option<curfew.model.AppRecord> {
+    for a in r.apps {
+        if a.name == name { return .Some(a.clone()) }
+    }
+    .None
+}
+
+pub fn need_app(r: curfew.model.ScanReport, name: str) -> curfew.model.AppRecord fails { MissingItem } {
+    match find_app(r, name) {
+        .Some(a) => a,
+        .None => fail MissingItem {},
+    }
+}
+
+pub fn disk_fact(id: str, path: str, bytes: u64, age_secs: u64, label: str) -> curfew.model.DiskFact {
+    curfew.model.DiskFact { id: id.clone(), path: path.clone(), bytes, age_secs, label: label.clone() }
+}

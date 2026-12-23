@@ -1,0 +1,55 @@
+/// App uninstall eligibility facts, residue certainty, last-used null -> Never.
+namespace curfew.tests
+
+test "apps: Blender normal, null last-used is Never, name-only residue is not certain" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+        let blender = need_app(r.clone(), "Blender")?
+
+        assert blender.eligibility is .Normal
+        assert blender.uninstallable
+        assert blender.reason == "Uninstallable"
+        assert blender.last_used is .None
+        assert curfew.model.last_used_label(blender.last_used, 1797940800) == "Never"
+        assert blender.residue.len() == 3u64
+        assert !blender.residue[0].certain
+        assert blender.residue[1].certain
+        assert blender.residue[2].certain
+        assert curfew.model.app_residue_bytes(blender.clone(), true) == 1048576u64 + 4096u64
+        assert curfew.model.app_residue_bytes(blender.clone(), false) == 2097152u64 + 1048576u64 + 4096u64
+    }
+}
+
+test "apps: running, system, package-manager and protected are refused" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let firefox = need_app(r.clone(), "Firefox")?
+        assert firefox.eligibility is .Running
+        assert !firefox.uninstallable
+        assert firefox.reason == "Running — quit first"
+        assert firefox.last_used is .Some(_)
+        assert curfew.model.last_used_label(firefox.last_used, 1797940800) == "Today"
+
+        let hermes = need_app(r.clone(), "Hermes")?
+        assert hermes.eligibility is .Protected && !hermes.uninstallable
+        let curfew = need_app(r.clone(), "Curfew")?
+        assert curfew.eligibility is .Protected && !curfew.uninstallable
+        let safari = need_app(r.clone(), "Safari")?
+        assert safari.eligibility is .System && !safari.uninstallable
+        let ollama = need_app(r.clone(), "Ollama")?
+        assert ollama.eligibility is .PackageManager && !ollama.uninstallable
+        assert ollama.residue.len() == 1u64 && !ollama.residue[0].certain
+    }
+}
+
+test "apps: residue match certainty and last-used labels" {
+    assert curfew.model.residue_certain("bundle-id")
+    assert curfew.model.residue_certain("exact")
+    assert !curfew.model.residue_certain("name-only")
+    assert curfew.model.last_used_label(.None, 500000) == "Never"
+    assert curfew.model.last_used_label(.Some(500000u64), 500000) == "Today"
+    assert curfew.model.last_used_label(.Some(499900u64), 500000) == "Today"
+    assert curfew.model.last_used_label(.Some(500000u64 - 86400u64), 500000) == "Yesterday"
+    assert curfew.model.last_used_label(.Some(500000u64 - 3u64 * 86400u64), 500000) == "3 days ago"
+}

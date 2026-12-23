@@ -1,0 +1,8 @@
+Package {
+    name: "curfew.cli"
+    version: "0.0.1"
+    entry: "curfew.main"
+    deps: [
+        Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
+    ]
+}

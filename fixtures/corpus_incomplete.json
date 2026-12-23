@@ -1,0 +1,31 @@
+{
+  "meta": {
+    "captured_at": 1797940800,
+    "hostname": "curfew-fixture-mac",
+    "version": "2.0.0-m1",
+    "booted_at": 1797900000,
+    "home": "/Users/owner",
+    "caller_uid": 501,
+    "current_session_id": "sess-live-1",
+    "current_cwd": "/Users/owner/Projects/curfew",
+    "temp_root": "/var/folders/ab/cd/T",
+    "live_sessions": ["sess-live-1"],
+    "ended_sessions": [],
+    "scan": "incomplete",
+    "incomplete_reasons": ["permission: /Users/owner/Library/Caches/com.apple.protected is unreadable"],
+    "unreadable_paths": ["/Users/owner/Library/Caches/com.apple.protected"],
+    "errors": [],
+    "notes": ["partial fixture: one cache root could not be read"]
+  },
+  "processes": [
+    {"pid": 1, "ppid": 0, "uid": 0, "command": "/sbin/launchd", "exe": "/sbin/launchd", "start_time": 0, "age_secs": 400000}
+  ],
+  "ports": [],
+  "disk": [
+    {"id": "disk-uv", "path": "/Users/owner/.cache/uv", "bytes": 17072495000, "age_secs": 2592000, "label": "uv-cache"}
+  ],
+  "worktrees": [],
+  "sessions": [],
+  "apps": [],
+  "symlinks": []
+}

@@ -1,0 +1,48 @@
+/// Small pure text/path helpers shared by the rules.
+namespace curfew.model
+
+pub fn first_token(s: str) -> str {
+    let t = s.trim()
+    let parts = t.split(" ")
+    if parts.len() == 0 { return "" }
+    parts[0].clone()
+}
+
+pub fn basename(path: str) -> str {
+    let segs = path.split("/")
+    let out = ""
+    for s in segs {
+        if s.len() > 0 { out = s.clone() }
+    }
+    out
+}
+
+pub fn path_under(path: str, root: str) -> bool {
+    if root.len() == 0 { return false }
+    if root == "/" { return path.starts_with("/") }
+    if path == root { return true }
+    path.starts_with("${root}/")
+}
+
+pub fn has_dotdot(path: str) -> bool {
+    let segs = path.split("/")
+    for s in segs {
+        if s == ".." { return true }
+    }
+    false
+}
+
+pub fn normalize_path(path: str) -> str {
+    let segs = path.split("/")
+    let out = Vec.new<str>()
+    for s in segs {
+        if s.len() == 0 || s == "." { continue }
+        if s == ".." {
+            if out.len() > 0 { let _ = out.pop() ?? "" }
+            continue
+        }
+        out.push(s.clone())
+    }
+    if out.len() == 0 { return "/" }
+    "/${std.text.join(out, "/")}"
+}

@@ -257,3 +257,103 @@ Legacy bundle verified intact: `~/Applications/Curfew.app` still has `CFBundleId
 - **Binary plist decision:** `/usr/bin/plutil -convert json -o -` plus `std.json.Cursor` is the chosen path; no third-party parser.
 - **`pkg/ui` decision:** `ui.Scene`/`ui.run`/`ui.kit`/canvas/scroll/headless all work; no `pkg/tui` fallback needed for M0. `pkg/verify` was not exercised in M0 (scheduled for M4).
 - **Files created:** `spike/workspace.blood`, `spike/package.lock`, `spike/.gitignore`, `spike/probes/package.blood`, `spike/probes/main.blood`, `spike/ui/package.blood`, `spike/ui/main.blood`, `spike/ui/ui_tests.blood`; external bundle `~/Applications/Curfew-v2-spike.app`; `docs/known-issues.md`. `spike/.blood/` and `spike/build/` are ignored and not committed.
+
+**M1 model + fixture scan — 2026-12-22 — base commit `26497fa`; plan remains `status: active` (M2–M5 pending).**
+
+### 1. Workspace and packages
+
+Root: `workspace.blood` (`members: ["packages/curfew.model", "packages/curfew.cli", "tests"]`), `packages/curfew.model/package.blood`, `packages/curfew.cli/package.blood` (`entry: "curfew.main"`), `tests/package.blood`, `fixtures/`, `.gitignore` adds `.blood/`. Deviation to report: the plan file map lists a root `package.blood`; in a Blood workspace the root carries `workspace.blood` and each package carries its own `package.blood`, so there is no root `package.blood` (the CLI entry still builds as `curfew.main`).
+
+`packages/curfew.model` (pure, no deps, no I/O/network): `types.blood` (Category, Verdict, Action, Confidence, SourceType, UninstallEligibility, Source, ProcessRef, Warning, Evidence, ResidueItem, ResiduePath, AppRecord, Totals, Filters, ScanReport), `facts.blood` (fixture facts + Corpus), `text.blood` (path helpers), `source.blood` (walk_chain, resolve_source, warnings_for, warning code constants), `process.blood` (decide_process/process_item, protected set, orphan candidate rules, reap_guard), `port.blood` (socket-job resolution, ambiguity stays launchd, dead job, unowned, missing owner), `disk.blood` (protected set, path safety, symlink resolution, disk verdict precedence, worktrees, sessions, rebuild cost), `apps.blood` (eligibility facts, residue certainty, last-used label), `totals.blood` (compute_totals, reconcile), `report.blood` (build_report, report_json).
+`packages/curfew.cli`: `fixtures.blood` (fixture loader, `--fixtures DIR|FILE`), `main.blood` (read-only `curfew scan [--json]`; no sweep/reap/uninstall verbs exist in M1).
+
+### 2. Verification commands (real output)
+
+```text
+$ blood --version
+blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)
+
+$ blood check
+ok: check
+
+$ blood test
+ok listed=0 picked=24 executed=13 passed=24 failed=0 skipped=0 refused=0 cached=11
+
+$ blood test -k property --seeds 0:64
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+# each property: pass cases=64 (path safety, temp precedence, totals, reap safety)
+
+$ blood lint
+# exit 0, 0 warnings (advice-only needless_clone on read-borrow clones remains)
+
+$ blood build curfew.main -o build/curfew
+ok: built curfew.main -> build/curfew   (516,531 bytes)
+
+$ ./build/curfew scan
+scan complete: 80 items, 6 apps
+clear_now=457839104 regenerable=65068582957 review=3262543436 keep=3344119360
+processes=29 ports=9 errors=1 notes=1
+# exit 0
+
+$ ./build/curfew scan --json > build/scan.json          # exit 0
+$ ./build/curfew scan --json --fixtures fixtures/corpus_incomplete.json
+# exit 1; scan="incomplete", Errors=["unreadable path: /Users/owner/Library/Caches/com.apple.protected"],
+# Notes=["partial fixture: one cache root could not be read", "incomplete reason: permission: ..."]
+$ ./build/curfew bogus                                 # exit 4 (usage)
+$ ./build/curfew scan --json --fixtures /nonexistent    # exit 5 (cannot read fixture corpus)
+
+$ ./build/curfew scan --json | cmp - fixtures/scan.golden.json
+golden: identical
+```
+
+Golden: `fixtures/scan.golden.json` (72,147 bytes) pins the compact report; `tests/golden_tests.blood` compares the model report and round-trips `std.json.decode<ScanReport>` → `encode` identically. `grep -rnE 'Jev|jev|http|std\.sys\.Net|std\.net' packages tests` → no matches: rules are the only authority, no network/model runtime (C12).
+
+### 3. Scan JSON contract sample (fixture corpus)
+
+Top-level shape emitted: `{CapturedAt, Hostname, Version, BootedAt, Total, Filters, scan, totals, Items, Apps, Errors, Notes}`.
+
+```json
+{"CapturedAt":1797940800,"Hostname":"curfew-fixture-mac","Version":"2.0.0-m1","BootedAt":1797900000,"Total":80,"Filters":{"source":"","category":"","listening":false,"warnings":false},"scan":"complete","totals":{"clear_now":457839104,"regenerable":65068582957,"review":3262543436,"keep":3344119360,"processes":29,"ports":9,"items":80,"apps":6},"Items":[...],"Apps":[...],"Errors":["mdls: 1 app returned no Spotlight date (shown as Never)"],"Notes":["fixture corpus: M1 model rules; collectors arrive in M2"]}
+```
+
+Verdict counts over the 80 items: `ClearNow 5, Regenerable 7, Review 28, Keep 40`. Totals reconcile exactly: `tests/disk_tests.blood` ("totals reconcile exactly with the items (C3)") recomputes the four byte buckets, process/port counts (29/9), `Total == Items.len() == 80`, `apps == 6`, and `reconcile()` returns true; Hermes items are 0 bytes (never counted).
+
+Representative items:
+
+```text
+proc:4300  ClearNow Reap     proc.orphan_clear    Observed  source=Init  (tail -f /dev/null, witness root exited, ppid 1, no port/file)
+proc:4200  Review   Inspect  proc.daemon_helper  Inferred  source=Init  (__omp_worker_daemon)
+proc:500   Review   Inspect  proc.candidate_no_evidence Unknown source=Unknown parent_exited=true ("pid recycled: parent started after child")
+proc:510   Keep     Inspect  proc.keep           Unknown   source=Unknown ("parent unreadable (exists, not gone)")
+proc:520   Review   Inspect  proc.candidate_no_evidence Inferred source=Init parent_exited=true (session mismatch adoption)
+port:5432  Keep     Inspect  port.socket_job     Logged    source=Launchd dev.postgres.socket, note "Sockets: port 5432 (launchd starts /opt/homebrew/bin/postgres on a connection)"
+port:5433  Keep     Inspect  port.socket_job_ambiguous Inferred source=Launchd launchd (two jobs claim port; stays launchd)
+port:8888  Review   Inspect  port.dead_job       Logged    source=Launchd dev.dead.job
+disk-temp-uv ClearNow Reclaim disk.temp_precedence Observed ("temp root, older than 48 h, no owner: Clear now beats Regenerable", label uv-cache)
+disk-hermes  Keep   Inspect  disk.protected:hermes-protected (bytes 0, never counted or swept)
+disk-symlink-escape Keep Inspect disk.protected:hermes-protected (resolved symlink target)
+disk-build-stale Review Quarantine disk.build_stale (repo 40 d / artifact 30 d old)
+disk-build-warm  Keep Inspect disk.build_warm (repo 3 d / artifact 2 d old: stays warm)
+Blender    Normal  uninstallable=true  last_used=null  residue certain=[false,true,true]
+Firefox    Running uninstallable=false "Running — quit first"
+Hermes/Curfew Protected; Safari System; Ollama PackageManager — all uninstallable=false
+```
+
+### 4. Rule coverage and tests (24 tests, `tests/*_tests.blood`)
+
+- `tests/rules_tests.blood`: recycled PID stops chain + `parent_exited`; session-mismatch adoption (Init, not started-by); unreadable parent vs absent parent; source taxonomy (launchd label + plist metadata `keep_alive`/`trigger`/`domain`/logs, shell, ssh + remote_ip, cron, supervisor pm2, init, unknown); warning codes (all 13 emitted as review reasons); process classification over fixture corpus (protected self/ancestor, launchd service, app-owned, session-owned, orphan ClearNow, omp daemon Review, candidate port, no evidence, young, other uid, recycled, unreadable, adopted, gone, pm2/ssh/cron sources, high_rss/high_cpu/long_uptime, public_bind/deleted_binary/dyld_injection, temp_cwd/temp_exe); `reap_guard` refuses mutated candidates (C2); ports (socket job, ambiguity, dead job, unowned, missing owner, orphan, live owner, plain launchd).
+- `tests/disk_tests.blood`: temp-scratch precedence >48 h beats Regenerable; boundary at exactly 48 h stays Keep; owned temp Keep; regenerable/disposable/build/worktree/session-history/unlabeled/keep; every Regenerable/Review disk row has rule + restore cost (C3); protected set refusals for `~/.hermes/**`, Curfew store, `/System`, `/usr`, `.app`, `.git`, current cwd, `~/.ssh`, live-held, symlink escape; path safety (relative, `..`, system, hermes, curfew store refused; allowed roots accepted); selectable only when safe; worktrees dirty/merged/old/clean; sessions live/history/Hermes 0 bytes/confidence Observed/Logged/Unknown; totals reconciliation.
+- `tests/apps_tests.blood`: Blender normal + null last-used → Never + name-only residue `certain:false`; Firefox running refused; Hermes/Curfew protected; Safari system; Ollama package-manager; residue match certainty and last-used labels.
+- `tests/property_tests.blood` (seeded Tape, 8 seeds default, 64 seeds verified): path safety + symlink escape never selectable; temp >48 h no owner ClearNow regardless of cache label; totals reconcile on generated corpora; no process offered for reap unless parent gone, not launchd, caller uid, not protected.
+- `tests/golden_tests.blood`: JSON contract keys, evidence on every item, round-trip stable, golden scan identical, incomplete scan names reasons/errors and reconciles.
+
+Fixtures: `fixtures/corpus.json` (29 processes incl. omp daemon + orphan tail + recycled/adopted/unreadable/gone + launchd service + pm2/ssh/cron trees; 9 ports incl. one/two-job socket fixtures, dead job, unowned, missing owner; 32 disk facts incl. temp uv scratch, uv/hf/hy3dgen/sccache/homebrew/pnpm/npm, artifacts, protected set, symlink escape, dirty worktree, session history, unlabeled; 4 worktrees; 6 sessions incl. Hermes; 6 apps Blender/Firefox/Hermes/Curfew/Safari/Ollama), `fixtures/corpus_incomplete.json`, `fixtures/scan.golden.json`.
+
+### 5. Gaps and KIs
+
+- `KI-3`: unlabeled `ppid == 1` processes resolve to `Init`; launchd jobs without plist/`launchctl` metadata are indistinguishable from adopted orphans until M2 supplies launchd membership.
+- `KI-4`: `name_mismatch` warning is a substring heuristic; calibrate thresholds later.
+- `KI-5`: M1 scan is fixture-backed and resolves `fixtures/` relative to cwd; M2 replaces the loader with real collectors.
+- M1 exit codes are 0 complete / 1 incomplete / 4 usage / 5 fixture load failure; full 0–6 matrix and golden CLI matrix are M5.
+- No collectors, mutations, sweep/reap/uninstall, UI edits, root/sudo, or network calls were added.
+- Files created: `workspace.blood`, `.gitignore` (+`.blood/`), `packages/curfew.model/{package.blood,types.blood,facts.blood,text.blood,source.blood,process.blood,port.blood,disk.blood,apps.blood,totals.blood,report.blood}`, `packages/curfew.cli/{package.blood,fixtures.blood,main.blood}`, `tests/{package.blood,helpers.blood,rules_tests.blood,disk_tests.blood,apps_tests.blood,property_tests.blood,golden_tests.blood}`, `fixtures/{corpus.json,corpus_incomplete.json,scan.golden.json}`, `docs/known-issues.md` (KI-3..KI-5).

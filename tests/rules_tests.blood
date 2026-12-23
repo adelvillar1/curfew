@@ -1,0 +1,337 @@
+/// Rule tests for the pure model over the fixture corpus (M1).
+namespace curfew.tests
+
+// ---- Why-It-Exists chain: parent start-time invariant, adoption, unreadable vs gone ----
+
+test "why chain: recycled pid stops the chain and marks parent_exited" {
+    let parent = proc(400u32, 1u32, "/bin/zsh", 9000u64)
+    let child = curfew.model.ProcFact {
+        pid: 500, ppid: 400, uid: 501, command: "node /app/recycled.js", start_time: 1000,
+    }
+    let chain = curfew.model.walk_chain([parent.clone(), child.clone()], child.clone(), base_ctx())
+    assert chain.parent_exited
+    assert chain.note.contains("pid recycled")
+    assert chain.refs.len() == 1u64
+    assert chain.refs[0].parent_exited
+    let src = curfew.model.resolve_source(child, chain.refs, [parent, proc(500u32, 400u32, "node /app/recycled.js", 1000u64)], chain)
+    assert src.kind is .Unknown
+    assert src.description.contains("original parent exited")
+}
+
+test "why chain: session mismatch is adoption, not started-by" {
+    let parent = curfew.model.ProcFact {
+        pid: 515, ppid: 1, uid: 501, command: "/bin/zsh", start_time: 900, session_id: "sess-b",
+    }
+    let child = curfew.model.ProcFact {
+        pid: 520, ppid: 515, uid: 501, command: "node /app/adopted.js", start_time: 1000, session_id: "sess-a",
+    }
+    let chain = curfew.model.walk_chain([parent.clone(), child.clone()], child.clone(), base_ctx())
+    assert chain.adopted
+    assert chain.parent_exited
+    assert chain.note.contains("session mismatch")
+    let src = curfew.model.resolve_source(child, chain.refs, [parent], chain)
+    assert src.kind is .Init
+    assert src.description.contains("adopted by init")
+    assert !src.description.contains("started by")
+}
+
+test "why chain: unreadable parent is not gone; absent parent is gone" {
+    let unreadable = curfew.model.ProcFact {
+        pid: 510, ppid: 405, uid: 501, command: "node /app/unreadable.js", start_time: 1010,
+        parent_unreadable: true,
+    }
+    let c1 = curfew.model.walk_chain([unreadable.clone()], unreadable.clone(), base_ctx())
+    assert c1.unreadable
+    assert !c1.parent_exited
+    let s1 = curfew.model.resolve_source(unreadable, c1.refs, [], c1)
+    assert s1.kind is .Unknown
+    assert s1.description.contains("parent unreadable")
+
+    let gone = curfew.model.ProcFact {
+        pid: 530, ppid: 999, uid: 501, command: "node /app/gone.js", start_time: 1020,
+    }
+    let c2 = curfew.model.walk_chain([gone.clone()], gone.clone(), base_ctx())
+    assert !c2.unreadable
+    assert c2.parent_exited
+    assert c2.note.contains("parent pid absent")
+    let s2 = curfew.model.resolve_source(gone, c2.refs, [], c2)
+    assert s2.kind is .Unknown
+    assert s2.description.contains("original parent exited")
+}
+
+test "source taxonomy: launchd, shell, ssh, cron, supervisor, init, unknown" {
+    let launchd = proc(1u32, 0u32, "/sbin/launchd", 0u64)
+    let zsh = curfew.model.ProcFact {
+        pid: 10, ppid: 1, uid: 501, command: "/bin/zsh", start_time: 10, session_id: "s1",
+    }
+    let node = curfew.model.ProcFact {
+        pid: 11, ppid: 10, uid: 501, command: "node /app/x.js", start_time: 20, session_id: "s1",
+    }
+    let procs = [launchd.clone(), zsh, node.clone()]
+    let ch = curfew.model.walk_chain(procs, node.clone(), base_ctx())
+    let src = curfew.model.resolve_source(node.clone(), ch.refs, procs, ch)
+    assert src.kind is .Shell
+    assert src.name == "zsh"
+    assert map_is(src.details, "shell", "zsh")
+
+    // ssh: sshd -> zsh -> node
+    let sshd = curfew.model.ProcFact {
+        pid: 20, ppid: 1, uid: 0, command: "/usr/sbin/sshd -D", start_time: 5,
+    }
+    let remote_sh = curfew.model.ProcFact {
+        pid: 21, ppid: 20, uid: 501, command: "/bin/zsh", start_time: 6, remote_addr: "203.0.113.9", tty: "ttys004",
+    }
+    let remote_node = curfew.model.ProcFact {
+        pid: 22, ppid: 21, uid: 501, command: "node /app/r.js", start_time: 7,
+    }
+    let procs2 = [launchd.clone(), sshd, remote_sh, remote_node.clone()]
+    let ch2 = curfew.model.walk_chain(procs2, remote_node.clone(), base_ctx())
+    let src2 = curfew.model.resolve_source(remote_node.clone(), ch2.refs, procs2, ch2)
+    assert src2.kind is .Ssh
+    assert map_is(src2.details, "remote_ip", "203.0.113.9")
+
+    // cron: cron -> sh
+    let cron = curfew.model.ProcFact {
+        pid: 30, ppid: 1, uid: 0, command: "/usr/sbin/cron", start_time: 5,
+    }
+    let job = curfew.model.ProcFact {
+        pid: 31, ppid: 30, uid: 501, command: "/bin/sh /Users/owner/bin/job.sh", start_time: 6,
+    }
+    let procs3 = [launchd.clone(), cron, job.clone()]
+    let ch3 = curfew.model.walk_chain(procs3, job.clone(), base_ctx())
+    let src3 = curfew.model.resolve_source(job.clone(), ch3.refs, procs3, ch3)
+    assert src3.kind is .Cron
+
+    // supervisor: pm2 -> node
+    let pm2 = curfew.model.ProcFact {
+        pid: 40, ppid: 1, uid: 501, command: "/opt/homebrew/bin/pm2 start app.js", start_time: 5,
+    }
+    let pm2child = curfew.model.ProcFact {
+        pid: 41, ppid: 40, uid: 501, command: "node /app/pm2.js", start_time: 6,
+    }
+    let procs4 = [launchd.clone(), pm2, pm2child.clone()]
+    let ch4 = curfew.model.walk_chain(procs4, pm2child.clone(), base_ctx())
+    let src4 = curfew.model.resolve_source(pm2child.clone(), ch4.refs, procs4, ch4)
+    assert src4.kind is .Supervisor
+    assert src4.name == "pm2"
+
+    // launchd label wins and carries plist metadata
+    let jobfact = curfew.model.ProcFact {
+        pid: 50, ppid: 1, uid: 501, command: "/usr/bin/python3 /Users/owner/dsh/web.py",
+        launchd_label: .Some("dev.dsh.web"),
+        launchd_plist: .Some("/Users/owner/Library/LaunchAgents/dev.dsh.web.plist"),
+        launchd_keepalive: true,
+        launchd_trigger: "KeepAlive",
+        launchd_logs: .Some("/Users/owner/Library/Logs/dsh/web.log"),
+    }
+    let procs5 = [launchd.clone(), jobfact.clone()]
+    let ch5 = curfew.model.walk_chain(procs5, jobfact.clone(), base_ctx())
+    let src5 = curfew.model.resolve_source(jobfact.clone(), ch5.refs, procs5, ch5)
+    assert src5.kind is .Launchd
+    assert src5.name == "dev.dsh.web"
+    assert src5.unit_file is .Some(_)
+    assert map_is(src5.details, "keep_alive", "true")
+    assert map_is(src5.details, "trigger", "KeepAlive")
+    assert map_is(src5.details, "domain", "LaunchAgent")
+    assert src5.logs is .Some(_)
+
+    // adopted by init: ppid 1, no launchd label
+    let orphan = curfew.model.ProcFact {
+        pid: 60, ppid: 1, uid: 501, command: "/usr/bin/tail -f /dev/null", start_time: 30,
+    }
+    let procs6 = [launchd.clone(), orphan.clone()]
+    let ch6 = curfew.model.walk_chain(procs6, orphan.clone(), base_ctx())
+    let src6 = curfew.model.resolve_source(orphan.clone(), ch6.refs, procs6, ch6)
+    assert src6.kind is .Init
+    assert src6.description.contains("adopted by init")
+
+    // unknown: chain ends at launchd with no label and no ppid-1 break
+    let mystery = curfew.model.ProcFact {
+        pid: 70, ppid: 2, uid: 501, command: "/usr/local/bin/mystery", start_time: 30,
+    }
+    let chain_cut = curfew.model.Chain { refs: [curfew.model.ProcessRef { pid: 70, ppid: 2, command: "/usr/local/bin/mystery", start_time: 30 }], parent_exited: true, adopted: false, unreadable: false, note: "cut" }
+    let src7 = curfew.model.resolve_source(mystery, chain_cut.refs, [launchd], chain_cut)
+    assert src7.kind is .Unknown
+}
+
+test "warnings: codes are emitted as review reasons, not verdicts" {
+    let p = curfew.model.ProcFact {
+        pid: 900, ppid: 1, uid: 0, command: "/tmp/x/tool", exe: "/tmp/x/tool", cwd: "/tmp",
+        age_secs: 9000000, rss_bytes: 2147483648, cpu_secs: 8000, zombie_or_stopped: true,
+        dyld_injection: true, deleted_binary: true, launchd_label: .Some("com.example.web"),
+    }
+    let pf = curfew.model.PortFact { port: 8080, address: "0.0.0.0", pid: .Some(900) }
+    let chain = curfew.model.Chain { refs: [], parent_exited: true, adopted: false, unreadable: false, note: "cut" }
+    let src = curfew.model.unknown_source("test")
+    let ws = curfew.model.warnings_for(p, [pf], chain, src, base_ctx())
+    let codes = Vec.new<str>()
+    for w in ws { codes.push(w.code.clone()) }
+    assert codes.contains("zombie_or_stopped")
+    assert codes.contains("public_bind")
+    assert codes.contains("root")
+    assert codes.contains("high_rss")
+    assert codes.contains("high_cpu")
+    assert codes.contains("long_uptime")
+    assert codes.contains("temp_cwd")
+    assert codes.contains("temp_exe")
+    assert codes.contains("deleted_binary")
+    assert codes.contains("dyld_injection")
+    assert codes.contains("parent_exited")
+    assert codes.contains("name_mismatch")
+}
+
+test "process classification over the fixture corpus" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let prot = need_item(r.clone(), "proc:700")?
+        assert prot.verdict is .Keep && prot.rule == "proc.protected:curfew-self-or-ancestor"
+        let anc = need_item(r.clone(), "proc:701")?
+        assert anc.verdict is .Keep && anc.rule.contains("protected")
+
+        let svc = need_item(r.clone(), "proc:300")?
+        assert svc.verdict is .Keep && svc.rule == "proc.launchd_service"
+        assert svc.evidence.source.kind is .Launchd
+        assert has_warning(svc.clone(), "name_mismatch")
+        assert has_warning(svc.clone(), "long_uptime")
+
+        let app = need_item(r.clone(), "proc:210")?
+        assert app.verdict is .Keep && app.rule == "proc.app_owned"
+
+        let sess = need_item(r.clone(), "proc:4100")?
+        assert sess.verdict is .Keep && sess.rule == "proc.session_owned"
+        assert sess.evidence.source.kind is .Shell
+
+        let tail = need_item(r.clone(), "proc:4300")?
+        assert tail.verdict is .ClearNow && tail.action is .Reap
+        assert tail.rule == "proc.orphan_clear"
+        assert tail.confidence is .Observed
+        assert tail.evidence.source.kind is .Init
+        assert has_warning(tail.clone(), "no_supervisor")
+        assert curfew.model.reap_guard(tail.clone(), base_ctx())
+
+        let omp = need_item(r.clone(), "proc:4200")?
+        assert omp.verdict is .Review && omp.rule == "proc.daemon_helper"
+        assert omp.action is .Inspect
+
+        let port_candidate = need_item(r.clone(), "proc:4310")?
+        assert port_candidate.verdict is .Review && port_candidate.rule == "proc.candidate_port"
+
+        let no_ev = need_item(r.clone(), "proc:4320")?
+        assert no_ev.verdict is .Review && no_ev.rule == "proc.candidate_no_evidence"
+
+        let young = need_item(r.clone(), "proc:4325")?
+        assert young.verdict is .Review && young.rule == "proc.candidate_review"
+
+        let other_uid = need_item(r.clone(), "proc:4330")?
+        assert other_uid.verdict is .Keep && other_uid.rule == "proc.other_uid"
+        assert has_warning(other_uid.clone(), "root")
+        assert has_warning(other_uid.clone(), "temp_exe")
+
+        let recycled = need_item(r.clone(), "proc:500")?
+        assert recycled.verdict is .Review && recycled.evidence.parent_exited
+        assert recycled.evidence.source.kind is .Unknown
+        assert has_warning(recycled.clone(), "parent_exited")
+
+        let unreadable = need_item(r.clone(), "proc:510")?
+        assert unreadable.verdict is .Keep && unreadable.rule == "proc.keep"
+        assert unreadable.evidence.source.description.contains("unreadable")
+
+        let adopted = need_item(r.clone(), "proc:520")?
+        assert adopted.verdict is .Review && adopted.evidence.parent_exited
+        assert adopted.evidence.source.kind is .Init
+
+        let gone = need_item(r.clone(), "proc:530")?
+        assert gone.verdict is .Review && gone.evidence.parent_exited
+        assert gone.evidence.source.kind is .Unknown
+
+        let pm2 = need_item(r.clone(), "proc:171")?
+        assert pm2.evidence.source.kind is .Supervisor
+        let ssh = need_item(r.clone(), "proc:181")?
+        assert ssh.evidence.source.kind is .Ssh
+        let cron = need_item(r.clone(), "proc:191")?
+        assert cron.evidence.source.kind is .Cron
+
+        let sys = need_item(r.clone(), "proc:150")?
+        assert sys.verdict is .Keep
+        assert has_warning(sys.clone(), "high_rss")
+        assert has_warning(sys.clone(), "high_cpu")
+        assert has_warning(sys.clone(), "long_uptime")
+
+        let pub_bind = need_item(r.clone(), "proc:160")?
+        assert has_warning(pub_bind.clone(), "public_bind")
+        assert has_warning(pub_bind.clone(), "deleted_binary")
+        assert has_warning(pub_bind.clone(), "dyld_injection")
+
+        let temp = need_item(r.clone(), "proc:161")?
+        assert has_warning(temp.clone(), "temp_cwd")
+        assert has_warning(temp.clone(), "temp_exe")
+    }
+}
+
+test "reap guard refuses mutated candidates (C2)" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+        let tail = need_item(r, "proc:4300")?
+        assert curfew.model.reap_guard(tail.clone(), base_ctx())
+
+        let with_label = curfew.model.ResidueItem { evidence: curfew.model.Evidence { launchd_label: .Some("dev.x"), ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(with_label, base_ctx())
+
+        let wrong_uid = curfew.model.ResidueItem { evidence: curfew.model.Evidence { uid: .Some(0u32), ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(wrong_uid, base_ctx())
+
+        let not_gone = curfew.model.ResidueItem { evidence: curfew.model.Evidence { ppid: .Some(4099u32), parent_exited: false, ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(not_gone, base_ctx())
+
+        let protected_rule = curfew.model.ResidueItem { rule: "proc.protected:x", ..tail.clone() }
+        assert !curfew.model.reap_guard(protected_rule, base_ctx())
+
+        let holds_port = curfew.model.ResidueItem { evidence: curfew.model.Evidence { ports: [3000u16], ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(holds_port, base_ctx())
+
+        let launched = curfew.model.ResidueItem { evidence: curfew.model.Evidence { source: curfew.model.Source { kind: .Launchd, name: "dev.x" }, ..tail.evidence.clone() }, ..tail.clone() }
+        assert !curfew.model.reap_guard(launched, base_ctx())
+
+        let other_uid_proc = need_item(curfew.model.build_report(load_corpus()?), "proc:4330")?
+        assert !curfew.model.reap_guard(other_uid_proc, base_ctx())
+    }
+}
+
+test "ports: socket jobs, ambiguity, dead jobs, unowned, missing owner" {
+    provide { std.sys.SystemFs } {
+        let r = curfew.model.build_report(load_corpus()?)
+
+        let sock = need_item(r.clone(), "port:5432")?
+        assert sock.verdict is .Keep && sock.rule == "port.socket_job"
+        assert sock.evidence.source.kind is .Launchd
+        assert sock.evidence.source.name == "dev.postgres.socket"
+        assert sock.evidence.note.contains("Sockets: port 5432 (launchd starts /opt/homebrew/bin/postgres on a connection)")
+        assert sock.evidence.launchd_label is .Some("dev.postgres.socket")
+
+        let amb = need_item(r.clone(), "port:5433")?
+        assert amb.verdict is .Keep && amb.rule == "port.socket_job_ambiguous"
+        assert amb.evidence.source.kind is .Launchd
+        assert amb.evidence.source.name == "launchd"
+        assert has_warning(amb.clone(), "public_bind")
+
+        let dead = need_item(r.clone(), "port:8888")?
+        assert dead.verdict is .Review && dead.rule == "port.dead_job"
+        assert dead.evidence.source.name == "dev.dead.job"
+
+        let unowned = need_item(r.clone(), "port:9999")?
+        assert unowned.verdict is .Review && unowned.rule == "port.unowned"
+
+        let missing = need_item(r.clone(), "port:4002")?
+        assert missing.verdict is .Review && missing.rule == "port.missing_owner"
+
+        let orphan_port = need_item(r.clone(), "port:3000")?
+        assert orphan_port.verdict is .Review && orphan_port.rule == "port.orphan_review"
+
+        let live = need_item(r.clone(), "port:4100")?
+        assert live.verdict is .Keep && live.rule == "port.owner_keep"
+
+        let plain = need_item(r.clone(), "port:80")?
+        assert plain.verdict is .Keep && plain.rule == "port.launchd"
+    }
+}

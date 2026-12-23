@@ -1,0 +1,161 @@
+/// Curfew v2 core residue model: enums, evidence, items, apps, totals, report.
+/// Pure types and rules; no I/O, no network, no model calls.
+namespace curfew.model
+
+@derive(Copy, Eq, Ord, std.Json)
+pub enum Category { Process, Port, Disk, Worktree, SessionStore, App }
+
+@derive(Copy, Eq, Ord, std.Json)
+pub enum Verdict { ClearNow, Regenerable, Review, Keep }
+
+@derive(Copy, Eq, Ord, std.Json)
+pub enum Action { Reap, Quarantine, Reclaim, Uninstall, Inspect, None }
+
+@derive(Copy, Eq, std.Json)
+pub enum Confidence { Observed, Logged, Inferred, Unknown }
+
+@derive(Copy, Eq, std.Json)
+pub enum SourceType { Launchd, Shell, Ssh, Cron, Supervisor, Init, Unknown }
+
+@derive(Copy, Eq, std.Json)
+pub enum UninstallEligibility { Normal, Running, System, PackageManager, Protected }
+
+@derive(std.Json)
+pub struct Source {
+    kind: SourceType
+    name: str = ""
+    description: str = ""
+    unit_file: Option<str> = .None
+    logs: Option<str> = .None
+    details: Map<str, str> = Map.new<str, str>()
+}
+
+@derive(Eq, std.Json)
+pub struct ProcessRef {
+    pid: u32
+    ppid: u32
+    command: str
+    start_time: u64 = 0
+    parent_exited: bool = false
+    unreadable: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Warning {
+    code: str
+    text: str
+}
+
+@derive(std.Json)
+pub struct Evidence {
+    pid: Option<u32> = .None
+    ppid: Option<u32> = .None
+    uid: Option<u32> = .None
+    start_time: Option<u64> = .None
+    cmdline: Option<str> = .None
+    cwd: Option<str> = .None
+    ports: Vec<u16> = []
+    launchd_label: Option<str> = .None
+    path: Option<str> = .None
+    bytes: Option<u64> = .None
+    mtime: Option<u64> = .None
+    repo_last_commit: Option<u64> = .None
+    session_id: Option<str> = .None
+    note: str = ""
+    source: Source
+    why_exists: Vec<ProcessRef> = []
+    parent_exited: bool = false
+    warnings: Vec<Warning> = []
+    file_holders: Vec<u32> = []
+}
+
+@derive(std.Json)
+pub struct ResidueItem {
+    id: str
+    category: Category
+    title: str
+    bytes: u64 = 0
+    age_secs: u64 = 0
+    verdict: Verdict
+    action: Action
+    origin: str = ""
+    confidence: Confidence
+    evidence: Evidence
+    rule: str
+    restore: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ResiduePath {
+    path: str
+    bytes: u64 = 0
+    kind: str = ""
+    certain: bool = false
+}
+
+@derive(std.Json)
+pub struct AppRecord {
+    name: str
+    bundle_path: str
+    bundle_id: str = ""
+    version: str = ""
+    last_used: Option<u64> = .None
+    bundle_bytes: u64 = 0
+    residue: Vec<ResiduePath> = []
+    running_pids: Vec<u32> = []
+    system: bool = false
+    uninstallable: bool = false
+    eligibility: UninstallEligibility = .Normal
+    reason: str = ""
+}
+
+@derive(Eq, std.Json, Copy)
+pub struct Totals {
+    clear_now: u64 = 0
+    regenerable: u64 = 0
+    review: u64 = 0
+    keep: u64 = 0
+    processes: u64 = 0
+    ports: u64 = 0
+    items: u64 = 0
+    apps: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Filters {
+    source: str = ""
+    category: str = ""
+    listening: bool = false
+    warnings: bool = false
+}
+
+@derive(std.Json)
+pub struct ScanReport {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64 = 0
+    @std.Json(rename: "Hostname")
+    hostname: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BootedAt")
+    booted_at: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+    @std.Json(rename: "Filters")
+    filters: Filters = Filters {}
+    scan: str = "complete"
+    totals: Totals = Totals {}
+    @std.Json(rename: "Items")
+    items: Vec<ResidueItem> = []
+    @std.Json(rename: "Apps")
+    apps: Vec<AppRecord> = []
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+}
+
+/// Source with no known cause; description says why it is unknown, never a guess.
+pub fn unknown_source(description: str) -> Source {
+    Source { kind: .Unknown, name: "unknown", description: description.clone() }
+}

@@ -1,0 +1,58 @@
+/// Builds the read-only ScanReport from fixture facts. No mutation path.
+namespace curfew.model
+
+pub fn build_report(corpus: Corpus) -> ScanReport {
+    let meta = corpus.meta.clone()
+    let ctx = context_of(meta.clone())
+    let items = Vec.new<ResidueItem>()
+    for p in corpus.processes {
+        items.push(process_item(p.clone(), corpus.processes, corpus.ports, ctx))
+    }
+    for pf in corpus.ports {
+        items.push(port_item(pf.clone(), corpus.processes, ctx))
+    }
+    for d in corpus.disk {
+        items.push(disk_item(d.clone(), corpus.symlinks, ctx))
+    }
+    for w in corpus.worktrees {
+        items.push(worktree_item(w.clone(), ctx))
+    }
+    for s in corpus.sessions {
+        items.push(session_item(s.clone(), ctx))
+    }
+    let apps = Vec.new<AppRecord>()
+    for a in corpus.apps {
+        apps.push(classify_app(a.clone(), ctx))
+    }
+    let totals = compute_totals(items, apps)
+    let scan = if meta.scan == "incomplete" || meta.incomplete_reasons.len() > 0 || meta.unreadable_paths.len() > 0 {
+        "incomplete"
+    } else {
+        "complete"
+    }
+    let errors = Vec.new<str>()
+    for e in meta.errors { errors.push(e.clone()) }
+    for p in meta.unreadable_paths { errors.push("unreadable path: ${p}") }
+    let notes = Vec.new<str>()
+    for n in meta.notes { notes.push(n.clone()) }
+    for r in meta.incomplete_reasons { notes.push("incomplete reason: ${r}") }
+    ScanReport {
+        captured_at: meta.captured_at,
+        hostname: meta.hostname.clone(),
+        version: meta.version.clone(),
+        booted_at: meta.booted_at,
+        total: items.len(),
+        filters: Filters {},
+        scan,
+        totals,
+        items,
+        apps,
+        errors,
+        notes,
+    }
+}
+
+pub fn report_json(corpus: Corpus) -> str {
+    let r = build_report(corpus)
+    std.json.encode(r)
+}

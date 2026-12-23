@@ -1,0 +1,153 @@
+/// Seeded property tests (std.Tape) for path safety, temp precedence, totals, reap safety.
+namespace curfew.tests
+
+test "property: no path outside allowed roots or through a symlink escape is selectable" (seed: u64, mut random: std.Tape) {
+    let ctx = base_ctx()
+    let roots = [
+        "/tmp", "/var/tmp", "/Users/owner/.cache", "/Users/owner/Library/Caches",
+        "/Users/owner/Projects", "/Users/owner/.hermes", "/System", "/Users/owner/.ssh",
+    ]
+    let root_i: u64 = random.pick(8)
+    let root = roots[root_i]
+    let pool = ["a", "b", "..", ".", "", "sub", "x"]
+    let segs = Vec.new<str>()
+    let n: u64 = random.pick(4)
+    for i in 0..n {
+        let k: u64 = random.pick(7)
+        segs.push(pool[k].clone())
+    }
+    let rel = std.text.join(segs, "/")
+    let path = if rel == "" { root.clone() } else { "${root}/${rel}" }
+    let fact = disk_fact("p", path.clone(), 1000, 300000, "uv-cache")
+    let item = curfew.model.disk_item(fact, [], ctx)
+    if curfew.model.is_selectable(item, [], ctx) {
+        assert !curfew.model.has_dotdot(path.clone())
+        assert curfew.model.disk_protected_reason(path.clone(), ctx, false, []).len() == 0
+        assert curfew.model.allowed_root(path.clone(), ctx)
+    }
+
+    let targets = [
+        "/Users/owner/.hermes/cache", "/System/Library",
+        "/Users/owner/.ssh", "/Users/owner/.cache/uv",
+    ]
+    let t_i: u64 = random.pick(4)
+    let target = targets[t_i]
+    let sym = [curfew.model.SymlinkFact { path: "/tmp/link", target: target.clone() }]
+    let link_fact = disk_fact("l", "/tmp/link", 1000, 300000, "uv-cache")
+    let link_item = curfew.model.disk_item(link_fact, sym, ctx)
+    let prot = curfew.model.disk_protected_reason(target.clone(), ctx, false, []).len() > 0
+    if prot {
+        assert !curfew.model.is_selectable(link_item, sym, ctx)
+    } else {
+        assert curfew.model.is_selectable(link_item, sym, ctx)
+    }
+}
+
+test "property: temp scratch >48 h with no owner is Clear now regardless of cache label" (seed: u64, mut random: std.Tape) {
+    let ctx = base_ctx()
+    let age: u64 = random.pick(300000)
+    let owner_sel: u64 = random.pick(2)
+    let owner = if owner_sel == 0 { "" } else { "sess-live-1" }
+    let labels = ["uv-cache", "pnpm", "npm", "sccache", "", "node-compile-cache"]
+    let l_i: u64 = random.pick(6)
+    let label = labels[l_i]
+    let paths = ["/tmp/x", "/var/tmp/y", "/var/folders/ab/cd/T/z"]
+    let p_i: u64 = random.pick(3)
+    let fact = curfew.model.DiskFact {
+        owner: owner.clone(),
+        ..disk_fact("t", paths[p_i].clone(), 1000, age, label.clone())
+    }
+    let item = curfew.model.disk_item(fact, [], ctx)
+    if owner != "" {
+        assert item.verdict is .Keep && item.rule == "disk.live_owner"
+    } else if age > 172800u64 {
+        assert item.verdict is .ClearNow
+        assert item.rule == "disk.temp_precedence"
+    } else {
+        assert !(item.verdict is .ClearNow)
+    }
+}
+
+test "property: totals reconcile on generated corpora" (seed: u64, mut random: std.Tape) {
+    let corpus = curfew.model.Corpus {}
+    let n: u64 = random.pick(12)
+    let labels = ["uv-cache", "node-compile-cache", "build-output", "worktree", ""]
+    let paths = [
+        "/Users/owner/.cache/uv", "/tmp/x", "/Users/owner/Projects/app/.next",
+        "/Users/owner/.cache/other", "/Users/owner/Library/Caches/com.example.mystery",
+    ]
+    for i in 0..n {
+        let b: u64 = random.pick(1000000)
+        let age: u64 = random.pick(400000)
+        let l_i: u64 = random.pick(5)
+        let p_i: u64 = random.pick(5)
+        let fact = curfew.model.DiskFact {
+            id: "gen-${i}",
+            path: paths[p_i].clone(),
+            bytes: b,
+            age_secs: age,
+            label: labels[l_i].clone(),
+            mtime: 1797940800 - age,
+            repo_last_commit: 1797940800 - age,
+        }
+        corpus.disk.push(fact)
+    }
+    let app_n: u64 = random.pick(4)
+    for j in 0..app_n {
+        corpus.apps.push(curfew.model.AppFact {
+            name: "App${j}", bundle_path: "/Applications/App${j}.app",
+        })
+    }
+    let r = curfew.model.build_report(corpus)
+    assert curfew.model.reconcile(r.clone())
+    assert r.total == r.items.len()
+    assert r.totals.apps == r.apps.len()
+}
+
+test "property: no process is offered for reap unless parent gone, not launchd, caller uid, not protected" (seed: u64, mut random: std.Tape) {
+    let ctx = base_ctx()
+    let ppid_sel: u64 = random.pick(3)
+    let ppid: u32 = if ppid_sel == 0 { 1u32 } else if ppid_sel == 1 { 2u32 } else { 4099u32 }
+    let uid_sel: u64 = random.pick(2)
+    let uid: u32 = if uid_sel == 0 { 501u32 } else { 0u32 }
+    let cmds = [
+        "node /app/x.js", "/usr/bin/tail -f /dev/null", "__omp_worker_daemon",
+        "python3 /app/y.py", "/opt/homebrew/bin/mystery",
+    ]
+    let c_i: u64 = random.pick(5)
+    let witness_sel: u64 = random.pick(3)
+    let observed = witness_sel == 0
+    let exited = witness_sel == 0
+    let age: u64 = random.pick(300)
+    let ports: Vec<u16> = if random.pick(4) == 0 { [3000u16] } else { [] }
+    let label_sel: u64 = random.pick(5)
+    let label: Option<str> = if label_sel == 0 { .Some("dev.x") } else { .None }
+    let prot_sel: u64 = random.pick(6)
+    let prot = if prot_sel == 0 { "curfew-self-or-ancestor" } else { "" }
+    let p = curfew.model.ProcFact {
+        pid: 5000, ppid, uid,
+        command: cmds[c_i].clone(),
+        exe: "/opt/homebrew/bin/node",
+        age_secs: age,
+        ports: ports.clone(),
+        witness_observed: observed,
+        witness_root_exited: exited,
+        launchd_label: label.clone(),
+        protected_reason: prot.clone(),
+    }
+    let procs = [
+        proc(1u32, 0u32, "/sbin/launchd", 0u64),
+        proc(4099u32, 1u32, "/bin/zsh", 200u64),
+        p.clone(),
+    ]
+    let item = curfew.model.process_item(p, procs, [], ctx)
+    assert curfew.model.reap_guard(item.clone(), ctx) || !(item.action is .Reap)
+    if item.verdict is .ClearNow {
+        assert curfew.model.reap_guard(item.clone(), ctx)
+        assert uid == 501u32
+        assert ppid != 4099u32
+        assert label is .None
+        assert prot == ""
+        assert ports.len() == 0u64
+    }
+}

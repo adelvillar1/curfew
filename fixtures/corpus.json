@@ -1,0 +1,164 @@
+{
+  "meta": {
+    "captured_at": 1797940800,
+    "hostname": "curfew-fixture-mac",
+    "version": "2.0.0-m1",
+    "booted_at": 1797900000,
+    "home": "/Users/owner",
+    "caller_uid": 501,
+    "current_session_id": "sess-live-1",
+    "current_cwd": "/Users/owner/Projects/curfew",
+    "temp_root": "/var/folders/ab/cd/T",
+    "curfew_ancestors": [700, 701],
+    "live_sessions": ["sess-live-1"],
+    "ended_sessions": ["sess-ended-9"],
+    "scan": "complete",
+    "incomplete_reasons": [],
+    "unreadable_paths": [],
+    "errors": ["mdls: 1 app returned no Spotlight date (shown as Never)"],
+    "notes": ["fixture corpus: M1 model rules; collectors arrive in M2"]
+  },
+  "processes": [
+    {"pid": 1, "ppid": 0, "uid": 0, "command": "/sbin/launchd", "exe": "/sbin/launchd", "start_time": 0, "age_secs": 400000, "rss_bytes": 4000000},
+    {"pid": 150, "ppid": 1, "uid": 0, "command": "/usr/sbin/syslogd", "exe": "/usr/sbin/syslogd", "start_time": 10, "age_secs": 9000000, "rss_bytes": 2147483648, "cpu_secs": 8000},
+    {"pid": 200, "ppid": 1, "uid": 501, "command": "/Applications/Terminal.app/Contents/MacOS/Terminal", "exe": "/Applications/Terminal.app/Contents/MacOS/Terminal", "start_time": 100, "age_secs": 300000},
+    {"pid": 210, "ppid": 1, "uid": 501, "command": "/Applications/Open Design.app/Contents/MacOS/OpenDesign", "exe": "/Applications/Open Design.app/Contents/MacOS/OpenDesign", "start_time": 110, "age_secs": 5000, "rss_bytes": 84000000},
+    {"pid": 300, "ppid": 1, "uid": 501, "command": "/usr/bin/python3 /Users/owner/dsh/web.py", "exe": "/usr/bin/python3", "start_time": 120, "age_secs": 9000000, "rss_bytes": 200000000, "launchd_label": "dev.dsh.web", "launchd_plist": "/Users/owner/Library/LaunchAgents/dev.dsh.web.plist", "launchd_keepalive": true, "launchd_trigger": "KeepAlive", "launchd_logs": "/Users/owner/Library/Logs/dsh/web.log"},
+    {"pid": 400, "ppid": 1, "uid": 501, "command": "/bin/zsh", "exe": "/bin/zsh", "start_time": 9000, "age_secs": 100, "session_id": "sess-other"},
+    {"pid": 4099, "ppid": 1, "uid": 501, "command": "/bin/zsh -l", "exe": "/bin/zsh", "start_time": 200, "age_secs": 10000, "session_id": "sess-live-1"},
+    {"pid": 4100, "ppid": 4099, "uid": 501, "command": "node /Users/owner/Projects/app/server.js", "exe": "/opt/homebrew/bin/node", "cwd": "/Users/owner/Projects/app", "start_time": 250, "age_secs": 5000, "rss_bytes": 120000000, "session_id": "sess-live-1"},
+    {"pid": 4200, "ppid": 1, "uid": 501, "command": "__omp_worker_daemon --run", "exe": "/Users/owner/.omp/bin/omp", "start_time": 300, "age_secs": 5000, "rss_bytes": 21000000},
+    {"pid": 4300, "ppid": 1, "uid": 501, "command": "/usr/bin/tail -f /dev/null", "exe": "/usr/bin/tail", "start_time": 310, "age_secs": 5000, "rss_bytes": 8000000, "witness_observed": true, "witness_root_exited": true},
+    {"pid": 4310, "ppid": 1, "uid": 501, "command": "node /Users/owner/Projects/app/worker.js", "exe": "/opt/homebrew/bin/node", "start_time": 320, "age_secs": 3000, "rss_bytes": 90000000, "ports": [3000], "witness_observed": true, "witness_root_exited": true},
+    {"pid": 4320, "ppid": 1, "uid": 501, "command": "node /Users/owner/Projects/app/helper.js", "exe": "/opt/homebrew/bin/node", "start_time": 330, "age_secs": 200, "rss_bytes": 60000000},
+    {"pid": 4325, "ppid": 1, "uid": 501, "command": "node /Users/owner/Projects/app/short.js", "exe": "/opt/homebrew/bin/node", "start_time": 340, "age_secs": 30, "rss_bytes": 30000000, "witness_observed": true, "witness_root_exited": true},
+    {"pid": 4330, "ppid": 1, "uid": 0, "command": "node /tmp/root-agent.js", "exe": "/tmp/root-agent.js", "start_time": 350, "age_secs": 5000, "witness_observed": true, "witness_root_exited": true},
+    {"pid": 500, "ppid": 400, "uid": 501, "command": "node /Users/owner/Projects/app/recycled.js", "exe": "/opt/homebrew/bin/node", "start_time": 1000, "age_secs": 2000, "rss_bytes": 45000000},
+    {"pid": 510, "ppid": 405, "uid": 501, "command": "node /Users/owner/Projects/app/unreadable.js", "exe": "/opt/homebrew/bin/node", "start_time": 1010, "age_secs": 2000, "rss_bytes": 41000000, "parent_unreadable": true},
+    {"pid": 515, "ppid": 1, "uid": 501, "command": "/bin/zsh", "exe": "/bin/zsh", "start_time": 900, "age_secs": 10000, "session_id": "sess-b"},
+    {"pid": 520, "ppid": 515, "uid": 501, "command": "node /Users/owner/Projects/app/adopted.js", "exe": "/opt/homebrew/bin/node", "start_time": 1000, "age_secs": 1500, "session_id": "sess-a"},
+    {"pid": 530, "ppid": 999, "uid": 501, "command": "node /Users/owner/Projects/app/gone.js", "exe": "/opt/homebrew/bin/node", "start_time": 1020, "age_secs": 1000},
+    {"pid": 700, "ppid": 1, "uid": 501, "command": "/Applications/Curfew.app/Contents/MacOS/Curfew scan --json", "exe": "/Applications/Curfew.app/Contents/MacOS/Curfew", "start_time": 360, "age_secs": 10, "protected_reason": "curfew-self-or-ancestor"},
+    {"pid": 701, "ppid": 700, "uid": 501, "command": "/bin/zsh", "exe": "/bin/zsh", "start_time": 361, "age_secs": 10, "protected_reason": "curfew-ancestor-shell"},
+    {"pid": 160, "ppid": 1, "uid": 501, "command": "/opt/homebrew/bin/public-bind-server", "exe": "/opt/homebrew/bin/public-bind-server", "start_time": 370, "age_secs": 100, "ports": [8080], "dyld_injection": true, "deleted_binary": true},
+    {"pid": 161, "ppid": 1, "uid": 501, "command": "/tmp/agent/tool --run", "exe": "/tmp/agent/tool", "cwd": "/tmp", "start_time": 380, "age_secs": 50},
+    {"pid": 170, "ppid": 1, "uid": 501, "command": "/opt/homebrew/bin/pm2 start app.js", "exe": "/opt/homebrew/bin/pm2", "start_time": 390, "age_secs": 50000},
+    {"pid": 171, "ppid": 170, "uid": 501, "command": "node /Users/owner/Projects/app/pm2child.js", "exe": "/opt/homebrew/bin/node", "start_time": 400, "age_secs": 40000},
+    {"pid": 180, "ppid": 1, "uid": 0, "command": "/usr/sbin/sshd -D", "exe": "/usr/sbin/sshd", "start_time": 410, "age_secs": 200000},
+    {"pid": 181, "ppid": 180, "uid": 501, "command": "/bin/zsh", "exe": "/bin/zsh", "start_time": 420, "age_secs": 15000, "remote_addr": "203.0.113.9", "tty": "ttys004"},
+    {"pid": 190, "ppid": 1, "uid": 0, "command": "/usr/sbin/cron", "exe": "/usr/sbin/cron", "start_time": 430, "age_secs": 200000},
+    {"pid": 191, "ppid": 190, "uid": 501, "command": "/bin/sh /Users/owner/bin/job.sh", "exe": "/bin/sh", "start_time": 440, "age_secs": 12000}
+  ],
+  "ports": [
+    {"port": 3000, "address": "127.0.0.1", "pid": 4310},
+    {"port": 5432, "address": "127.0.0.1", "pid": 1, "socket_jobs": [{"label": "dev.postgres.socket", "plist": "/Users/owner/Library/LaunchAgents/dev.postgres.socket.plist", "program": "/opt/homebrew/bin/postgres", "sock_service": "5432"}]},
+    {"port": 5433, "address": "0.0.0.0", "pid": 1, "socket_jobs": [{"label": "dev.a.socket", "plist": "/Users/owner/Library/LaunchAgents/dev.a.socket.plist", "program": "/usr/local/bin/a", "sock_service": "5433"}, {"label": "dev.b.socket", "plist": "/Users/owner/Library/LaunchAgents/dev.b.socket.plist", "program": "/usr/local/bin/b", "sock_service": "5433"}]},
+    {"port": 9999, "address": "127.0.0.1"},
+    {"port": 8888, "address": "127.0.0.1", "dead_label": "dev.dead.job"},
+    {"port": 8080, "address": "0.0.0.0", "pid": 160},
+    {"port": 80, "address": "127.0.0.1", "pid": 1},
+    {"port": 4100, "address": "127.0.0.1", "pid": 4100},
+    {"port": 4002, "address": "127.0.0.1", "pid": 77777}
+  ],
+  "disk": [
+    {"id": "disk-temp-uv", "path": "/var/folders/ab/cd/T/uv-scratch-123", "bytes": 72351744, "age_secs": 259200, "label": "uv-cache"},
+    {"id": "disk-tmp-tsx", "path": "/tmp/tsx-cache-old", "bytes": 20971520, "age_secs": 200000, "label": "tsx-cache"},
+    {"id": "disk-tmp-young", "path": "/tmp/fresh-scratch", "bytes": 5242880, "age_secs": 3600, "label": ""},
+    {"id": "disk-tmp-boundary", "path": "/tmp/boundary-48h", "bytes": 1048576, "age_secs": 172800, "label": ""},
+    {"id": "disk-tmp-owned", "path": "/tmp/live-session-scratch", "bytes": 10485760, "age_secs": 300000, "owner": "sess-live-1"},
+    {"id": "disk-uv", "path": "/Users/owner/.cache/uv", "bytes": 17072495000, "age_secs": 2592000, "label": "uv-cache"},
+    {"id": "disk-hf", "path": "/Users/owner/.cache/huggingface", "bytes": 14925010000, "age_secs": 2592000, "label": "huggingface"},
+    {"id": "disk-hy3dgen", "path": "/Users/owner/.cache/hy3dgen", "bytes": 7516192768, "age_secs": 2592000, "label": "hy3dgen"},
+    {"id": "disk-sccache", "path": "/Users/owner/Library/Caches/Mozilla.sccache", "bytes": 10952166604, "age_secs": 2592000, "label": "sccache"},
+    {"id": "disk-homebrew", "path": "/Users/owner/Library/Caches/Homebrew", "bytes": 2362232012, "age_secs": 2592000, "label": "homebrew"},
+    {"id": "disk-pnpm", "path": "/Users/owner/Library/pnpm", "bytes": 7193900000, "age_secs": 2592000, "label": "pnpm"},
+    {"id": "disk-npm", "path": "/Users/owner/.npm", "bytes": 5046586573, "age_secs": 2592000, "label": "npm"},
+    {"id": "disk-node-compile", "path": "/Users/owner/.cache/node-compile-cache", "bytes": 314572800, "age_secs": 259200, "label": "node-compile-cache"},
+    {"id": "disk-dsh-ws", "path": "/Users/owner/Library/Caches/dsh-workspace-changes-abc", "bytes": 41943040, "age_secs": 259200, "label": "dsh-workspace-changes"},
+    {"id": "disk-hermes", "path": "/Users/owner/.hermes/cache", "bytes": 524288000, "age_secs": 259200, "label": "uv-cache"},
+    {"id": "disk-hermes-log", "path": "/Users/owner/.hermes/logs/gateway.log", "bytes": 52428800, "age_secs": 86400},
+    {"id": "disk-curfew-store", "path": "/Users/owner/Library/Application Support/Curfew/v2/snapshot.json", "bytes": 1048576, "age_secs": 3600},
+    {"id": "disk-system", "path": "/System/Library/Caches/com.apple.foo", "bytes": 104857600, "age_secs": 864000},
+    {"id": "disk-usr", "path": "/usr/share/man", "bytes": 10485760, "age_secs": 864000},
+    {"id": "disk-app-bundle", "path": "/Applications/Blender.app/Contents/Resources/cache", "bytes": 2097152, "age_secs": 864000},
+    {"id": "disk-git", "path": "/Users/owner/Projects/app/.git/objects", "bytes": 20971520, "age_secs": 864000},
+    {"id": "disk-cwd", "path": "/Users/owner/Projects/curfew/build/tmp", "bytes": 5242880, "age_secs": 864000},
+    {"id": "disk-ssh", "path": "/Users/owner/.ssh", "bytes": 1024, "age_secs": 864000},
+    {"id": "disk-live-held", "path": "/Users/owner/.cache/uv/lockfile-held", "bytes": 2097152, "age_secs": 864000, "live_held": true, "file_holders": [4099]},
+    {"id": "disk-symlink-escape", "path": "/tmp/scratch-link", "bytes": 31457280, "age_secs": 300000, "is_symlink": true, "symlink_target": "/Users/owner/.hermes/cache"},
+    {"id": "disk-build-stale", "path": "/Users/owner/Projects/old-app/.next", "bytes": 1288490188, "age_secs": 8640000, "label": "build-output", "mtime": 1795348800, "repo_last_commit": 1794484800},
+    {"id": "disk-build-warm", "path": "/Users/owner/Projects/active-app/.next", "bytes": 524288000, "age_secs": 172800, "label": "build-output", "mtime": 1797768000, "repo_last_commit": 1797681600},
+    {"id": "disk-worktree-dirty", "path": "/Users/owner/Projects/app/.worktrees/feat", "bytes": 314572800, "age_secs": 172800, "label": "worktree", "uncommitted": 4},
+    {"id": "disk-codex-sessions", "path": "/Users/owner/.codex/sessions", "bytes": 175112192, "age_secs": 1728000, "label": "codex-sessions"},
+    {"id": "disk-opencode", "path": "/Users/owner/.local/share/opencode", "bytes": 269484032, "age_secs": 1728000, "label": "opencode-store"},
+    {"id": "disk-unlabeled", "path": "/Users/owner/Library/Caches/com.example.mystery", "bytes": 52428800, "age_secs": 1728000, "label": ""},
+    {"id": "disk-keep-other", "path": "/Users/owner/Projects/app/src", "bytes": 1048576, "age_secs": 1728000, "label": ""}
+  ],
+  "symlinks": [
+    {"path": "/tmp/scratch-link", "target": "/Users/owner/.hermes/cache"}
+  ],
+  "worktrees": [
+    {"id": "wt-dirty", "path": "/Users/owner/Projects/app/.worktrees/feat-a", "repo": "app", "branch": "feat/a", "last_commit": 1797854400, "age_secs": 172800, "bytes": 314572800, "dirty_files": 4, "merged": false},
+    {"id": "wt-merged", "path": "/Users/owner/Projects/app/.worktrees/feat-b", "repo": "app", "branch": "feat/b", "last_commit": 1795350000, "age_secs": 2592000, "bytes": 209715200, "dirty_files": 0, "merged": true},
+    {"id": "wt-old", "path": "/Users/owner/Projects/app/.worktrees/feat-c", "repo": "app", "branch": "feat/c", "last_commit": 1795350000, "age_secs": 2592000, "bytes": 104857600, "dirty_files": 0, "merged": false},
+    {"id": "wt-clean", "path": "/Users/owner/Projects/app/.worktrees/feat-d", "repo": "app", "branch": "feat/d", "last_commit": 1797854400, "age_secs": 172800, "bytes": 52428800, "dirty_files": 0, "merged": false}
+  ],
+  "sessions": [
+    {"id": "sess-live-1", "harness": "claude", "root_pid": 4099, "store_path": "/Users/owner/.claude/projects/app", "bytes": 2097152, "live": true, "last_used": 1797940000, "witness_events": 3, "logged_events": 2, "child_pids": [4100]},
+    {"id": "sess-ended-9", "harness": "codex", "root_pid": 4300, "store_path": "/Users/owner/.codex/sessions/ended-9", "bytes": 12582912, "live": false, "last_used": 1797900000, "witness_events": 5, "logged_events": 1, "child_pids": [4300]},
+    {"id": "sess-hermes", "harness": "hermes", "store_path": "/Users/owner/.hermes/state.db", "bytes": 346030080, "live": true, "last_used": 1797940000},
+    {"id": "sess-omp", "harness": "omp", "root_pid": 4200, "store_path": "/Users/owner/.omp/logs", "bytes": 4194304, "live": true, "last_used": 1797940000, "logged_events": 2, "child_pids": [4200]},
+    {"id": "sess-opencode", "harness": "opencode", "store_path": "/Users/owner/.local/share/opencode", "bytes": 269484032, "live": false, "last_used": 1797900000, "logged_events": 1},
+    {"id": "sess-inferred", "harness": "zcode", "store_path": "/Users/owner/.zcode/workspace/abc", "bytes": 5242880, "live": false, "last_used": 1797800000}
+  ],
+  "apps": [
+    {
+      "name": "Blender", "bundle_path": "/Applications/Blender.app", "bundle_id": "org.blenderfoundation.blender", "version": "4.2.0",
+      "last_used": null, "bundle_bytes": 951582720,
+      "residue": [
+        {"path": "/Users/owner/Library/Application Support/Blender", "bytes": 2097152, "kind": "app-support", "match_kind": "name-only"},
+        {"path": "/Users/owner/Library/Caches/org.blenderfoundation.blender", "bytes": 1048576, "kind": "cache", "match_kind": "bundle-id"},
+        {"path": "/Users/owner/Library/Preferences/org.blenderfoundation.blender.plist", "bytes": 4096, "kind": "preferences", "match_kind": "exact"}
+      ],
+      "running_pids": [], "system": false, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Firefox", "bundle_path": "/Applications/Firefox.app", "bundle_id": "org.mozilla.firefox", "version": "134.0",
+      "last_used": 1797937200, "bundle_bytes": 556793856,
+      "residue": [
+        {"path": "/Users/owner/Library/Application Support/Firefox", "bytes": 1258291200, "kind": "app-support", "match_kind": "name-only"},
+        {"path": "/Users/owner/Library/Caches/org.mozilla.firefox", "bytes": 209715200, "kind": "cache", "match_kind": "bundle-id"}
+      ],
+      "running_pids": [2200], "system": false, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Hermes", "bundle_path": "/Applications/Hermes.app", "bundle_id": "ai.hermes.desktop", "version": "0.9.0",
+      "last_used": 1797938000, "bundle_bytes": 314572800,
+      "residue": [
+        {"path": "/Users/owner/.hermes/state.db", "bytes": 346030080, "kind": "store", "match_kind": "exact"}
+      ],
+      "running_pids": [], "system": false, "package_manager": false, "protected_app": true
+    },
+    {
+      "name": "Curfew", "bundle_path": "/Applications/Curfew-v2.app", "bundle_id": "dev.curfew.app", "version": "2.0.0-m1",
+      "last_used": 1797939000, "bundle_bytes": 1572864,
+      "residue": [
+        {"path": "/Users/owner/Library/Application Support/Curfew", "bytes": 1048576, "kind": "store", "match_kind": "bundle-id"}
+      ],
+      "running_pids": [], "system": false, "package_manager": false, "protected_app": true
+    },
+    {
+      "name": "Safari", "bundle_path": "/System/Applications/Safari.app", "bundle_id": "com.apple.Safari", "version": "18.0",
+      "last_used": 1797930000, "bundle_bytes": 125829120,
+      "residue": [], "running_pids": [], "system": true, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Ollama", "bundle_path": "/opt/homebrew/Caskroom/ollama/0.5/Ollama.app", "bundle_id": "com.electron.ollama", "version": "0.5.1",
+      "last_used": 1797800000, "bundle_bytes": 753926144,
+      "residue": [
+        {"path": "/Users/owner/Library/Application Support/Ollama", "bytes": 5242880, "kind": "app-support", "match_kind": "name-only"}
+      ],
+      "running_pids": [], "system": false, "package_manager": true, "protected_app": false
+    }
+  ]
+}
