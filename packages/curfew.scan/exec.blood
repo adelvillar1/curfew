@@ -32,6 +32,39 @@ pub fn run_tool(program: str, args: Vec<str>) -> ToolOut needs { std.sys.Process
     ToolOut { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone(), ms: out.elapsed_ms }
 }
 
+/// Run `program <args>` for each argument vector concurrently and return
+/// `ToolOut` in input order. `std.sys.run_argvs` returns empty stdout in
+/// Blood 0.0.19 (KI-50); `std.sys.run_capture_batch` captures bytes correctly.
+pub fn run_tools_batch(program: str, arg_lists: Vec<Vec<str>>, width: u64) -> Vec<ToolOut> needs { std.sys.Process } {
+    let cmds = Vec.new<std.sys.Command>()
+    for args in arg_lists {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        cmds.push(cmd.clone())
+    }
+    let outs = try { std.sys.run_capture_batch(cmds, width)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.BytesOutput>()
+    }
+    let res = Vec.new<ToolOut>()
+    for o in outs {
+        let ok = false
+        let code = 254u64
+        match o.status {
+            std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+            std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+            std.sys.Exit.Unknown => { code = 254u64 }
+        }
+        let so = try { std.bytes.to_str(o.stdout.clone())? } catch {
+            std.Malformed { .. } => "".clone()
+        }
+        let se = try { std.bytes.to_str(o.stderr.clone())? } catch {
+            std.Malformed { .. } => "".clone()
+        }
+        res.push(ToolOut { ok, code, stdout: so, stderr: se, ms: o.elapsed_ms })
+    }
+    res
+}
+
 pub fn now_secs() -> u64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     if t.ns <= 0i64 { return 0u64 }
