@@ -830,3 +830,113 @@ Real-machine store untouched: no `~/Library/Application Support/Curfew/v2` creat
 - KI-34 Sessions `History` button disabled; session-history Review selected only via Disk checkbox → Quarantine preview.
 - Updates: KI-16 (all requests fulfilled inside `drive()` when a turn returns; tick auto-refresh still unverified), KI-18 (no headless UI tests; QA harness + captures), KI-22 (UI fixture reap refuses identity-not-captured; QA live reap flag), KI-26 (UI requires explicit selection; Review rows ticked on Disk), KI-27 (app `CURFEW_STORE`/`CURFEW_FIXTURES`), KI-30 (UI refused apply + restore conflict exercised; hard failure leaving an intent open still unit-only).
 - No M5/witness, no real-machine mutation, no root/network/Jev, no contract/mockup edits.
+
+**M5a1 `curfew why` — 2026-12-23 — base `437e068`; code `608c44a`, tests/goldens `566c4c8`; docs commit follows. Plan stays `status: active` (M5a2 `curfew all`, witness, packaging, M5b pending).**
+
+### 1. What shipped
+
+- `curfew.model/why.blood` (new): pure why rules — target matching (positional name substring first, command-line arguments only when no name matched, `--exact` = whole name or path segment, empty value invalid never match-all; `--pid`, `--port`, `--file` holders, `--app`), `why_report` / `why_report_port` / `why_tree` / `why_short_rows` / `why_warnings_row`, `why_exit_code`. Reuses `decide_process`, `port_item`, `walk_chain`, `resolve_source`, `warnings_for` — no new verdict/source rules.
+- `curfew.scan/why.blood` (new): `collect_why()` light corpus (ps snapshot, lsof, launchd list/print, port facts, app records; **no disk walk**) + `live_file_holders(path)` (`/usr/sbin/lsof -nP -F pcn -- <path>`, absolute path).
+- `curfew.cli/why.blood` (new): human report (chain root → target with `? (original parent exited)`, `? adopted (original parent exited)`, `? parent unreadable (exists, not gone)`; Source kind/name/description + `plist`/`logs`/details `label`/`domain`/`keep_alive`/`trigger`/`program`/`socket`/`manager`/`remote_ip`/`tty`/`shell`/`session`/`schedule`/`logs`/`why`; warnings; context), `--tree`, `--short`, `--warnings`, ambiguity candidate list + `use --pid`.
+- `curfew.cli/main.blood`: `why` verb, `run_why`/`emit_why`, flags `--pid --port --file --exact --short --tree --warnings` (+ existing `--app --json --fixtures`), `load_corpus(..., light)`; `scan`/`sweep` reject why-only flags (exit 4).
+- JSON contract (stable, additive): `--json` `{Target, Process, Ancestry, Source, Warnings, Context}`; `--tree` `{Target, Ancestry, Children}` (nested `{PID, Command, Source, Warnings, Children}`); `--short` list of `{PID, Command, PPID, ParentExited}`; `--warnings` `{Target, PID, Process, Command, Warnings}`. `Context` = `{CWD, Ports, Verdict, Rule, Note, FileHolders, Ambiguous, Notes}`.
+- Fixtures: `fixtures/why/corpus.json` (one case per source + exit path: unknown/no-warning 901, clean shell session 1001 → 1002 → 1004, launchd metadata 910, ssh 921, cron 931, pm2 941, app-owned 1003, orphan 1010, root 1030, socket jobs 7000/7001, app record `Calc`, file holder `held.lock`); goldens `fixtures/why_contract_{report,tree,short,warnings}.golden`.
+- Tests: `tests/why_tests.blood` — 20 new tests (56 → **76**).
+
+### 2. Verification (real output)
+
+```text
+$ ~/.blood/bin/blood check                → ok: check
+$ ~/.blood/bin/blood test                 → ok listed=0 picked=76 executed=45 passed=76 failed=0 skipped=0 refused=0 cached=31
+$ ~/.blood/bin/blood test -k why          → ok listed=0 picked=23 executed=20 passed=23 failed=0 skipped=0 refused=0 cached=3
+$ ~/.blood/bin/blood build curfew.main -o build/curfew → ok: built curfew.main -> build/curfew
+$ ./build/curfew scan --fixtures fixtures → scan complete: 80 items, 6 apps (0 ms)   exit 0  (M1 golden unchanged)
+```
+
+Fixture exit-code matrix (`--fixtures fixtures/why` unless noted, real runs):
+
+```text
+why --pid 1001                      exit 0  Source: shell — zsh · proc.session_owned
+why --pid 910 / 1010 / 1030         exit 1  warnings: name_mismatch / no_supervisor / root+no_supervisor
+why --pid 999999                    exit 2  "curfew why: pid:999999: not found"
+why --pid 510  (fixtures/)          exit 3  "? parent unreadable (exists, not gone)" · warnings none
+why node                            exit 4  "ambiguous: 9 matches for name:node; use --pid" + 9 rows
+why --short --tree / --port abc / --port 0 / --pid 0 / (no target)   exit 4
+why --pid 1 --fixtures /nonexistent exit 5  "curfew why: cannot read fixture corpus (/nonexistent)"
+why --pid 901                       exit 6  Source: unknown — no explaining ancestor, no warnings
+why --port 7000                     exit 0  Source: launchd — dev.owner.sock · note "Sockets: port 7000 (launchd starts /opt/homebrew/bin/sockd on a connection)"
+why --port 7001                     exit 1  "ambiguous: 2 jobs claim port 7001; stays launchd" (port.socket_job_ambiguous) + public_bind
+why --port 9999 / 8888              exit 1  port.unowned "gap, never hidden" / port.dead_job "dev.dead.job"
+why --file …/held.lock              exit 0  file holders: 1001 node /Users/owner/Projects/app/server.js
+why --app Calc                      exit 1  1003 /Applications/Calc.app/Contents/MacOS/Calc (proc.app_owned)
+why --app Firefox (fixtures/)       exit 2  "no running process (app Firefox (/Applications/Firefox.app))"
+why --pid 1020 --pid 1030 --json    exit 4  report for 1020 with "Ambiguous":[1030]
+```
+
+Chain rules on the fixture corpus (real output): `--pid 500` → `? (original parent exited)`, source unknown, warning `parent_exited`, note `pid recycled: parent started after child`; `--pid 510` → unreadable marker, exit 3; `--pid 520` → `? adopted (original parent exited)`, source `init` "adopted by init after original parent exited", note `session mismatch`; `--pid 530` → `? (original parent exited)`, note `original parent exited; parent pid absent`. `--pid 4099 --tree` → children `4100 … [shell]`; `--pid 1001 --tree` → `1002` → `1004` (grandchild).
+
+Goldens: `--pid 910 --json` == `fixtures/why_contract_report.golden` (launchd label/plist/domain/keep_alive/trigger + logs), `--pid 1001 --tree --json`, `--pid 1001 --pid 1002 --short --json`, `--pid 1010 --warnings --json`; all four pinned by tests with encode→decode→encode round-trip.
+
+### 3. Live e2e on this Mac (built binary, no `--fixtures`; `collect_why` timing)
+
+```text
+$ time ./build/curfew why --pid 1
+why pid:1 — /sbin/launchd · Ancestry [1] · Source unknown (no explaining ancestor) · Warnings: root
+real 0m0.503s                                   exit 1
+
+$ ./build/curfew why --pid $$    (own shell; 5-node chain launchd → osascript → python → python → bash)
+Why it exists: 1 /sbin/launchd · 87719 osascript … · 87720 python3 … · 87724 python3 … · 44235 /bin/bash -c …
+Source: shell — bash · interactive shell bash · verdict Keep (proc.protected:curfew-self-or-ancestor)   exit 0
+(chain rows echo the full ps command line — KI-39)
+
+$ ./build/curfew why --port 7000
+why port:7000 — /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+Source: launchd — com.apple.controlcenter · plist /System/Library/LaunchAgents/com.apple.controlcenter.plist
+domain LaunchAgent · keep_alive false · trigger RunAtLoad · Warnings: public_bind (*:7000), name_mismatch
+verdict Keep (port.owner_keep) · cwd /                         exit 1
+
+$ ./build/curfew why --file "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor"
+why file:… — 1 /sbin/launchd → 702 … · Source launchd application.com.apple.ActivityMonitor.… · name_mismatch
+file holders: 702 …                                            exit 1     (single holder resolves)
+
+$ ./build/curfew why --file ~/.hermes/logs/gateway.log
+ambiguous: 3 matches for file:…; use --pid <pid>               exit 4     (87719, 87720, 87724)   [KI-35]
+
+$ ./build/curfew why --app "Activity Monitor"
+why app:Activity Monitor — 702 …  exit 1  (see --port 7000 report; same launchd app job)
+$ ./build/curfew why --app Notes       → ambiguous: 2 matches (699 + SpotlightIndexExtension 55853)  exit 4   [KI-36]
+$ ./build/curfew why --app Tailscale   → ambiguous: 2 matches (696 + IPNExtension 1063)              exit 4   [KI-36]
+
+$ ./build/curfew why --pid 1 --json | head -c 700
+{"Target":"pid:1","Process":{"PID":1,"PPID":0,"UID":0,"Command":"/sbin/launchd",…,"LaunchdLabel":null},
+ "Ancestry":[{"pid":1,"ppid":0,…}],"Source":{"kind":"Unknown",…},"Warnings":[{"code":"root",…}],
+ "Context":{"CWD":"","Ports":[],"Verdict":"Keep","Rule":"proc.protected:launchd",…}}
+$ ./build/curfew why --pid 702 --tree --json
+{"Target":"pid:702","Ancestry":[…1…, …702…],"Children":[]}
+$ ./build/curfew why --pid 1 --json >/dev/null   → exit 1      (live exit codes: 1 warnings, 2 not found, 4 invalid)
+```
+
+Read-only check: no `~/Library/Application Support/Curfew/v2` store created; `scan-cache.json` mtime unchanged (`Dec 22 23:43:12 2026`, checked 01:38 after the `why` runs) — `why` writes nothing.
+
+### 4. Tests
+
+76 total (56 → 76; 20 new in `tests/why_tests.blood`): target resolution (name vs args, `--exact`, multiple, empty invalid, pid/port miss), chain rules (recycled pid, adoption, unreadable vs gone, root→target order, self-parent loop, missing pid), source taxonomy (launchd with plist/KeepAlive/trigger/Logs, shell, ssh, cron, supervisor, init, unknown), socket-job one vs two vs owner vs missing port, warnings (codes, verdict untouched, warnings row), `--file` holders (exact + directory prefix + report context), `--app` (app record + bundle-path fallback), tree/short (children, ppid, parent_exited), 3 JSON golden tests (report/tree+short+warnings) with round-trip, exit-code matrix (0/1/3/4/6 plus Review-without-warnings → 1), ambiguous list filtering. Exit 2/5 are CLI-level (e2e above); exit 3 comes from the unreadable-parent fixture.
+
+### 5. Gaps / KIs (all in `docs/known-issues.md`)
+
+- KI-35 `--file` only answers single-holder paths (multi-holder → exit 4 list); Unix-socket server/client split not implemented.
+- KI-36 `--app` case-sensitive and includes `.appex` plugins (Notes/Tailscale ambiguous on this Mac).
+- KI-37 why CLI edge semantics (one target kind per call, exclusive modes, repeated `--port`, ambiguous `--json` shape not goldened, installed-not-running app → 2).
+- KI-38 `collect_why` still runs session/worktree/app collectors; 0.50 s wall per call; no shared snapshot with `scan`.
+- KI-39 `why` output not sanitized (control/C1/bidi), full argv echoed, no length cap — spec §8 security/C11 pending (M5b).
+- KI-40 exit-code precedence documented (`parent_exited` chain exits 1, not 6).
+
+### 6. Deviations from the M5a1 brief
+
+- `--port` target report is built from the port rule (`port_item`), so `Process` is the owner (or launchd pid 1 for a socket job, or `null` for an unowned/dead port) and `Context.Rule`/`Verdict` carry the port rule.
+- Multiple matches: human modes print the candidate list + `--pid` hint and exit 4 (no partial report); `--short` prints all matched rows; `--json` emits the first match's report with `Context.Ambiguous` (additive).
+- `Process` is `Option` in the JSON (`null` when nothing in the process table owns the target); `Ancestry` rows reuse the scan's `ProcessRef` field names.
+- `--file` live mode runs a targeted `lsof -- <path>` and unions it with corpus holders; fixture mode uses corpus facts only.
+- Exit-code precedence chosen: 5 > 4 > 2 > 3 > 1 > 6 > 0 (KI-40).
+
+No `curfew all`, no witness/packaging/UI/M5b, no mutations, no root/network/Jev, no contract/mockup edits.
