@@ -461,8 +461,10 @@ Record gaps and choose fallback per gap; no M2 work until the gate passes.
   absolute helper paths; no env/secret leakage.
 - **UI**: headless render of each view; visual gate via screenshots in night + paper at 1280×880 and
   1024×768; owner reads the captures.
-- **Performance**: full scan < 10 s on this Mac (739 procs, 37 ports, 100+ GB cache roots) using
-  metadata only; rescan < 2 s; UI first paint < 300 ms from snapshot.
+- **Performance**: full scan under 10 s on a quiet host and ≤ ~10.4 s under concurrent load
+  on this Mac (owner-approved host-conditional amendment 2026-12-23; 739 procs, 37 ports,
+  100+ GB cache roots) using metadata only; rescan < 2 s; UI first paint < 300 ms from
+  snapshot (not yet measured — KI-63).
 
 ---
 
@@ -472,7 +474,7 @@ Record gaps and choose fallback per gap; no M2 work until the gate passes.
 | --- | --- | --- |
 | **M0** | Spike + stack decision | All five checks pass or fallback recorded; owner sees the note |
 | **M1** | `curfew.model` (source/warnings/why-chain) + `curfew scan --json` read-only | Rule tests + fixture golden pass; no mutation path |
-| **M2** | Collectors + launchd plist/socket jobs + file holders + apps discovery + attribution/warnings | Scan complete on this Mac < 10 s; incomplete reasons named; `curfew why` works on pid/port/file |
+| **M2** | Collectors + launchd plist/socket jobs + file holders + apps discovery + attribution/warnings | Scan complete on this Mac (quiet-host < 10 s; loaded ≤ ~10.4 s per 2026-12-23 amendment); incomplete reasons named; `curfew why` works on pid/port/file |
 | **M3** | `pkg/ui` app with all 7 views + drilldowns + inspector chain/source/warnings | Screens match mockup tokens; night/paper; 1024×768; screenshots |
 | **M4** | Sweep + uninstall + journal + restore | Dry run no journal; apply verify; kill/restart; model `Proved` |
 | **M5** | `curfew why/all` + JSON contract/exit codes + witness + history + packaging + docs | Fixture orphan detected; golden JSON passes; exit codes 0–6; app launches from `~/Applications` |
