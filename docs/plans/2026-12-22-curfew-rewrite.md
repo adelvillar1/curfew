@@ -788,3 +788,45 @@ Real-machine store untouched: `ls "$HOME/Library/Application Support/Curfew/v2"`
 - No UI/M4b/M5 edits, no witness, no real-machine mutation, no root/network/Jev, no contract/mockup changes, no secrets.
 - Deviation to report: added `--store DIR` flag and `restore` does not scan; fixture plans skip identity enrichment; `curfew sweep --yes --fixtures` on a Reap entry would refuse at apply (no live pid).
 - Files: new `packages/curfew.exec/{package,util,plan,journal,fsops,reap,quarantine,apply,driver}.blood`; changed `workspace.blood`, `packages/curfew.cli/{package,main}.blood`, `tests/{package,helpers,exec_tests,exec_property_tests,lifecycle_tests}.blood`, `package.lock`, `docs/known-issues.md` (KI-21..29); probe/e2e scripts under `~/.hermes/profiles/builder/cache/scratch/m4a/`.
+
+**M4b app wiring (`curfew.app` ↔ `curfew.exec`) — 2026-12-22 — base `73eb34b`; code commits `5f97275`, `97dc5d7`, `06a245f`; docs commit follows. Plan stays `status: active` (M5 pending).**
+
+### 1. What shipped
+
+- `curfew.exec` gains `list_quarantine` (store view for restore UI) + a TempDir test → 56 tests.
+- App state/main wired to `curfew.exec`: **Sweep** requires an explicit preview then Confirm & apply (two-step; no auto-actions), shows per-entry result and the journal; **Apps** uninstall modal previews bundle + certain residue and moves them to quarantine on confirm (running/system/package-manager/Hermes/Curfew refusals shown); **Restore** lists quarantine entries, confirms, restores, and shows restored/already-restored/conflict; **Processes** Reap enabled only on orphan candidates (verified with a QA-spawned orphan; real scan has 0 candidates until witness M5).
+- QA-only overrides (`CURFEW_STORE`, `CURFEW_FIXTURES`, `CURFEW_QA_*`) drive the same `on()` messages as clicks under a TempDir store; flagged for removal/documentation in M5 (KI-31). Approved layout/tokens unchanged.
+
+### 2. Verification (real output)
+
+```text
+$ ~/.blood/bin/blood check      → ok: check
+$ ~/.blood/bin/blood test       → ok picked=56 executed=25 passed=56 failed=0 refused=0
+$ ~/.blood/bin/blood build curfew.main -o build/curfew → ok
+$ python3 ~/.hermes/profiles/builder/cache/scratch/m4b/qa.py  (TempDir /var/folders/...; app log excerpts in qa-all.txt)
+sweep-preview: preview 2 action(s) reclaim 2, 9 B; no journal; no deletion
+sweep-apply: 2 ok; journal [(1,intent,d-temp),(2,outcome,d-temp,deleted,verified),(3,intent,d-uv),(4,outcome,d-uv,deleted,verified)]
+sweep-empty: nothing preselected, no journal, disabled controls + reason
+uninstall-preview: modal preview, nothing moved
+uninstall-apply: Uninstall app:Calc quarantined verified=true; journal intent→outcome; qid 18f3cc4f…
+uninstall-refused: refused:app is running (pid …) verified=false; nothing moved
+restore: restored 2 path(s); second restore already-restored; conflict:destination exists refused, BLOCK file untouched
+reap: QA-spawned /usr/bin/tail -f /dev/null; preview names pid 39148 + command; applied terminated verified=true via exec identity re-check
+```
+
+Captures (vision-read): `~/.hermes/profiles/builder/cache/scratch/m4b/m4b-{sweep-preview,sweep-applied,sweep-empty,uninstall-preview,uninstall-result,uninstall-refused,restore-list,restore-confirm,restore-result,restore-conflict,reap-preview,reap-applied}.png`. Reading `m4b-uninstall-result-s.png` confirms modal **Done · quarantined · verified=true · app:Calc**, total 17 B = bundle 9 B + certain residue 8 B, name-only 9 B excluded, journal plan line; long qid/paths and `Quarantined —` chip are ellipsised (KI-32). Reading `m4b-sweep-applied-s.png` confirms Last apply 2 ok (d-temp/d-uv deleted verified), log #1–#4 intent/outcome, quarantine 0 entries, no overlap; some strings ellipsised (KI-32 family).
+
+Real-machine store untouched: no `~/Library/Application Support/Curfew/v2` created; legacy v1 store (Nov 26) untouched; no stray Curfew process.
+
+### 3. Tests
+
+56 total: M4a 55 + 1 `list_quarantine`. No headless UI tests; app wiring exercised by the QA harness (scripted `on` messages + TempDir store/fixtures) and vision-read captures.
+
+### 4. Gaps / KIs
+
+- KI-31 QA env surface (`CURFEW_STORE`/`CURFEW_FIXTURES`/`CURFEW_QA_*`); fixture corpus report is static post-apply (row updated by app note; file truth from TempDir) — document/remove M5.
+- KI-32 `Last action` ellipsised at 24 chars; full text in inspector/modal; preview id/path ellipsis (KI-19 family).
+- KI-33 UI Reap verified only with QA-spawned orphan + `CURFEW_QA_LIVE_REAP=1`; real scan has 0 ClearNow Reap candidates until witness M5.
+- KI-34 Sessions `History` button disabled; session-history Review selected only via Disk checkbox → Quarantine preview.
+- Updates: KI-16 (all requests fulfilled inside `drive()` when a turn returns; tick auto-refresh still unverified), KI-18 (no headless UI tests; QA harness + captures), KI-22 (UI fixture reap refuses identity-not-captured; QA live reap flag), KI-26 (UI requires explicit selection; Review rows ticked on Disk), KI-27 (app `CURFEW_STORE`/`CURFEW_FIXTURES`), KI-30 (UI refused apply + restore conflict exercised; hard failure leaving an intent open still unit-only).
+- No M5/witness, no real-machine mutation, no root/network/Jev, no contract/mockup edits.
