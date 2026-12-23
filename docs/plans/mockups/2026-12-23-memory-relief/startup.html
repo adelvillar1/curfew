@@ -65,9 +65,9 @@ tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{backg
 .head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
 .head h4{margin:0;font-size:15px;letter-spacing:-.01em;font-family:var(--mono)}
 .head small{display:block;font-size:10px;color:var(--muted);margin-top:3px}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:11px}.kv dt{color:var(--faint)}.kv dd{margin:0;color:var(--ink-2);text-align:right;font-family:var(--mono);font-size:10.5px}
+.kv{display:grid;grid-template-columns:82px minmax(0,1fr);gap:4px 10px;font-size:11px}.kv dt{color:var(--faint)}.kv dd{margin:0;color:var(--ink-2);text-align:right;font-family:var(--mono);font-size:10.5px;min-width:0;overflow-wrap:anywhere}
 .actions{display:flex;flex-wrap:wrap;gap:7px}
-.box{border:1px solid var(--line-soft);border-radius:8px;padding:9px 10px;background:var(--bg-2);font-size:11px;color:var(--ink-2);line-height:1.5}
+.box{border:1px solid var(--line-soft);border-radius:8px;padding:9px 10px;background:var(--bg-2);font-size:11px;color:var(--ink-2);line-height:1.5;overflow-wrap:anywhere}
 .box.warn{border-color:rgba(242,184,92,.35);background:var(--amber-soft);color:var(--amber)}
 .box b{color:var(--ink)}
 .subhead{display:flex;justify-content:space-between;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint);margin-top:1px}
@@ -134,7 +134,7 @@ tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{backg
             <tbody>
               <tr class="sel" data-sel="curfew">
                 <td><div class="item"><b>com.adelvillar1.curfew-menubar</b><small>~/Library/LaunchAgents/com.adelvillar1.curfew-menubar.plist</small></div></td>
-                <td>Agent</td><td>User</td><td>pid 1126 · 28 MB</td><td><span class="chip rust">Retired app</span></td>
+                <td>Agent</td><td>User</td><td>not running · exit 0</td><td><span class="chip rust">Retired app</span></td>
               </tr>
               <tr data-sel="dsh">
                 <td><div class="item"><b>com.dsh.restart-head-once</b><small>~/Library/LaunchAgents/com.dsh.restart-head-once.plist</small></div></td>
@@ -169,19 +169,19 @@ tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{backg
           <div class="mini-note">Trigger, program path, last exit, runs, RSS and ports are in the inspector. System-wide <span style="font-family:var(--mono)">/Library</span> jobs need admin and are never changed from Curfew.</div>
         </div>
         <div class="panel inspector">
-          <div class="ph"><h3>Selected item · retired Curfew</h3><small>user LaunchAgent · pid 1126</small></div>
+          <div class="ph"><h3>Selected item · retired Curfew</h3><small>user LaunchAgent · not running</small></div>
           <div class="body">
             <div class="head"><div><h4>com.adelvillar1.curfew-menubar</h4><small>~/Library/LaunchAgents/com.adelvillar1.curfew-menubar.plist</small></div><span class="chip rust">Retired app</span></div>
-            <div class="box warn"><b>Points at the retired Curfew 0.2.1.</b> The v2 app at <span style="font-family:var(--mono)">/Applications/Curfew.app</span> has its own lifecycle and does not need this launch agent. Last exit 0 · runs 3 since boot · port —.</div>
+            <div class="box warn"><b>Legacy 0.2.1 label — retired.</b> The plist now resolves to the installed <span style="font-family:var(--mono)">Curfew.app/Contents/MacOS/Curfew --background</span>; Curfew v2 does not use this label. Not running · last exit 0 · runs — · port —.</div>
             <dl class="kv">
-              <dt>Trigger</dt><dd>RunAtLoad · KeepAlive</dd>
-              <dt>Program</dt><dd>/Applications/Curfew-legacy-0.2.1.app/Contents/MacOS/Curfew</dd>
-              <dt>Holding</dt><dd>28 MB · 1 proc · no ports</dd>
+              <dt>Trigger</dt><dd>RunAtLoad only · not KeepAlive</dd>
+              <dt>Program</dt><dd>/Users/alejandrodelvillar/Applications/Curfew.app/Contents/MacOS/Curfew --background</dd>
+              <dt>Holding</dt><dd>0 MB while stopped · no ports</dd>
               <dt>Scope</dt><dd>user · gui/501</dd>
             </dl>
             <div class="actions"><button class="btn danger" id="openDisable">Disable agent…</button><button class="btn">Quarantine plist…</button><button class="btn">Reveal plist</button></div>
             <div class="subhead"><span>Why it exists</span><span>launchd · RunAtLoad</span></div>
-            <div class="box">Loaded from <span style="font-family:var(--mono)">~/Library/LaunchAgents</span> at login; launchd keeps it alive (KeepAlive). It is the legacy menubar agent from the 0.2.1 app, not Curfew v2. No listening port; no current app owns its label.</div>
+            <div class="box">Loaded from <span style="font-family:var(--mono)">~/Library/LaunchAgents</span> at login; RunAtLoad only (not KeepAlive). It is the legacy menubar agent from 0.2.1; the installed v2 app does not use its label. No listening port; not running now.</div>
             <div class="subhead"><span>Other startup items</span><span>highlights</span></div>
             <div class="box"><b>com.dsh.restart-head-once</b> — exit 127, 14 runs, program missing; <b>com.dsh.web</b> — 268 MB, port 57801; <b>OneDrive Sync Service</b> — login item, 79 MB. <span style="color:var(--muted)">Background Items list (sfltool) timed out on this Mac; open System Settings → General → Login Items for Apple's view.</span></div>
             <div class="actions"><button class="btn">Open Login Items settings</button></div>
@@ -195,9 +195,9 @@ tr:last-child td{border-bottom:0}tbody tr{cursor:pointer}tbody tr:hover td{backg
 
 <div class="overlay" id="disableModal">
   <div class="modal">
-    <div class="mh"><div><h3>Disable legacy Curfew agent?</h3><small>com.adelvillar1.curfew-menubar · user LaunchAgent · pid 1126 · 28 MB</small></div><button class="x">×</button></div>
+    <div class="mh"><div><h3>Disable legacy Curfew agent?</h3><small>com.adelvillar1.curfew-menubar · user LaunchAgent · not running · 0 MB</small></div><button class="x">×</button></div>
     <div class="mb">
-      <div class="box">Runs <b>launchctl disable gui/501/com.adelvillar1.curfew-menubar</b> then <b>launchctl bootout gui/501/com.adelvillar1.curfew-menubar</b>. The agent stops now and stays disabled across login.</div>
+      <div class="box">Runs <b>launchctl disable gui/501/com.adelvillar1.curfew-menubar</b> then <b>launchctl bootout gui/501/com.adelvillar1.curfew-menubar</b>. The agent stays disabled across login; it is not running now.</div>
       <div class="box warn">This is the legacy Curfew 0.2.1 agent, not the v2 app you are using. Reversible with Enable; the plist is not deleted.</div>
       <div class="box" style="font-family:var(--mono);font-size:10px">plan: disable_startup · disable → bootout → verify unloaded<br>guard: user agent only · not self/Apple/Hermes → journal intent → outcome</div>
     </div>
