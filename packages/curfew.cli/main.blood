@@ -14,12 +14,13 @@ fn err(s: str) needs { std.sys.Stdio } {
 }
 
 fn usage() needs { std.sys.Stdio } {
-    err("usage: curfew scan [--json] [--fixtures DIR] [--fresh]\n")
+    err("usage: curfew scan [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
     err("       curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]\n")
-    err("                  [--short|--tree|--warnings] [--json] [--fixtures DIR]\n")
+    err("                  [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]\n")
+    err("       curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
-    err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR]\n")
+    err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
     err("       curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]\n")
     err("       curfew restore <id> [--json] [--store DIR]\n")
     err("       curfew witness [--interval SECS] [--once] [--json] [--store DIR]\n")
@@ -213,7 +214,7 @@ struct CorpusRes {
     msg: str = ""
 }
 
-fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool, light: bool, all_mode: bool) -> CorpusRes needs {
+fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool, light: bool, all_mode: bool, store: str) -> CorpusRes needs {
     std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
 } {
     let out = CorpusRes {}
@@ -243,12 +244,12 @@ fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool, light: bool, all_
     } else if light {
         // `why`/`all` need processes, ports and app records only: no disk walk.
         if all_mode {
-            out.corpus = curfew.scan.collect_all()
+            out.corpus = curfew.scan.collect_all_store(store.clone())
         } else {
-            out.corpus = curfew.scan.collect_why()
+            out.corpus = curfew.scan.collect_why_store(store.clone())
         }
     } else {
-        out.corpus = curfew.scan.collect(fresh)
+        out.corpus = curfew.scan.collect_store(fresh, store.clone())
     }
     out
 }
@@ -547,15 +548,15 @@ fn run_why(args: Args) -> u8 needs {
         err("curfew why: one target name per call (use --pid for several)\n")
         return 4u8
     }
-    if args.dry_run || args.yes || args.ids.len() > 0u64 || args.store != "" || args.fresh || args.once || args.interval != "" {
-        err("curfew why: read-only; --dry-run/--yes/--id/--store/--fresh/--once/--interval do not apply\n")
+    if args.dry_run || args.yes || args.ids.len() > 0u64 || args.fresh || args.once || args.interval != "" {
+        err("curfew why: read-only; --dry-run/--yes/--id/--fresh/--once/--interval do not apply (--store DIR reads a QA store)\n")
         return 4u8
     }
     if args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64 {
         err("curfew why: --listening/--summary/--source/--since/--parent belong to curfew all\n")
         return 4u8
     }
-    let loaded = load_corpus(args.use_fixtures, args.fixtures.clone(), false, true, false)
+    let loaded = load_corpus(args.use_fixtures, args.fixtures.clone(), false, true, false, args.store.clone())
     if !loaded.ok {
         err("curfew why: ${loaded.msg}\n")
         return loaded.code
@@ -695,10 +696,10 @@ fn run_all(args: Args) -> u8 needs {
         err("curfew all: choose one of --short, --tree, or --summary (--summary --tree is allowed)\n")
         return 4u8
     }
-    if args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.fresh
+    if args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.fresh
         || args.once || args.interval != ""
         || args.rest.len() > 0u64 || args.exact || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 {
-        err("curfew all: read-only; --dry-run/--yes/--id/--app/--store/--fresh/--exact/--pid/--port/--file/--once/--interval do not apply\n")
+        err("curfew all: read-only; --dry-run/--yes/--id/--app/--fresh/--exact/--pid/--port/--file/--once/--interval do not apply (--store DIR reads a QA store)\n")
         return 4u8
     }
     let srcs = Vec.new<str>()
@@ -715,7 +716,7 @@ fn run_all(args: Args) -> u8 needs {
         parents: pars,
         warnings_only: args.warnings,
     }
-    let loaded = load_corpus(args.use_fixtures, args.fixtures.clone(), false, true, true)
+    let loaded = load_corpus(args.use_fixtures, args.fixtures.clone(), false, true, true, args.store.clone())
     if !loaded.ok {
         err("curfew all: ${loaded.msg}\n")
         return loaded.code
@@ -812,7 +813,7 @@ pub fn main() -> u8 needs {
         usage()
         return 4u8
     }
-    if is_scan && (args.once || args.interval != "" || args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
+    if is_scan && (args.once || args.interval != "" || args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
         usage()
         return 4u8
     }
@@ -822,7 +823,7 @@ pub fn main() -> u8 needs {
     }
     let timer = std.time.Timer.start()
     let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
-        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false, false)
+        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false, false, args.store.clone())
     }
     if !loaded.ok {
         err("curfew ${args.verb}: ${loaded.msg}\n")

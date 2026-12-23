@@ -32,7 +32,7 @@ struct FactsOut {
     ms: u64 = 0
 }
 
-fn collect_facts(home: str, tmp: str, now: u64, uid: u32) -> FactsOut needs {
+fn collect_facts(home: str, tmp: str, now: u64, uid: u32, store: str) -> FactsOut needs {
     std.sys.Fs, std.sys.Process, std.sys.FsSys, std.sys.Clock
 } {
     let t = std.time.Timer.start()
@@ -116,9 +116,10 @@ fn collect_facts(home: str, tmp: str, now: u64, uid: u32) -> FactsOut needs {
     out.my_sess = session_of(procs2.clone(), mypid)
     out.my_cwd = cwd_now()
 
-    // Witness observations (rolling ledger under the Curfew store): mark
-    // processes seen under a session root and feed session witness events.
-    let w = load_witness(home.clone())
+    // Witness observations (rolling ledger under the Curfew store, or under
+    // `--store DIR`): mark processes seen under a session root and feed
+    // session witness events.
+    let w = load_witness_in(witness_dir_for_scan(home.clone(), store.clone()))
     let procs3 = apply_witness(procs2.clone(), w.clone())
 
     // sessions, worktrees, apps
@@ -152,6 +153,16 @@ fn collect_facts(home: str, tmp: str, now: u64, uid: u32) -> FactsOut needs {
 pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
 } {
+    collect_store(fresh, "".clone())
+}
+
+/// Full scan with an explicit store directory (KI-47): the witness ledger is
+/// read from `<store>/witness` (what `curfew witness --store DIR` writes) and
+/// the rescan cache from `<store>/scan-cache.json`. An empty `store` keeps the
+/// default home store unchanged.
+pub fn collect_store(fresh: bool, store: str) -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+} {
     let t_all = std.time.Timer.start()
     let now = now_secs()
     let home = home_dir()
@@ -160,10 +171,14 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     let host = host_name()
     let errors = Vec.new<str>()
     let notes = Vec.new<str>()
+    let cdir = cache_dir(home.clone(), store.clone())
+    if store.len() > 0u64 {
+        notes.push("store override: witness ledger ${witness_dir_for_scan(home.clone(), store.clone())}, rescan cache ${cache_path_in(cdir.clone())} (--store DIR, KI-47)".clone())
+    }
     let cached = if fresh {
         Vec.new<CacheEntry>()
     } else {
-        load_cache(home.clone(), host.clone(), now, RESCAN_TTL_S)
+        load_cache_in(cdir.clone(), host.clone(), now, RESCAN_TTL_S)
     }
 
     // Facts roots (caches, temp entries, project artifacts) are known up front.
@@ -182,7 +197,7 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     let (m1, cc) = all {
         curfew.scan.measure_roots(fact_measure, cached.clone()),
         {
-            let c0 = collect_facts(home.clone(), tmp.clone(), now, uid)
+            let c0 = collect_facts(home.clone(), tmp.clone(), now, uid, store.clone())
             let rest = Vec.new<DiskRoot>()
             for r in c0.extra_roots {
                 if !fact_paths.contains(r.path.clone()) { rest.push(r.clone()) }
@@ -240,9 +255,9 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
     let scan = if incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() }
     let total_ms = t_all.elapsed_ms()
     if scan == "complete" {
-        let saved = save_cache(home.clone(), host.clone(), now, m.cache_entries.clone())
+        let saved = save_cache_in(cdir.clone(), host.clone(), now, m.cache_entries.clone())
         m.cache_saved = saved
-        notes.push("rescan cache: wrote ${m.cache_entries.len()} root measurement(s) to the Curfew store (saved=${saved}, TTL ${RESCAN_TTL_S} s)".clone())
+        notes.push("rescan cache: wrote ${m.cache_entries.len()} root measurement(s) to ${cache_path_in(cdir.clone())} (saved=${saved}, TTL ${RESCAN_TTL_S} s)".clone())
     }
     notes.push("phases: roots ${roots_ms} ms, collectors ${c.ms} ms, walk window ${overlap_ms} ms (facts ${m1.walked} + discovered ${m2.walked} roots, ${alias_n} aliased), post ${total_ms - roots_ms - overlap_ms} ms".clone())
     notes.push("timings: total ${total_ms} ms, disk walk ${disk_ms} ms (${m.walked} roots, ${m.dup_files} hard-link dup(s), pool width ${std.tasks.Tasks.width()})".clone())

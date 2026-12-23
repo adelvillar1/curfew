@@ -10,7 +10,25 @@ pub fn witness_dir_for(home: str) -> str {
 }
 
 pub fn load_witness(home: str) -> curfew.witness.WLedger needs { std.sys.Fs } {
-    curfew.witness.read_ledger(witness_dir_for(home.clone()))
+    load_witness_in(witness_dir_for(home.clone()))
+}
+
+/// Witness ledger directory for a `--store DIR` override: the same layout
+/// `curfew witness --store DIR` writes (`<DIR>/witness`, KI-47).
+pub fn witness_dir_in(store: str) -> str {
+    curfew.witness.witness_dir(store.clone())
+}
+
+/// Read the witness ledger from an explicit directory (no home lookup).
+pub fn load_witness_in(dir: str) -> curfew.witness.WLedger needs { std.sys.Fs } {
+    curfew.witness.read_ledger(dir.clone())
+}
+
+/// The witness ledger directory a scan reads: `--store DIR` wins, else the
+/// default store under the home directory.
+pub fn witness_dir_for_scan(home: str, store: str) -> str {
+    if store.len() > 0u64 { return witness_dir_in(store.clone()) }
+    witness_dir_for(home.clone())
 }
 
 fn root_present(procs: [curfew.model.ProcFact], root_pid: u32, root_cmd: str) -> bool {

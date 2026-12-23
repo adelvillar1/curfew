@@ -5,7 +5,7 @@ namespace curfew.scan
 /// Light corpus for `why` and `all`: one ps snapshot, one lsof pass, launchd
 /// list/print, port facts and app records. The disk walk that `scan` does is
 /// skipped. `version` labels the collector generation in the report.
-pub fn collect_light(version: str) -> curfew.model.Corpus needs {
+pub fn collect_light(version: str, store: str) -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
 } {
     let now = now_secs()
@@ -13,7 +13,7 @@ pub fn collect_light(version: str) -> curfew.model.Corpus needs {
     let tmp = temp_root()
     let uid = caller_uid()
     let host = host_name()
-    let c = collect_facts(home.clone(), tmp.clone(), now, uid)
+    let c = collect_facts(home.clone(), tmp.clone(), now, uid, store.clone())
     let ports = port_facts(c.port_list.clone(), c.port_pid.clone(), c.port_addr.clone(), c.procs.clone(), c.lstate.clone(), uid)
     let procs = attribute_logged(c.procs.clone(), c.plans.clone())
     let apps = app_facts(c.drafts.clone(), Vec.new<Measured>())
@@ -56,7 +56,15 @@ pub fn collect_light(version: str) -> curfew.model.Corpus needs {
 pub fn collect_why() -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
 } {
-    collect_light("2.0.0-m5a1".clone())
+    collect_light("2.0.0-m5a1".clone(), "".clone())
+}
+
+/// `curfew why --store DIR`: the same light collector reading the witness
+/// ledger from `<DIR>/witness` (KI-47).
+pub fn collect_why_store(store: str) -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
+} {
+    collect_light("2.0.0-m5a1".clone(), store.clone())
 }
 
 /// `curfew all` corpus: the same light collector, labelled with the `all`
@@ -64,7 +72,14 @@ pub fn collect_why() -> curfew.model.Corpus needs {
 pub fn collect_all() -> curfew.model.Corpus needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
 } {
-    collect_light("2.0.0-m5a2".clone())
+    collect_light("2.0.0-m5a2".clone(), "".clone())
+}
+
+/// `curfew all --store DIR`: witness ledger read from `<DIR>/witness` (KI-47).
+pub fn collect_all_store(store: str) -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
+} {
+    collect_light("2.0.0-m5a2".clone(), store.clone())
 }
 
 /// Live file-holder query for `curfew why --file <path>`: `lsof -nP -F pcn --

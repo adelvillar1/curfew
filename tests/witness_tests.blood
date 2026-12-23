@@ -219,6 +219,50 @@ test "witness: retention prune drops old day files and ledger entries; file cap"
     }
 }
 
+test "store override: --store DIR puts the witness ledger and scan cache under one directory (KI-47)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ki47-store")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let home = "${base}/home".clone()
+        let store = "${base}/qa-store".clone()
+
+        // default (no --store): the real store paths are unchanged
+        assert curfew.scan.cache_dir(home.clone(), "".clone()) == "${home}/Library/Application Support/Curfew"
+        assert curfew.scan.witness_dir_for_scan(home.clone(), "".clone()) == "${home}/Library/Application Support/Curfew/v2/witness"
+
+        // --store DIR: witness dir is <DIR>/witness, cache dir is <DIR>
+        assert curfew.scan.cache_dir(home.clone(), store.clone()) == store
+        assert curfew.scan.cache_dir(home.clone(), "${store}/".clone()) == store
+        assert curfew.scan.cache_path_in(store.clone()) == "${store}/scan-cache.json"
+        assert curfew.scan.witness_dir_for_scan(home.clone(), store.clone()) == "${store}/witness"
+        assert curfew.scan.witness_dir_in(store.clone()) == curfew.witness.witness_dir(store.clone())
+
+        // the sampler writes the ledger the scan reads back from the same store
+        let wdir = curfew.scan.witness_dir_for_scan(home.clone(), store.clone())
+        let now = curfew.witness.now_secs()
+        let o = curfew.witness.run_once_at(wdir.clone(), now, home.clone())
+        assert o.ok && o.appended
+        assert curfew.scan.load_witness_in(wdir.clone()).samples >= 1u64
+        // a directory that does not exist reads as an empty ledger, never an error
+        let none = curfew.scan.load_witness_in("${base}/nope/witness".clone())
+        assert none.samples == 0u64 && none.roots.len() == 0u64
+
+        // the rescan cache round-trips inside the same store
+        let entries = Vec.new<curfew.scan.CacheEntry>()
+        entries.push(curfew.scan.CacheEntry { key: "k1".clone(), path: "/tmp/x-cache-root".clone(), kb: 7u64, ok: true, mtime: 42u64 })
+        assert curfew.scan.save_cache_in(curfew.scan.cache_dir(home.clone(), store.clone()), "host-a".clone(), now, entries.clone())
+        assert std.sys.Fs.exists("${store}/scan-cache.json".clone())?
+        let loaded = curfew.scan.load_cache_in(curfew.scan.cache_dir(home.clone(), store.clone()), "host-a".clone(), now + 1u64, 120u64)
+        assert loaded.len() == 1u64 && loaded[0].path == "/tmp/x-cache-root" && loaded[0].kb == 7u64
+        // another host's cache is still ignored
+        assert curfew.scan.load_cache_in(curfew.scan.cache_dir(home.clone(), store.clone()), "host-b".clone(), now, 120u64).len() == 0u64
+        // nothing was written under the home store
+        assert !std.sys.Fs.exists("${home}/Library/Application Support/Curfew/scan-cache.json".clone())?
+        assert !std.sys.Fs.exists("${home}/Library/Application Support/Curfew/v2/witness/ledger.json".clone())?
+    }
+}
+
 test "witness: real spawned session root + child, root killed -> orphan candidate Observed (TempDir)" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("m5b1-e2e")?
