@@ -135,3 +135,125 @@ Model-fit result (wwjd, 2026-12-22; report `2026-12-22-curfew-rewrite-model-fit.
 - omp is first-class: `~/.omp` (agent.db, history.db, logs, run/daemon), `~/Library/Application Support/Tern/omp`, processes `omp`, `__omp_worker_daemon`, `__omp_worker_js_eval_process`.
 - witr evaluation is incorporated in spec §11 and in M1/M2/M3/M5 above; no Go code is vendored; UI layout unchanged from the approved mockup.
 - wwjd model-fit review is recorded in `2026-12-22-curfew-rewrite-model-fit.md` and spec §13: 12 atoms, partial fit, 10/11 Jev sample agreement, rules remain the only authority, optional Jev shadow only after calibration.
+
+## Evidence
+
+**M0 spike — 2026-12-21/22 — base commit `3249abd`; plan remains `status: active` (M0 is the gate, not the project completion).**
+
+### 1. Blood install and toolchain smoke
+
+Official installer pinned to v0.0.19 (no root):
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.19
+```
+
+```text
+Downloading blood 0.0.19 (macos-arm64) from anomalyco/blood...
+Installed blood 0.0.19 to /Users/alejandrodelvillar/.blood/toolchains/v0.0.19
+Set default toolchain to 0.0.19 (/Users/alejandrodelvillar/.blood/bin/blood)
+```
+
+```text
+$ ~/.blood/bin/blood --version
+blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)
+
+$ shasum -a 256 /tmp/blood-0.0.19-macos-arm64.tar.gz
+7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood-0.0.19-macos-arm64.tar.gz
+```
+
+The installed archive hash matches the release `SHA256SUMS.txt` entry (`7cbb55da…922128`). Throwaway `blood new hello`:
+
+```text
+blood check: ok: check
+blood test:  ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+blood build: ok: built hello.main -> build/hello
+run:         hello from hello
+```
+
+### 2. Platform probes (`spike/probes`, built from `curfew.spike.probes.main`)
+
+All helpers invoked by absolute path through `std.sys.Process`; SIGTERM via `std.sys.Process.kill(pid, 15)` (no FFI needed). Real run output:
+
+```text
+ps: PASS lines=636 elapsed_ms=23
+lsof-listen: PASS ports=50 elapsed_ms=14
+launchctl-list: PASS lines=588
+launchctl-print: PASS uid=501 bytes=121813
+launchctl-print-service: PASS label=com.apple.progressd
+mdls: PASS kMDItemLastUsedDate = 2026-12-23 01:22:00 +0000
+binary-plist: PASS magic_ok=true label=curfew.m0.probe sock=curfew-probe keep=true
+git: PASS head=3249abd
+git-worktree: PASS lines=4
+du: PASS 165036	/Users/alejandrodelvillar/Projects/curfew
+sigterm: PASS pid=8262 exit=signal(15)
+lsof-file: PASS holder_pid=8265 matched=true
+launchd-plists: PASS total=39 parsed=35 socket_jobs=0 sample_label=ai.hermes.gateway sample_sock=
+socket-job-fixture: PASS sock=curfew-probe
+cache-walk: PASS files=10000 dirs=1058 bytes=3231039934 ms=52
+probes: ALL PASS
+```
+
+- `/bin/ps -axo pid=,ppid=,uid=,rss=,etime=,lstart=,command=` → 636 lines in 23 ms.
+- `/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN` → 50 listening rows in 14 ms (dual-stack rows included).
+- `/bin/launchctl list` → 588 lines; `/bin/launchctl print gui/501` → 121,813 bytes; per-service print via `launchctl print gui/501/com.apple.progressd` PASS.
+- `/usr/bin/mdls -name kMDItemLastUsedDate /Applications/Firefox.app` → real date `2026-12-23 01:22:00 +0000`.
+- Binary plist: wrote XML, `/usr/bin/plutil -convert binary1`, confirmed `bplist00` magic, `/usr/bin/plutil -convert json -o -` parsed `Label=curfew.m0.probe`, `SockServiceName=curfew-probe`, `KeepAlive=true`; no custom plist parser.
+- `/usr/bin/git -C ~/Projects/curfew rev-parse --short HEAD` → `3249abd`; `git worktree list --porcelain` → 4 lines.
+- `/usr/bin/du -sk ~/Projects/curfew` → `165036`.
+- SIGTERM: spawned `/bin/sleep 30` (pid 8262), killed with `std.sys.Process.kill`, `ps` gone, exit `signal(15)`.
+- File holders: `/usr/sbin/lsof -nP -F pcn -- <file>` matched live `/usr/bin/tail -f` pid 8265.
+- `~/.cache` metadata walk (no content reads): 10,000 files, 1,058 dirs, 3,231,039,934 bytes in **52 ms**.
+- Launchd plist scan (`~/Library/LaunchAgents` + `/Library/LaunchAgents`): 39 plists, 35 parsed with a Label, 0 with `SockServiceName` on this Mac; the fixture plist with `SockServiceName=curfew-probe` was detected PASS. Four unparsed/no-Label cases are tracked as `KI-2`.
+
+### 3. `pkg/ui` probe (`spike/ui`)
+
+The spike window has a canvas treemap (5 filled rects = 10 triangles), an 8-row scrollable list, text, a Paper theme switch, a measured-text line, and `ui.Cmds.send` on theme toggle.
+
+```text
+blood check: ok: check
+blood test:  ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+blood build curfew.spike.ui.main -o build/Curfew:
+  ok: built curfew.spike.ui.main -> build/Curfew  (5.878 s, 1,538,003 bytes, Mach-O 64-bit arm64)
+```
+
+Headless test (`ui.Window.headless` + `ui.Scene.step_with` + `ui.OutlineText`) asserts layout rects for root/treemap/rows/measured, `a11y_count > 0`, `fb.tris.len() == 10`, `fb.runs.len() > 0`, theme toggle state and `ui.Cmds.len() == 1`, then re-renders in paper. `v.measure_text("Curfew M0 probe", title_font)` reports 149 px in the live window.
+
+### 4. Packaging and launch
+
+Packaged as a distinct bundle so the legacy `~/Applications/Curfew.app` is not touched:
+
+```text
+~/Applications/Curfew-v2-spike.app
+  Contents/MacOS/Curfew             (sha256 9f38b63dc4a3ae4f8a6ed8730d7535e44b02437e47d2d9a4e265d308702c5518)
+  Contents/Resources/Curfew.icns    (51,151 bytes, 10-image iconset)
+  Contents/Info.plist
+    CFBundleIdentifier = dev.curfew.spike
+    CFBundleName       = Curfew v2 Spike
+    CFBundleExecutable = Curfew
+    CFBundleIconFile   = Curfew
+    CFBundlePackageType= APPL
+```
+
+```text
+codesign --force --deep --sign - ~/Applications/Curfew-v2-spike.app
+codesign --verify --deep --strict --verbose=2 ~/Applications/Curfew-v2-spike.app
+  valid on disk / satisfies its Designated Requirement
+open -n ~/Applications/Curfew-v2-spike.app
+ps -axo pid,uid,command:
+  12169   501 /Users/alejandrodelvillar/Applications/Curfew-v2-spike.app/Contents/MacOS/Curfew
+```
+
+First live launch showed the list rows rendered as blank bars (text shared the row container style/padding). Fixed by separating row container and text styles and rebuilding/resigning; final launch showed the full 8-row list. Screenshot read at `/Users/alejandrodelvillar/.hermes/profiles/builder/cache/scratch/m0/curfew-v2-spike-window.png` (3420×2224): dark graphite window, "Curfew M0 probe" title, "Paper theme" switch, `measure_text= 149px · picked= 0 · cmds= 0`, five-tile canvas treemap, and all eight readable rows; no clipping or blank rows. App quit after capture; no spike process left running.
+
+Legacy bundle verified intact: `~/Applications/Curfew.app` still has `CFBundleIdentifier=dev.curfew.menubar`, `CFBundleShortVersionString=0.2.1`, `CurfewRepoPath=/Users/alejandrodelvillar/Projects/dev-mode`.
+
+### 5. Gaps and fallbacks recorded
+
+- **Packaging name collision (`KI-1`):** the legacy `Curfew.app` occupies the default v2 bundle name; M0 used `Curfew-v2-spike.app` / `dev.curfew.spike`. M5/C8 must pick a distinct final name or explicitly retire the legacy app.
+- **Launchd plist coverage (`KI-2`):** 4/39 scanned plists yielded no Label through `plutil` → `std.json.Cursor`; no real socket-activated launchd job exists on this Mac, so `SockServiceName` detection is fixture-proven only.
+- **Process/signal fallback not needed:** `std.sys.Process.run_status`, `std.sys.spawn_io`, and `std.sys.Process.kill` cover the M0 probes; FFI `kill(2)`/`posix_spawn` remains unexercised.
+- **Binary plist decision:** `/usr/bin/plutil -convert json -o -` plus `std.json.Cursor` is the chosen path; no third-party parser.
+- **`pkg/ui` decision:** `ui.Scene`/`ui.run`/`ui.kit`/canvas/scroll/headless all work; no `pkg/tui` fallback needed for M0. `pkg/verify` was not exercised in M0 (scheduled for M4).
+- **Files created:** `spike/workspace.blood`, `spike/package.lock`, `spike/.gitignore`, `spike/probes/package.blood`, `spike/probes/main.blood`, `spike/ui/package.blood`, `spike/ui/main.blood`, `spike/ui/ui_tests.blood`; external bundle `~/Applications/Curfew-v2-spike.app`; `docs/known-issues.md`. `spike/.blood/` and `spike/build/` are ignored and not committed.

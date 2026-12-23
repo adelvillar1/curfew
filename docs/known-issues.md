@@ -1,0 +1,6 @@
+# Known issues
+
+| ID | Found | Severity | What breaks | Where | How found |
+| --- | --- | --- | --- | --- | --- |
+| KI-1 | 2026-12-22 | High | Legacy `~/Applications/Curfew.app` occupies the default v2 app bundle name and path. Overwriting it would replace the shipped 0.2.1 menubar app (`dev.curfew.menubar`, `CurfewRepoPath=~/Projects/dev-mode`, built 2026-11-30). M0 packaged `~/Applications/Curfew-v2-spike.app` (`dev.curfew.spike`) to avoid it; M5/C8 must choose a distinct final name or explicitly retire the legacy app. | `~/Applications/Curfew.app/Contents/Info.plist`; M0 bundle `~/Applications/Curfew-v2-spike.app` | `plutil -p` on both Info.plist files during M0 packaging; `ls -ld ~/Applications/Curfew*.app` |
+| KI-2 | 2026-12-22 | Medium | 4 of 39 launchd plists scanned under `~/Library/LaunchAgents` and `/Library/LaunchAgents` yielded no `Label` through `/usr/bin/plutil -convert json -o -` + `std.json.Cursor`; the probe reports `total=39 parsed=35`. Cause not diagnosed (plutil failure, non-dict plist, or missing Label); do not guess in M2. | `spike/probes/main.blood:118` (`scan_plist_dir`, plutil call at line 124, Label read at line 127) | M0 platform probe `./spike/build/probes` output `launchd-plists: PASS total=39 parsed=35 socket_jobs=0` |

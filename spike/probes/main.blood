@@ -1,0 +1,291 @@
+/// M0 spike: platform probes for Curfew v2. Every helper is invoked by absolute path.
+namespace curfew.spike.probes
+
+fn pf(ok: bool) -> str { if ok { "PASS" } else { "FAIL" } }
+
+fn json_str(c: std.json.Cursor, key: str) -> str {
+    let opt: std.Option<str> = try { c.opt_str(key)? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    match opt {
+        std.Option.Some(v) => v,
+        std.Option.None => "",
+    }
+}
+
+fn json_bool(c: std.json.Cursor, key: str) -> bool {
+    let opt: std.Option<bool> = try { c.opt_bool(key)? } catch { std.json.Bad { .. } => std.Option<bool>.None }
+    match opt {
+        std.Option.Some(v) => v,
+        std.Option.None => false,
+    }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let _ = (std.sys.Stdio.write_out(s) ?? ())
+}
+
+fn status_ok(s: std.sys.Exit) -> bool {
+    match s {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn run(program: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+}
+
+fn line_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == 10u8 { n += 1 }
+    }
+    n
+}
+
+fn spawn_quiet(cmd: std.sys.Command) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    try { .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn read_bytes_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn write_text_quiet(path: str, text: str) needs { std.sys.Fs } {
+    let _ = (std.sys.write_text(path, text) ?? ())
+}
+
+fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = (std.sys.Fs.remove(path) ?? ())
+}
+
+fn is_bplist(b: Vec<u8>) -> bool {
+    if b.len() < 8u64 { return false }
+    let magic = [98u8, 112u8, 108u8, 105u8, 115u8, 116u8, 48u8, 48u8]
+    for i in 0..8u64 {
+        if b[i] != magic[i] { return false }
+    }
+    true
+}
+
+struct WalkStats {
+    files: u64 = 0
+    dirs: u64 = 0
+    bytes: u64 = 0
+}
+
+fn walk_cache(dir: str, mut stats: WalkStats, limit: u64) needs { std.sys.Fs } {
+    if stats.files >= limit { return }
+    let entries = std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
+    for e in entries {
+        if stats.files >= limit { return }
+        let full = "${dir}/${e.name}"
+        match e.kind {
+            std.sys.FileKind.Dir => {
+                stats.dirs += 1
+                walk_cache(full, mut stats, limit)
+            }
+            std.sys.FileKind.File => {
+                if lstat_opt(full) is std.Option.Some(st) { stats.bytes += st.len }
+                stats.files += 1
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Collects a launchd plist directory into counts. Returns (total, parsed, socket_jobs, sample_label, sample_sock).
+struct PlistScan {
+    total: u64 = 0
+    parsed: u64 = 0
+    sockets: u64 = 0
+    sample_label: str = ""
+    sample_sock: str = ""
+}
+
+fn scan_plist_dir(dir: str, mut scan: PlistScan) needs { std.sys.Fs, std.sys.Process } {
+    let entries = std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
+    for e in entries {
+        if !e.name.ends_with(".plist") { continue }
+        scan.total += 1
+        let path = "${dir}/${e.name}"
+        let out = run("/usr/bin/plutil", ["-convert", "json", "-o", "-", path])
+        if !status_ok(out.status) { continue }
+        let c = std.json.Cursor.new(std.bytes.of_str(out.stdout))
+        let label: str = json_str(c, "Label")
+        let sock: str = json_str(c, "SockServiceName")
+        if label.len() == 0u64 { continue }
+        scan.parsed += 1
+        if scan.sample_label.len() == 0u64 { scan.sample_label = label.clone() }
+        if sock.len() > 0u64 {
+            scan.sockets += 1
+            if scan.sample_sock.len() == 0u64 {
+                scan.sample_sock = sock
+                scan.sample_label = label.clone()
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+} {
+    let home = std.sys.Env.var("HOME") ?? "/Users/alejandrodelvillar"
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp/"
+    let trailtmp = if tmp.ends_with("/") { tmp } else { "${tmp}/" }
+
+    // 1. /bin/ps: full process snapshot.
+    let ps = run("/bin/ps", ["-axo", "pid=,ppid=,uid=,rss=,etime=,lstart=,command="])
+    let ps_lines = line_count(ps.stdout)
+    let ps_ok = status_ok(ps.status) && ps_lines > 100u64 && ps.stdout.contains("/sbin/launchd")
+    say("ps: ${pf(ps_ok)} lines=${ps_lines} elapsed_ms=${ps.elapsed_ms}\n")
+
+    // 2. /usr/sbin/lsof: listening TCP ports.
+    let ports = run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
+    let port_lines = if status_ok(ports.status) && line_count(ports.stdout) > 0u64 { line_count(ports.stdout) - 1u64 } else { 0u64 }
+    let ports_ok = status_ok(ports.status) && port_lines > 0u64 && ports.stdout.contains("TCP")
+    say("lsof-listen: ${pf(ports_ok)} ports=${port_lines} elapsed_ms=${ports.elapsed_ms}\n")
+
+    // 3. /bin/launchctl list.
+    let lc = run("/bin/launchctl", ["list"])
+    let lc_lines = line_count(lc.stdout)
+    let lc_ok = status_ok(lc.status) && lc_lines > 100u64 && lc.stdout.contains("Label")
+    say("launchctl-list: ${pf(lc_ok)} lines=${lc_lines}\n")
+
+    // uid without guessing: /usr/bin/id -u.
+    let idout = run("/usr/bin/id", ["-u"])
+    let uid: u64 = std.num.parse_u64(idout.stdout.trim()) ?? 0u64
+
+    // 4. /bin/launchctl print gui/<uid>.
+    let lcp = run("/bin/launchctl", ["print", "gui/${uid}"])
+    let lcp_ok = status_ok(lcp.status) && lcp.stdout.contains("type = login")
+    say("launchctl-print: ${pf(lcp_ok)} uid=${uid} bytes=${lcp.stdout.len()}\n")
+
+    // Per-service print using the first loaded agent label from launchctl list.
+    let first_label = ""
+    for line in lc.stdout.lines() {
+        if line.starts_with("PID") { continue }
+        let parts = line.split("\t")
+        if parts.len() >= 3u64 && parts[2].trim().len() > 0u64 {
+            first_label = parts[2].trim()
+            if !parts[0].trim().eq("-") { break }
+        }
+    }
+    let lcps = run("/bin/launchctl", ["print", "gui/${uid}/${first_label}"])
+    let lcps_ok = first_label.len() > 0u64 && status_ok(lcps.status)
+    say("launchctl-print-service: ${pf(lcps_ok)} label=${first_label}\n")
+
+    // 5. /usr/bin/mdls last-used date.
+    let mdls = run("/usr/bin/mdls", ["-name", "kMDItemLastUsedDate", "/Applications/Firefox.app"])
+    let mdls_ok = status_ok(mdls.status) && mdls.stdout.contains("kMDItemLastUsedDate")
+    let mdls_val = mdls.stdout.trim()
+    say("mdls: ${pf(mdls_ok)} ${mdls_val}\n")
+
+    // 6. Binary plist: write XML, convert to binary1, read raw magic, convert to JSON and parse.
+    let plist = "${trailtmp}curfew-m0-probe.plist"
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>curfew.m0.probe</string><key>SockServiceName</key><string>curfew-probe</string><key>KeepAlive</key><true/></dict></plist>"
+    write_text_quiet(plist, xml)
+    let b64 = run("/usr/bin/plutil", ["-convert", "binary1", plist.clone()])
+    let raw = read_bytes_opt(plist) ?? Vec.new<u8>()
+    let b64_ok = status_ok(b64.status) && is_bplist(raw) && raw.len() > 40u64
+    let pj = run("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist.clone()])
+    let pc = std.json.Cursor.new(std.bytes.of_str(pj.stdout))
+    let p_label: str = json_str(pc, "Label")
+    let p_sock: str = json_str(pc, "SockServiceName")
+    let p_keep: bool = json_bool(pc, "KeepAlive")
+    let pj_ok = status_ok(pj.status) && p_label == "curfew.m0.probe" && p_sock == "curfew-probe" && p_keep
+    say("binary-plist: ${pf(b64_ok && pj_ok)} magic_ok=${b64_ok} label=${p_label} sock=${p_sock} keep=${p_keep}\n")
+
+    // 7. /usr/bin/git.
+    let repo = "${home}/Projects/curfew"
+    let git = run("/usr/bin/git", ["-C", repo.clone(), "rev-parse", "--short", "HEAD"])
+    let git_ok = status_ok(git.status) && git.stdout.trim().len() >= 7u64
+    say("git: ${pf(git_ok)} head=${git.stdout.trim()}\n")
+    let wt = run("/usr/bin/git", ["-C", repo.clone(), "worktree", "list", "--porcelain"])
+    say("git-worktree: ${pf(status_ok(wt.status))} lines=${line_count(wt.stdout)}\n")
+
+    // 8. /usr/bin/du.
+    let du = run("/usr/bin/du", ["-sk", repo.clone()])
+    let du_ok = status_ok(du.status) && du.stdout.trim().len() > 0u64
+    say("du: ${pf(du_ok)} ${du.stdout.trim()}\n")
+
+    // 9. SIGTERM via std.sys.Process.kill on /bin/sleep.
+    let sleep_cmd = std.sys.command("/bin/sleep")
+    std.sys.arg(mut sleep_cmd, "30")
+    let .Some(sleeper) = spawn_quiet(sleep_cmd) else {
+        say("sigterm: FAIL spawn\n")
+        return 1u8
+    }
+    let spid = sleeper.pid()
+    std.time.sleep(std.time.millis(150))
+    let alive_before = run("/bin/ps", ["-p", "${spid}", "-o", "pid="])
+    let _ = (std.sys.Process.kill(spid.to_u64(), 15) ?? ())
+    let sexit = sleeper.wait() ?? std.sys.Exit.Unknown
+    std.time.sleep(std.time.millis(100))
+    let alive_after = run("/bin/ps", ["-p", "${spid}", "-o", "pid="])
+    let sig_ok = alive_before.stdout.trim().len() > 0u64 && alive_after.stdout.trim().len() == 0u64 && (sexit is std.sys.Exit.Signal { number: 15 })
+    say("sigterm: ${pf(sig_ok)} pid=${spid} exit=${sexit}\n")
+
+    // 10. lsof --file holder query against /usr/bin/tail -f.
+    let holder = "${trailtmp}curfew-m0-holder.txt"
+    write_text_quiet(holder, "curfew m0 holder\n")
+    let tail_cmd = std.sys.command("/usr/bin/tail")
+    std.sys.arg(mut tail_cmd, "-f")
+    std.sys.arg(mut tail_cmd, holder.clone())
+    let .Some(tail_child) = spawn_quiet(tail_cmd) else {
+        say("lsof-file: FAIL spawn\n")
+        return 1u8
+    }
+    let tpid = tail_child.pid()
+    std.time.sleep(std.time.millis(250))
+    let fh = run("/usr/sbin/lsof", ["-nP", "-F", "pcn", "--", holder.clone()])
+    let found = false
+    for line in fh.stdout.lines() {
+        if line.trim() == "p${tpid}" { found = true }
+    }
+    let _ = (std.sys.Process.kill(tpid.to_u64(), 15) ?? ())
+    let _ = tail_child.wait() ?? std.sys.Exit.Unknown
+    let file_ok = status_ok(fh.status) && found
+    say("lsof-file: ${pf(file_ok)} holder_pid=${tpid} matched=${found}\n")
+    remove_quiet(holder)
+
+    // 11. Launchd plist read + socket-job detection.
+    let agents = "${home}/Library/LaunchAgents"
+    let pscan = PlistScan {}
+    scan_plist_dir(agents, mut pscan)
+    let sys_agents = "/Library/LaunchAgents"
+    scan_plist_dir(sys_agents, mut pscan)
+    let plist_ok = pscan.parsed > 0u64
+    say("launchd-plists: ${pf(plist_ok)} total=${pscan.total} parsed=${pscan.parsed} socket_jobs=${pscan.sockets} sample_label=${pscan.sample_label} sample_sock=${pscan.sample_sock}\n")
+
+    // Fixture socket job detection (the binary plist above carries SockServiceName).
+    let fixture_sock = p_sock
+    let sock_ok = fixture_sock == "curfew-probe"
+    say("socket-job-fixture: ${pf(sock_ok)} sock=${fixture_sock}\n")
+    remove_quiet(plist)
+
+    // 12. ~/.cache metadata walk: 10k files, no content reads.
+    let cache = "${home}/.cache"
+    let timer = std.time.Timer.start()
+    let stats = WalkStats {}
+    walk_cache(cache, mut stats, 10000u64)
+    let walk_ms = timer.elapsed_ms()
+    let walk_ok = stats.files >= 10000u64 && walk_ms < 1000u64
+    say("cache-walk: ${pf(walk_ok)} files=${stats.files} dirs=${stats.dirs} bytes=${stats.bytes} ms=${walk_ms}\n")
+
+    let all_ok = ps_ok && ports_ok && lc_ok && lcp_ok && lcps_ok && mdls_ok && b64_ok && pj_ok && git_ok && du_ok && sig_ok && file_ok && plist_ok && sock_ok && walk_ok
+    say("probes: ${if all_ok { "ALL PASS" } else { "SOME FAILED" }}\n")
+    if all_ok { 0u8 } else { 1u8 }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "curfew.spike.probes"
+    version: "0.0.1"
+    entry: "curfew.spike.probes.main"
+}

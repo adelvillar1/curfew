@@ -1,0 +1,125 @@
+/// M0 spike: pkg/ui window with canvas treemap, scrollable list, text, theme switch and ui.Cmds.
+namespace curfew.spike.ui
+
+@derive(Copy, Eq)
+pub enum Msg { ToggleTheme, Pick(u64), Tick }
+
+@derive(Copy)
+pub struct State {
+    paper: bool = false
+    picked: u64 = 0
+    ticks: u64 = 0
+}
+
+const ROWS: [str; 8] = [
+    "~/.cache/uv            15.9 GB  Regenerable",
+    "~/.cache/huggingface   13.9 GB  Regenerable",
+    "~/.cache/hy3dgen        7.0 GB  Regenerable",
+    "~/Library/Caches/sccache 10.2 GB Regenerable",
+    "~/Library/Caches/Homebrew 2.2 GB Regenerable",
+    "~/Library/pnpm          6.7 GB  Regenerable",
+    "~/.npm                 4.7 GB  Regenerable",
+    "project build residue  13.9 GB  Needs review",
+]
+
+fn c_bg(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(244u8, 246u8, 250u8, 1.0) } else { ui.Color.srgb(11u8, 14u8, 19u8, 1.0) }
+}
+fn c_panel(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { ui.Color.srgb(18u8, 24u8, 33u8, 1.0) }
+}
+fn c_ink(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(16u8, 23u8, 32u8, 1.0) } else { ui.Color.srgb(233u8, 238u8, 245u8, 1.0) }
+}
+fn c_muted(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(54u8, 65u8, 79u8, 1.0) } else { ui.Color.srgb(140u8, 155u8, 175u8, 1.0) }
+}
+fn c_accent(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(37u8, 99u8, 235u8, 1.0) } else { ui.Color.srgb(106u8, 169u8, 255u8, 1.0) }
+}
+fn c_sage(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(15u8, 122u8, 87u8, 1.0) } else { ui.Color.srgb(95u8, 211u8, 160u8, 1.0) }
+}
+fn c_amber(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(201u8, 122u8, 0u8, 1.0) } else { ui.Color.srgb(242u8, 184u8, 92u8, 1.0) }
+}
+fn c_rust(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(190u8, 18u8, 60u8, 1.0) } else { ui.Color.srgb(255u8, 123u8, 138u8, 1.0) }
+}
+fn c_slate(paper: bool) -> ui.Color {
+    if paper { ui.Color.srgb(95u8, 112u8, 133u8, 1.0) } else { ui.Color.srgb(143u8, 163u8, 184u8, 1.0) }
+}
+
+fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, col: ui.Color) {
+    let x1 = x + w
+    let y1 = y + h
+    c.tri_solid(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x1, y), ui.canvas.Pt.new(x, y1), col, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(x1, y), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x, y1), col, 0u32)
+}
+
+fn paint_treemap(mut c: ui.canvas.Ctx, paper: bool) {
+    fill_rect(mut c, 0.0, 0.0, 250.0, 150.0, c_accent(paper))
+    fill_rect(mut c, 254.0, 0.0, 166.0, 72.0, c_amber(paper))
+    fill_rect(mut c, 254.0, 76.0, 80.0, 74.0, c_sage(paper))
+    fill_rect(mut c, 338.0, 76.0, 82.0, 74.0, c_slate(paper))
+    fill_rect(mut c, 424.0, 0.0, 160.0, 150.0, c_rust(paper))
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let mode: ui.tokens.Theme = if s.paper { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let ink = c_ink(s.paper)
+    let bg = c_bg(s.paper)
+    let panel = c_panel(s.paper)
+    let accent = c_accent(s.paper)
+    let muted = c_muted(s.paper)
+    let title_font = ui.Font.sized(18.0, ui.FACE_BOLD)
+    let body_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    let mono_font = ui.Font.sized(11.5, ui.FACE_MONO)
+    let measured = v.measure_text("Curfew M0 probe", title_font).to_u64()
+    let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(20.0), color: .Some(ink), font: body_font })
+    let title_st = v.style(ui.Style { font: title_font, color: .Some(ink) })
+    let muted_st = v.style(ui.Style { font: mono_font, color: .Some(muted) })
+    let body_st = v.style(ui.Style { font: body_font, color: .Some(ink) })
+    let panel_st = v.style(ui.Style { bg: .Some(panel), radius: 8.0, pad: ui.Insets.all(10.0) })
+
+    v.col("root", ui.Box { style: root, h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("top", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.text("title", "Curfew M0 probe", title_st)
+            v.space()
+            ui.kit.switch(mut v, "theme", "Paper theme", s.paper, Msg.ToggleTheme, mode)
+        }
+        v.text("measured", "measure_text= ${measured}px · picked= ${s.picked} · cmds= ${s.ticks}", muted_st)
+        v.col("atlas", ui.Box { style: panel_st, gap: 6.0 }) { mut v =>
+            v.text("atlas_title", "Residue atlas — canvas treemap", body_st)
+            v.canvas("treemap", ui.Size { w: 584.0, h: 150.0 }) { mut c, _ =>
+                paint_treemap(mut c, s.paper)
+            }
+        }
+        v.scroll("rows", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..ROWS.len() {
+                let row_bg = if i == s.picked { accent } else { panel }
+                let row_ink = if i == s.picked { c_bg(s.paper) } else { ink }
+                let row_st = v.style(ui.Style { bg: .Some(row_bg), radius: 6.0, pad: ui.Insets.all(6.0) })
+                let row_txt_st = v.style(ui.Style { font: mono_font, color: .Some(row_ink) })
+                v.row("r${i}", ui.Box { style: row_st, h: .Fixed(32.0) }) { mut v =>
+                    v.text("label", ROWS[i], row_txt_st)
+                    v.on_click(Msg.Pick(i))
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.ToggleTheme => { s.paper = !s.paper; s.ticks += 1; cmds.send(Msg.Tick) }
+        Msg.Pick(i) => { s.picked = i; s.ticks += 1 }
+        Msg.Tick => { s.ticks += 1 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("Curfew M0 Spike", 720.0, 620.0, State {}, draw, on)
+    }
+}
