@@ -1,0 +1,98 @@
+/// Text rendering for `curfew mcp uninstall|restore` (N3). Pure assembly:
+/// every value comes from the action doc; nothing is invented and no raw
+/// config bytes, env values or tokens are ever printed.
+namespace curfew.cli
+
+fn mcp_act_verb(a: str) -> str {
+    if a == "Uninstall" { return "uninstall".clone() }
+    if a == "Restore" { return "restore".clone() }
+    a.clone()
+}
+
+fn mcp_act_harness_line(doc: curfew.exec.McpActionDoc) -> str {
+    if doc.harnesses.len() == 0u64 { return "none".clone() }
+    std.text.join(doc.harnesses.clone(), ", ".clone())
+}
+
+fn mcp_act_mode_txt(m: u64) -> str {
+    let dig = "01234567"
+    let v = if m > 4095u64 { 4095u64 } else { m }
+    let out = "".clone()
+    let sh = 9i64
+    while sh >= 0i64 {
+        let d = (v >> sh.to_u64()) & 7u64
+        out.push(dig[d..d + 1u64].clone())
+        sh -= 3i64
+    }
+    out
+}
+
+/// Human output for one MCP uninstall/restore preview or applied outcome.
+pub fn render_mcp_action(doc: curfew.exec.McpActionDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let verb = mcp_act_verb(doc.action.clone())
+    let subject = if doc.server.len() > 0u64 { doc.server.clone() } else { doc.target.clone() }
+    if doc.refused {
+        out.push("mcp ${verb}: ${subject} — ${doc.refusal}".clone())
+        if doc.reason.len() > 0u64 { out.push("  reason: ${doc.reason}".clone()) }
+    } else if doc.mode == "dry-run" {
+        let st = if doc.status.len() > 0u64 { " · ${doc.status} (${doc.rule})" } else { "" }
+        out.push("mcp ${verb}: ${subject} — dry-run${st}".clone())
+    } else {
+        out.push("mcp ${verb}: ${subject} — applied: ${doc.result} (verified=${doc.verified}, ok=${doc.ok})".clone())
+    }
+    if doc.server.len() > 0u64 && doc.action == "Restore" && doc.qid.len() > 0u64 {
+        out.push("  server: ${doc.server} (qid ${doc.qid})".clone())
+    }
+    if doc.harnesses.len() > 0u64 { out.push("  harnesses (selected): ${mcp_act_harness_line(doc.clone())}".clone()) }
+    if doc.install_source.len() > 0u64 { out.push("  install source: ${doc.install_source}".clone()) }
+    if doc.install_dir.len() > 0u64 {
+        let iq = if doc.install_quarantine { "yes" } else { "no (pass --quarantine-install to move it)" }
+        out.push("  install dir: ${doc.install_dir} (${curfew.exec.fmt_bytes(doc.install_bytes)}) — install quarantine: ${iq}".clone())
+    }
+    if doc.config_paths.len() > 0u64 {
+        out.push("  config files:".clone())
+        for p in doc.config_paths.clone() { out.push("    ${p}".clone()) }
+    }
+    if doc.backups.len() > 0u64 {
+        out.push("  backups (0600 in the Curfew quarantine):".clone())
+        for b in doc.backups.clone() {
+            out.push("    ${b.harness} ${b.path} → ${b.backup} (${curfew.exec.fmt_bytes(b.bytes)}, mode ${mcp_act_mode_txt(b.mode)}) hash ${b.pre_hash} → ${b.post_hash}".clone())
+        }
+    }
+    if doc.processes.len() > 0u64 {
+        out.push("  processes:".clone())
+        for p in doc.processes.clone() {
+            let mark = if doc.mode == "applied" {
+                if p.signalled && p.exited { "SIGTERM sent, exited" } else if p.signalled { "SIGTERM sent, STILL RUNNING" } else if p.exited { "already gone" } else { "not signalled" }
+            } else {
+                "SIGTERM after identity check".clone()
+            }
+            out.push("    pid ${p.pid} (${if p.harness.len() > 0u64 { p.harness.clone() } else { "orphan".clone() }}, ${curfew.exec.fmt_bytes(p.rss_bytes)}, cmd hash ${p.command_hash}) — ${mark}".clone())
+        }
+    } else if doc.action == "Uninstall" && doc.ok {
+        out.push("  processes: none selected for stopping".clone())
+    }
+    if doc.commands.len() > 0u64 {
+        out.push("  commands:".clone())
+        for c in doc.commands.clone() { out.push("    ${c}".clone()) }
+    } else if !doc.refused {
+        out.push("  commands: none".clone())
+    }
+    if !doc.refused {
+        let rev = if doc.reversible { "yes" } else { "no" }
+        if doc.reversible_by.len() > 0u64 { out.push("  reversible: ${rev} — ${doc.reversible_by}".clone()) }
+        else { out.push("  reversible: ${rev}".clone()) }
+    }
+    for w in doc.warnings.clone() { out.push("  warning: ${w}".clone()) }
+    for n in doc.notes.clone() { out.push("  note: ${n}".clone()) }
+    if doc.qid.len() > 0u64 { out.push("  quarantine id: ${doc.qid}".clone()) }
+    if doc.journal_id.len() > 0u64 { out.push("  journal id: ${doc.journal_id}".clone()) }
+    for e in doc.errors.clone() { out.push("  error: ${e}".clone()) }
+    if doc.mode == "dry-run" && !doc.refused {
+        out.push("dry-run: no journal written (${doc.journal}); no config edited, no process signalled".clone())
+    } else if doc.mode == "applied" && doc.journal_id.len() > 0u64 {
+        out.push("journal: ${doc.journal}".clone())
+    }
+    out
+}

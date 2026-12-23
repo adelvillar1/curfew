@@ -1,0 +1,465 @@
+/// MCP config edit adapters (Startup/MCP plan, N3): remove ONE named server
+/// entry from a supported harness config text while preserving every
+/// unrelated byte, comment and formatting choice.
+///
+/// Pure text functions: no file is written here. The caller (exec/mcp_actions)
+/// backs the whole file up (0600), writes atomically and re-validates; the
+/// validation helper here re-parses both texts through the same N2 readers and
+/// proves that exactly the named entry disappeared and every other entry is
+/// unchanged.
+///
+/// Supported: Hermes YAML `mcp_servers`, Codex TOML `[mcp_servers.<name>]`
+/// (sub-tables included), OpenCode/Claude/omp/ZCode JSON root object member.
+/// DSH and unknown harnesses are read-only (no adapter).
+namespace curfew.scan
+
+pub struct McpEditOut {
+    ok: bool = false
+    text: str = ""
+    reason: str = ""
+    removed_lines: u64 = 0
+}
+
+struct McpCut {
+    s: u64 = 0
+    e: u64 = 0
+}
+
+pub fn mcp_harness_root_key(harness: str) -> str {
+    if harness == "opencode" { return "mcp".clone() }
+    "mcpServers".clone()
+}
+
+/// Harness config formats the edit adapters support (DSH is manual only).
+pub fn mcp_harness_edit_supported(harness: str) -> bool {
+    if harness == "hermes" || harness == "codex" || harness == "opencode"
+        || harness == "claude" || harness == "omp" || harness == "zcode" {
+        return true
+    }
+    false
+}
+
+pub fn mcp_edit_remove(harness: str, text: str, name: str) -> McpEditOut {
+    if harness == "hermes" { return mcp_edit_yaml(text, name) }
+    if harness == "codex" { return mcp_edit_toml(text, name) }
+    if mcp_harness_edit_supported(harness.clone()) {
+        return mcp_edit_json(text, mcp_harness_root_key(harness), name)
+    }
+    McpEditOut { reason: "no edit adapter for harness '${harness}' (read-only/manual)".clone() }
+}
+
+// ---------------------------------------------------------------- YAML (Hermes)
+
+/// Remove the named entry from a Hermes `mcp_servers:` mapping: the entry
+/// header line plus every following line indented deeper than the entry. A
+/// blank line or a shallower line ends the entry; comments at entry depth or
+/// shallower are kept.
+fn mcp_edit_yaml(text: str, name: str) -> McpEditOut {
+    let out = McpEditOut {}
+    let lines = text.split("\n")
+    let in_top = false
+    let entry_indent = 0u64
+    let entry_indent_set = false
+    let found = false
+    let start = 0u64
+    let end = 0u64
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let trimmed = line.trim().clone()
+        let indent = mcp_indent(line.clone())
+        if !in_top {
+            if indent == 0u64 && trimmed == "mcp_servers:" {
+                in_top = true
+            } else if indent == 0u64 && trimmed.starts_with("mcp_servers:") && trimmed.contains("{") {
+                out.reason = "inline flow mcp_servers mapping is not supported".clone()
+                return out
+            }
+            i += 1u64
+            continue
+        }
+        if trimmed.len() == 0u64 { i += 1u64; continue }
+        if trimmed.starts_with("#") { i += 1u64; continue }
+        if indent == 0u64 { break }
+        if !entry_indent_set {
+            if trimmed.ends_with(":") && !trimmed.starts_with("-") {
+                entry_indent = indent
+                entry_indent_set = true
+            } else {
+                i += 1u64
+                continue
+            }
+        }
+        if indent == entry_indent && !trimmed.starts_with("-") && trimmed.contains(":") {
+            let at = try { std.text.find(trimmed.clone(), ":")? } catch { NotFound { .. } => 0u64 }
+            let key = mcp_unquote(trimmed[0u64..at].clone())
+            if key == name && !found {
+                found = true
+                start = i
+                end = i + 1u64
+                let j = i + 1u64
+                while j < lines.len() {
+                    let l2 = lines[j].clone()
+                    let t2 = l2.trim().clone()
+                    if t2.len() == 0u64 { break }
+                    let ind2 = mcp_indent(l2.clone())
+                    if ind2 <= entry_indent { break }
+                    end = j + 1u64
+                    j += 1u64
+                }
+                break
+            }
+        }
+        i += 1u64
+    }
+    if !in_top {
+        out.reason = "no mcp_servers section in hermes config".clone()
+        return out
+    }
+    if !found {
+        out.reason = "entry '${name}' not found in hermes config".clone()
+        return out
+    }
+    let buf = "".clone()
+    let first = true
+    let k = 0u64
+    while k < lines.len() {
+        if k >= start && k < end {
+            k += 1u64
+            continue
+        }
+        if !first { buf = "${buf}\n".clone() }
+        buf = "${buf}${lines[k]}".clone()
+        first = false
+        k += 1u64
+    }
+    out.ok = true
+    out.text = buf
+    out.removed_lines = end - start
+    out
+}
+
+// ---------------------------------------------------------------- TOML (Codex)
+
+fn mcp_toml_header_name(line: str) -> (bool, str) {
+    // Returns (is_header, dotted body) for a `[a.b]` / `[[a.b]]` line.
+    let s = mcp_toml_strip_comment(line.clone())
+    if !s.starts_with("[") { return (false, "".clone()) }
+    let body = if s.starts_with("[[") && s.ends_with("]]") && s.len() > 4u64 {
+        s[2u64..s.len() - 2u64].trim().clone()
+    } else if s.ends_with("]") && s.len() > 2u64 {
+        s[1u64..s.len() - 1u64].trim().clone()
+    } else {
+        return (false, "".clone())
+    }
+    (true, body)
+}
+
+fn mcp_toml_header_is_target(body: str, name: str) -> bool {
+    let parts = body.split(".")
+    if parts.len() < 2u64 { return false }
+    if parts[0].trim() != "mcp_servers" { return false }
+    mcp_unquote(parts[1].trim().clone()) == name
+}
+
+/// Remove `[mcp_servers.<name>]` and every `[mcp_servers.<name>.*]` sub-table
+/// block: from each matching header line to the next table header.
+fn mcp_edit_toml(text: str, name: str) -> McpEditOut {
+    let out = McpEditOut {}
+    let lines = text.split("\n")
+    let hdr_idx = Vec.new<u64>()
+    let hdr_hit = Vec.new<bool>()
+    let i = 0u64
+    while i < lines.len() {
+        let (is_h, body) = mcp_toml_header_name(lines[i].clone())
+        if is_h {
+            hdr_idx.push(i)
+            hdr_hit.push(mcp_toml_header_is_target(body, name.clone()))
+        }
+        i += 1u64
+    }
+    let cuts = Vec.new<McpCut>()
+    let h = 0u64
+    while h < hdr_idx.len() {
+        if hdr_hit[h] {
+            let s = hdr_idx[h]
+            let e = if h + 1u64 < hdr_idx.len() { hdr_idx[h + 1u64] } else { lines.len() }
+            cuts.push(McpCut { s, e })
+        }
+        h += 1u64
+    }
+    if cuts.len() == 0u64 {
+        out.reason = "entry '${name}' not found in codex config".clone()
+        return out
+    }
+    // Never swallow the trailing empty piece of a text that ends with "\n".
+    let keep_last = lines.len() > 0u64 && lines[lines.len() - 1u64].len() == 0u64
+    let limit = if keep_last { lines.len() - 1u64 } else { lines.len() }
+    let buf = "".clone()
+    let first = true
+    let removed = 0u64
+    let k = 0u64
+    while k < limit {
+        let mut_cut = false
+        for c in cuts.clone() {
+            if k >= c.s && k < c.e { mut_cut = true }
+        }
+        if mut_cut {
+            removed += 1u64
+            k += 1u64
+            continue
+        }
+        if !first { buf = "${buf}\n".clone() }
+        buf = "${buf}${lines[k]}".clone()
+        first = false
+        k += 1u64
+    }
+    if keep_last {
+        if !first { buf = "${buf}\n".clone() }
+        buf = "${buf}${lines[lines.len() - 1u64]}".clone()
+    }
+    out.ok = true
+    out.text = buf
+    out.removed_lines = removed
+    out
+}
+
+// ---------------------------------------------------------------- JSON (OpenCode / Claude / omp / ZCode)
+
+fn mcp_json_ws(text: str, i0: u64) -> u64 {
+    let i = i0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { i += 1u64 } else { break }
+    }
+    i
+}
+
+/// i0 at the opening quote; returns the index just after the closing quote.
+fn mcp_json_str_end(text: str, i0: u64) -> u64 {
+    let i = i0 + 1u64
+    let esc = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if esc {
+            esc = false
+            i += 1u64
+            continue
+        }
+        if b == 92u8 {
+            esc = true
+            i += 1u64
+            continue
+        }
+        if b == 34u8 { return i + 1u64 }
+        i += 1u64
+    }
+    text.len()
+}
+
+/// i0 at the first byte of a JSON value; returns the index just after it.
+fn mcp_json_val_end(text: str, i0: u64) -> u64 {
+    if i0 >= text.len() { return i0 }
+    let b = text.byte(i0)
+    if b == 34u8 { return mcp_json_str_end(text, i0) }
+    if b == 123u8 || b == 91u8 {
+        let close = if b == 123u8 { 125u8 } else { 93u8 }
+        let depth = 0u64
+        let i = i0
+        while i < text.len() {
+            let c = text.byte(i)
+            if c == 34u8 {
+                i = mcp_json_str_end(text, i)
+                continue
+            }
+            if c == b { depth += 1u64 }
+            else if c == close { depth -= 1u64 }
+            i += 1u64
+            if depth == 0u64 { break }
+        }
+        return i
+    }
+    let i = i0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 44u8 || c == 125u8 || c == 93u8 || c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+struct McpJsonMember {
+    key: str = ""
+    start: u64 = 0
+    val_start: u64 = 0
+    val_end: u64 = 0
+}
+
+/// Top-level members of the JSON object whose `{` is at `open`.
+fn mcp_json_members(text: str, open: u64) -> Vec<McpJsonMember> {
+    let out = Vec.new<McpJsonMember>()
+    let i = mcp_json_ws(text, open + 1u64)
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 125u8 || b == 93u8 { break }
+        if b != 34u8 { break }
+        let ks = i
+        let ke = mcp_json_str_end(text, i)
+        if ke <= ks + 1u64 { break }
+        let key = text[ks + 1u64..ke - 1u64].clone()
+        let colon = mcp_json_ws(text, ke)
+        if colon >= text.len() || text.byte(colon) != 58u8 { break }
+        let vs = mcp_json_ws(text, colon + 1u64)
+        if vs >= text.len() { break }
+        let ve = mcp_json_val_end(text, vs)
+        out.push(McpJsonMember { key: key.clone(), start: ks, val_start: vs, val_end: ve })
+        let after = mcp_json_ws(text, ve)
+        if after < text.len() && text.byte(after) == 44u8 {
+            i = mcp_json_ws(text, after + 1u64)
+            continue
+        }
+        break
+    }
+    out
+}
+
+/// Remove the member `name` from the root object `root_key` of a JSON config,
+/// deleting only that member's bytes (and its comma), preserving indentation,
+/// key order and every other member.
+fn mcp_edit_json(text: str, root_key: str, name: str) -> McpEditOut {
+    let out = McpEditOut {}
+    let root = mcp_json_ws(text, 0u64)
+    if root >= text.len() || text.byte(root) != 123u8 {
+        out.reason = "config is not a JSON object".clone()
+        return out
+    }
+    let root_members = mcp_json_members(text, root)
+    let have_root = false
+    let obj_open = 0u64
+    let obj_close = 0u64
+    for m in root_members.clone() {
+        if m.key == root_key {
+            if text.byte(m.val_start) != 123u8 {
+                out.reason = "root key '${root_key}' is not an object".clone()
+                return out
+            }
+            have_root = true
+            obj_open = m.val_start
+            obj_close = m.val_end - 1u64
+        }
+    }
+    if !have_root {
+        out.reason = "no '${root_key}' section in JSON config".clone()
+        return out
+    }
+    let members = mcp_json_members(text, obj_open)
+    let idx = -1i64
+    let k = 0u64
+    while k < members.len() {
+        if idx < 0i64 && members[k].key == name { idx = k.to_i64() }
+        k += 1u64
+    }
+    if idx < 0i64 {
+        out.reason = "entry '${name}' not found in JSON config".clone()
+        return out
+    }
+    let n = members.len()
+    let ci = idx.to_u64()
+    let a = 0u64
+    let b = 0u64
+    if n == 1u64 {
+        if obj_close <= obj_open + 1u64 {
+            out.reason = "empty JSON section".clone()
+            return out
+        }
+        a = obj_open + 1u64
+        b = obj_close
+    } else if ci + 1u64 < n {
+        a = members[ci].start
+        b = members[ci + 1u64].start
+    } else {
+        a = members[ci - 1u64].val_end
+        b = members[ci].val_end
+    }
+    if b <= a || b > text.len() {
+        out.reason = "could not isolate the JSON member bytes".clone()
+        return out
+    }
+    out.ok = true
+    out.text = "${text[0u64..a]}${text[b..text.len()]}".clone()
+    out.removed_lines = 1u64
+    out
+}
+
+// ---------------------------------------------------------------- validation through the N2 readers
+
+fn mcp_edit_entries(harness: str, text: str) -> (bool, Vec<curfew.model.McpConfigFact>, str) needs { std.sys.Fs } {
+    let none = Vec.new<str>()
+    let exists: Option<Vec<str>> = .Some(none)
+    if harness == "hermes" {
+        return (true, parse_hermes_yaml(text, harness.clone(), "/validate/hermes".clone(), exists), "".clone())
+    }
+    if harness == "codex" {
+        return (true, parse_codex_toml(text, harness.clone(), "/validate/codex".clone(), exists), "".clone())
+    }
+    if mcp_harness_edit_supported(harness.clone()) {
+        let r = mcp_json_file(text, harness.clone(), "/validate/config.json".clone(), mcp_harness_root_key(harness.clone()), exists)
+        if r.error.len() > 0u64 { return (false, Vec.new<curfew.model.McpConfigFact>(), r.error.clone()) }
+        return (true, r.entries, "".clone())
+    }
+    (false, Vec.new<curfew.model.McpConfigFact>(), "unsupported harness".clone())
+}
+
+fn mcp_edit_same_entry(a: curfew.model.McpConfigFact, b: curfew.model.McpConfigFact) -> bool {
+    if a.name != b.name || a.command != b.command { return false }
+    if a.transport != b.transport || a.url_host != b.url_host || a.enabled != b.enabled { return false }
+    if a.args.len() != b.args.len() { return false }
+    for i in 0..a.args.len() {
+        if a.args[i] != b.args[i] { return false }
+    }
+    true
+}
+
+/// Prove an edit is exact: the before text parses, the after text parses,
+/// the named entry is gone, exactly one entry disappeared and every other
+/// entry is identical (name, command, args, transport, url host, enabled).
+pub fn mcp_edit_validate(harness: str, before_text: str, after_text: str, name: str) -> (bool, str) needs { std.sys.Fs } {
+    let (ok_b, before, err_b) = mcp_edit_entries(harness.clone(), before_text)
+    if !ok_b { return (false, "before text does not parse: ${err_b}") }
+    let (ok_a, after, err_a) = mcp_edit_entries(harness.clone(), after_text)
+    if !ok_a { return (false, "after text does not parse: ${err_a}") }
+    let before_hits = 0u64
+    for e in before.clone() { if e.name == name { before_hits += 1u64 } }
+    if before_hits == 0u64 { return (false, "entry '${name}' is not present before the edit") }
+    for e in after.clone() {
+        if e.name == name { return (false, "entry '${name}' still present after the edit") }
+    }
+    if after.len() + before_hits != before.len() {
+        return (false, "entry count changed by ${before.len() - after.len()} instead of ${before_hits}")
+    }
+    let ai = 0u64
+    let bi = 0u64
+    while bi < before.len() {
+        if before[bi].name == name {
+            bi += 1u64
+            continue
+        }
+        if ai >= after.len() { return (false, "entry '${before[bi].name}' is missing after the edit") }
+        if !mcp_edit_same_entry(before[bi].clone(), after[ai].clone()) {
+            return (false, "entry '${before[bi].name}' changed during the edit")
+        }
+        ai += 1u64
+        bi += 1u64
+    }
+    if ai != after.len() { return (false, "unexpected extra entry after the edit") }
+    (true, "".clone())
+}
+
+/// True when the text parses for the harness and contains an entry `name`.
+pub fn mcp_text_has_entry(harness: str, text: str, name: str) -> (bool, bool) needs { std.sys.Fs } {
+    let (ok, entries, _err) = mcp_edit_entries(harness, text)
+    if !ok { return (false, false) }
+    let has = false
+    for e in entries { if e.name == name { has = true } }
+    (true, has)
+}

@@ -1,0 +1,1590 @@
+/// MCP uninstall / restore actions (Startup/MCP plan, N3).
+///
+/// Preview -> journal intent -> act -> verify -> journal outcome. Dry-run is
+/// the default and writes nothing. No root, no SIGKILL, no harness restart, no
+/// gateway restart, `~/.hermes/cache/**` is never traversed, no network, no
+/// model call.
+///
+/// Guards are fail-closed: shared server without an explicit harness selector,
+/// read-only DSH, project/system configs, symlinked or non-regular configs,
+/// launchd/app-managed servers, PID identity mismatches, unversioned or
+/// escaping install dirs, and a backup that cannot be written 0600 all refuse
+/// or skip before any byte is edited or any signal is sent.
+///
+/// Every external command goes through `McpTools` so tests inject a
+/// deterministic simulator (`SimMcpTools`) and never touch a live process or
+/// a real config.
+namespace curfew.exec
+
+// ---- tool runner ----
+
+pub shareable service McpTools {
+    fn run(program: str, args: Vec<str>) -> CmdOut
+}
+
+/// Live layer: bounded absolute-path spawn (5 s timeout), same shape as the
+/// startup runner. Absolute binaries only (`/bin/ps`, `/bin/kill`).
+pub layer LiveMcpTools: McpTools needs { std.sys.Process } {
+    fn run(program: str, args: Vec<str>) -> CmdOut {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, 5000000000u64)
+        let out = try { std.sys.Process.run_status(cmd)? } catch {
+            std.sys.IoError { .. } => std.sys.Output {
+                status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+                timed_out: false, elapsed_ms: 0,
+            }
+        }
+        let ok = false
+        let code = 254u64
+        match out.status {
+            std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+            std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+            std.sys.Exit.Unknown => { code = 254u64 }
+        }
+        let se = out.stderr.clone()
+        if out.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+        CmdOut { ok, code, stdout: out.stdout.clone(), stderr: se }
+    }
+}
+
+// ---- constants ----
+
+const MCP_QUAR_SUB: str = "mcp-quarantine"
+const MCP_WAIT_POLLS: u64 = 10u64
+const MCP_WAIT_NS: i64 = 500000000i64
+const MCP_MODE_SECRET: u16 = 384u16     // 0600
+const MCP_MODE_DIR: u16 = 448u16        // 0700
+const MCP_MODE_MASK: u16 = 511u16       // 0777
+const MCP_READ_CAP: u64 = 2097152u64    // 2 MiB (same cap as the N2 reader)
+
+// ---- public request / document shapes ----
+
+pub struct McpUninstallReq {
+    server: str = ""
+    from: Vec<str> = []
+    all: bool = false
+    stop: bool = false
+    quarantine_install: bool = false
+}
+
+/// One config file edited by the uninstall: path, whole-file backup, hashes.
+/// Hashes are FNV-1a 64 of the text; no config bytes or secrets are recorded.
+@derive(std.Json)
+pub struct McpBackup {
+    @std.Json(rename: "Harness")
+    harness: str = ""
+    @std.Json(rename: "Path")
+    path: str = ""
+    @std.Json(rename: "Backup")
+    backup: str = ""
+    @std.Json(rename: "PreHash")
+    pre_hash: str = ""
+    @std.Json(rename: "PostHash")
+    post_hash: str = ""
+    @std.Json(rename: "Bytes")
+    bytes: u64 = 0
+    @std.Json(rename: "Mode")
+    mode: u64 = 0
+}
+
+/// One selected process: pid, which harness selected it, its command hash
+/// (the identity compared again right before signalling) and the outcome.
+@derive(std.Json)
+pub struct McpPidRef {
+    @std.Json(rename: "PID")
+    pid: u32 = 0
+    @std.Json(rename: "Harness")
+    harness: str = ""
+    @std.Json(rename: "CommandHash")
+    command_hash: str = ""
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64 = 0
+    @std.Json(rename: "Signalled")
+    signalled: bool = false
+    @std.Json(rename: "Exited")
+    exited: bool = false
+}
+
+@derive(std.Json)
+pub struct McpActionDoc {
+    @std.Json(rename: "Action")
+    action: str = ""
+    @std.Json(rename: "Mode")
+    mode: str = "dry-run"
+    @std.Json(rename: "Target")
+    target: str = ""
+    @std.Json(rename: "Server")
+    server: str = ""
+    @std.Json(rename: "Status")
+    status: str = ""
+    @std.Json(rename: "Rule")
+    rule: str = ""
+    @std.Json(rename: "Harnesses")
+    harnesses: Vec<str> = []
+    @std.Json(rename: "ConfigPaths")
+    config_paths: Vec<str> = []
+    @std.Json(rename: "Backups")
+    backups: Vec<McpBackup> = []
+    @std.Json(rename: "PIDs")
+    pids: Vec<u32> = []
+    @std.Json(rename: "Processes")
+    processes: Vec<McpPidRef> = []
+    @std.Json(rename: "InstallSource")
+    install_source: str = ""
+    @std.Json(rename: "InstallDir")
+    install_dir: str = ""
+    @std.Json(rename: "InstallBytes")
+    install_bytes: u64 = 0
+    @std.Json(rename: "InstallQuarantine")
+    install_quarantine: bool = false
+    @std.Json(rename: "Commands")
+    commands: Vec<str> = []
+    @std.Json(rename: "Reversible")
+    reversible: bool = false
+    @std.Json(rename: "ReversibleBy")
+    reversible_by: str = ""
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+    @std.Json(rename: "Refused")
+    refused: bool = false
+    @std.Json(rename: "Refusal")
+    refusal: str = ""
+    @std.Json(rename: "Reason")
+    reason: str = ""
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Verified")
+    verified: bool = false
+    @std.Json(rename: "Result")
+    result: str = ""
+    @std.Json(rename: "QID")
+    qid: str = ""
+    @std.Json(rename: "JournalID")
+    journal_id: str = ""
+    @std.Json(rename: "Journal")
+    journal: str = ""
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+}
+
+/// Quarantine metadata written beside the backups (0600). Paths, labels and
+/// hashes only — never config bytes, env values or tokens.
+@derive(std.Json)
+pub struct McpQuarantineConfig {
+    @std.Json(rename: "Harness")
+    harness: str = ""
+    @std.Json(rename: "Path")
+    path: str = ""
+    @std.Json(rename: "Backup")
+    backup: str = ""
+    @std.Json(rename: "PreHash")
+    pre_hash: str = ""
+    @std.Json(rename: "PostHash")
+    post_hash: str = ""
+    @std.Json(rename: "Bytes")
+    bytes: u64 = 0
+    @std.Json(rename: "Mode")
+    mode: u64 = 0
+}
+
+@derive(std.Json)
+pub struct McpQuarantineInstall {
+    @std.Json(rename: "Present")
+    present: bool = false
+    @std.Json(rename: "Orig")
+    orig: str = ""
+    @std.Json(rename: "Stored")
+    stored: str = ""
+    @std.Json(rename: "Bytes")
+    bytes: u64 = 0
+    @std.Json(rename: "Nodes")
+    nodes: u64 = 0
+    @std.Json(rename: "Mode")
+    mode: u64 = 0
+}
+
+@derive(std.Json)
+pub struct McpQuarantineMeta {
+    @std.Json(rename: "QID")
+    qid: str = ""
+    @std.Json(rename: "Created")
+    created: u64 = 0
+    @std.Json(rename: "Server")
+    server: str = ""
+    @std.Json(rename: "Home")
+    home: str = ""
+    @std.Json(rename: "Harnesses")
+    harnesses: Vec<str> = []
+    @std.Json(rename: "Configs")
+    configs: Vec<McpQuarantineConfig> = []
+    @std.Json(rename: "Install")
+    install: McpQuarantineInstall = McpQuarantineInstall {}
+    @std.Json(rename: "RestoredAt")
+    restored_at: u64 = 0
+}
+
+// ---- internal state ----
+
+struct McpBackupState {
+    harness: str = ""
+    path: str = ""
+    backup: str = ""
+    pre_hash: str = ""
+    post_hash: str = ""
+    bytes: u64 = 0
+    mode: u64 = 0
+    pre_text: str = ""
+    post_text: str = ""
+    stored_ok: bool = false
+    edited: bool = false
+}
+
+struct McpPidState {
+    pid: u32 = 0
+    harness: str = ""
+    command: str = ""
+    command_hash: str = ""
+    rss_bytes: u64 = 0
+    matched_by: str = ""
+    signalled: bool = false
+    exited: bool = false
+    mismatch: bool = false
+    kill_failed: bool = false
+}
+
+struct McpPlanState {
+    backups: Vec<McpBackupState> = []
+    pids: Vec<McpPidState> = []
+    install_dir: str = ""
+    install_stored: str = ""
+    install_bytes: u64 = 0
+    install_nodes: u64 = 0
+    install_mode: u64 = 0
+    install_selected: bool = false
+}
+
+struct McpSel {
+    ok: bool = false
+    refusal: str = ""
+    reason: str = ""
+    selected: Vec<str> = []
+    stop_harnesses: Vec<str> = []
+    stop_only_orphan: bool = false
+}
+
+// ---- small helpers ----
+
+fn mcp_lstat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    lstat_opt(path)
+}
+
+fn mcp_mode_is(path: str, want: u16) -> bool needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => (s.mode & MCP_MODE_MASK) == want,
+        .None => false,
+    }
+}
+
+fn mcp_mode_of(path: str) -> u64 needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => (s.mode & MCP_MODE_MASK).to_u64(),
+        .None => 0u64,
+    }
+}
+
+fn mcp_regular(path: str) -> bool needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => s.kind is .File,
+        .None => false,
+    }
+}
+
+fn mcp_dir(path: str) -> bool needs { std.sys.Fs } {
+    match lstat_opt(path.clone()) {
+        .Some(s) => s.kind is .Dir,
+        .None => false,
+    }
+}
+
+fn mcp_write_text_mode(path: str, text: str, mode: u16) -> bool needs { std.sys.Fs } {
+    let wrote = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text.clone()))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote { return false }
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.WriteOnly)? } catch {
+        std.sys.IoError { .. } => return false
+    }
+    let ok = try { std.sys.set_file_mode(fd, mode.to_u32())?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Fs.close_quiet(move fd)
+    ok
+}
+
+fn mcp_read_text(path: str) -> (bool, str) needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path.clone(), MCP_READ_CAP)? } catch {
+        std.sys.IoError { .. } => return (false, "".clone())
+    }
+    let text = try { bytes.into_str()? } catch { std.Malformed { .. } => return (false, "".clone()) }
+    (true, text)
+}
+
+fn mcp_uniq_sorted(xs: Vec<str>) -> Vec<str> {
+    let uniq = Vec.new<str>()
+    for x in xs {
+        if x.len() > 0u64 && !uniq.contains(x.clone()) { uniq.push(x.clone()) }
+    }
+    sort_names(uniq)
+}
+
+fn mcp_has_prefix_in(xs: Vec<str>, v: str) -> bool {
+    for x in xs { if x == v { return true } }
+    false
+}
+
+fn mcp_refuse(doc_in: McpActionDoc, refusal: str, reason: str) -> McpActionDoc {
+    let d = doc_in.clone()
+    d.refused = true
+    d.refusal = refusal.clone()
+    d.reason = reason.clone()
+    d.result = refusal.clone()
+    d.ok = false
+    d.verified = false
+    d
+}
+
+fn mcp_known_harness(h: str) -> bool {
+    h == "hermes" || h == "codex" || h == "opencode" || h == "claude" || h == "omp" || h == "zcode" || h == "dsh"
+}
+
+/// Paths the edit adapters may touch: exactly the documented per-harness config
+/// files inside the user's home. Project configs (`./.mcp.json`), system configs
+/// and DSH manifests are never edited.
+fn mcp_config_rel_allowed(harness: str, rel: str) -> bool {
+    if harness == "hermes" { return rel == ".hermes/config.yaml" }
+    if harness == "codex" { return rel == ".codex/config.toml" }
+    if harness == "opencode" { return rel == ".config/opencode/opencode.json" }
+    if harness == "claude" { return rel == ".claude.json" || rel == ".claude/settings.json" }
+    if harness == "omp" { return rel == ".omp/agent/mcp.json" }
+    if harness == "zcode" { return rel == ".zcode/cli/config.json" }
+    false
+}
+
+struct McpCfgGuard {
+    ok: bool = false
+    path: str = ""
+    refusal: str = ""
+    reason: str = ""
+}
+
+/// Resolve one config path: inside the home, an allowed per-harness config file,
+/// a regular file reached without traversing a symlink.
+fn mcp_config_guard(home: str, harness: str, path: str) -> McpCfgGuard needs { std.sys.Fs } {
+    let out = McpCfgGuard {}
+    let g = out
+    let c_home = resolve_live(home.clone())
+    if c_home.len() == 0u64 || c_home == "/" {
+        g.refusal = "refused:path-escape".clone()
+        g.reason = "home directory cannot be resolved".clone()
+        return g
+    }
+    let rel = "".clone()
+    if path.starts_with("${home}/") {
+        rel = path[home.len() + 1u64..].clone()
+    } else if path.starts_with("${c_home}/") {
+        rel = path[c_home.len() + 1u64..].clone()
+    }
+    if rel.len() == 0u64 || curfew.model.has_dotdot(path.clone()) {
+        g.refusal = "refused:unsupported-config".clone()
+        g.reason = "config path is outside the user home (project/system configs are never edited): ${path}".clone()
+        return g
+    }
+    if !mcp_config_rel_allowed(harness.clone(), rel.clone()) {
+        g.refusal = "refused:unsupported-config".clone()
+        g.reason = "config path '${rel}' is not a supported ${harness} config file (only the per-user harness config is edited)".clone()
+        return g
+    }
+    let canon = "${c_home}/${rel}".clone()
+    let resolved = resolve_live(canon.clone())
+    if resolved != canon {
+        g.refusal = "refused:path-escape".clone()
+        g.reason = "config path traverses a symlink: ${path}".clone()
+        return g
+    }
+    if !mcp_regular(canon.clone()) {
+        g.refusal = "refused:unsupported-config".clone()
+        g.reason = "config is not a regular file: ${canon}".clone()
+        return g
+    }
+    g.ok = true
+    g.path = canon
+    g
+}
+
+fn mcp_valid_server_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 128u64 || name.trim().len() == 0u64 { return false }
+    if name.contains("/") || name.contains("..") || name.contains("\\") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 33u8 || b > 126u8 { return false }
+    }
+    true
+}
+
+fn mcp_valid_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 240u64 { return false }
+    if id.contains("/") || id.contains("..") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 46u8 || b == 95u8 || b == 58u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn mcp_q_dir(store: Store, now_s: u64, qid: str) -> str {
+    "${store.root}/${MCP_QUAR_SUB}/${date_folder(now_s)}/${qid}".clone()
+}
+
+fn mcp_find_q_dir(store: Store, qid: str) -> str needs { std.sys.Fs } {
+    if !mcp_valid_id(qid.clone()) { return "".clone() }
+    let root = "${store.root}/${MCP_QUAR_SUB}".clone()
+    let dates = try { std.sys.Fs.list(root.clone())? } catch { std.sys.IoError { .. } => return "".clone() }
+    for d in dates {
+        let cand = "${root}/${d.name}/${qid}".clone()
+        if lexists(cand.clone()) { return cand }
+    }
+    "".clone()
+}
+
+fn mcp_stored_note(store: Store, qid: str, qdir: str) -> str {
+    if qdir.len() > 0u64 { return qdir.clone() }
+    "${store.root}/${MCP_QUAR_SUB}/<date>/<qid>".clone()
+}
+
+/// Verify one process identity: `/bin/ps -ww -o command= -p <pid>` must print
+/// exactly the recorded command line. Returns (ok, gone, detail).
+fn mcp_pid_check(tools_out: CmdOut, want_command: str) -> (bool, bool, str) {
+    if !tools_out.ok {
+        let se = tools_out.stderr.trim().clone()
+        return (false, true, if se.len() > 0u64 { se } else { "process not found" })
+    }
+    let got = "".clone()
+    for line in tools_out.stdout.lines() {
+        let t = line.trim().clone()
+        if t.len() > 0u64 { got = t.clone(); break }
+    }
+    if got.len() == 0u64 { return (false, true, "process not found".clone()) }
+    if got == want_command.trim().clone() { return (true, false, "".clone()) }
+    (false, false, "command line changed".clone())
+}
+
+// ---------------------------------------------------------------- install dir boundary
+
+struct McpInstall {
+    found: bool = false
+    dir: str = ""
+    bytes: u64 = 0
+    nodes: u64 = 0
+    mode: u64 = 0
+    reason: str = ""
+    escape: bool = false
+}
+
+fn mcp_version_like(seg: str) -> bool {
+    if seg.len() == 0u64 { return false }
+    let has_digit = false
+    for i in 0..seg.len() {
+        let b = seg.byte(i)
+        if b >= 48u8 && b <= 57u8 { has_digit = true }
+        if b == 46u8 || b == 45u8 || b == 95u8 || (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) {
+            continue
+        }
+        return false
+    }
+    has_digit
+}
+
+/// Install-dir boundary: only a user-local versioned directory
+/// `~/.local/share/<tool>/<version>` that exists as a real directory reached
+/// without symlinks. Project source, system paths, `/Applications`, Hermes
+/// runtime, homebrew and shared managers are never candidates.
+fn mcp_install_candidate(c_home: str, paths: Vec<str>) -> McpInstall needs { std.sys.Fs } {
+    let out = McpInstall {}
+    let base = "${c_home}/.local/share/".clone()
+    for p in paths.clone() {
+        if p.len() == 0u64 { continue }
+        if curfew.model.has_dotdot(p.clone()) {
+            out.escape = true
+            out.reason = "path contains ..".clone()
+            return out
+        }
+        if !p.starts_with(base.clone()) { continue }
+        let rest = p[base.len()..].clone()
+        let segs = rest.split("/")
+        if segs.len() < 3u64 { continue }
+        let tool = segs[0].clone()
+        let ver = segs[1].clone()
+        if tool.len() == 0u64 || tool == "." || tool == ".." { continue }
+        if !mcp_version_like(ver.clone()) { continue }
+        let dir = "${base}${tool}/${ver}".clone()
+        match lstat_opt(dir.clone()) {
+            .Some(st) => {
+                if st.kind is .Symlink {
+                    out.escape = true
+                    out.reason = "symlinked install directory: ${dir}".clone()
+                    return out
+                }
+                if !(st.kind is .Dir) { continue }
+            }
+            .None => continue
+        }
+        let resolved = resolve_live(dir.clone())
+        if resolved != dir {
+            out.escape = true
+            out.reason = "symlinked install directory: ${dir}".clone()
+            return out
+        }
+        out.found = true
+        out.dir = dir.clone()
+        out.bytes = tree_bytes(dir.clone())
+        out.nodes = tree_nodes(dir.clone())
+        out.mode = mcp_mode_of(dir.clone())
+        return out
+    }
+    let lsrc = "".clone()
+    if out.reason.len() == 0u64 {
+        // classify the first path that has a known install source
+        for p in paths.clone() {
+            if lsrc.len() > 0u64 { continue }
+            let s = curfew.model.mcp_install_source(p.clone())
+            if s.len() > 0u64 { lsrc = s.clone() }
+        }
+        if lsrc.len() == 0u64 {
+            out.reason = "no install directory found (remote or config-only entry)".clone()
+        } else {
+            out.reason = "${lsrc} — install quarantine applies only to a user-local versioned dir (~/.local/share/<tool>/<version>)".clone()
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- selection
+
+struct McpPickCtx {
+    status: str = ""
+    running: bool = false
+    owner: str = ""
+    cfg_h: Vec<str> = []
+    obs_h: Vec<str> = []
+    all_h: Vec<str> = []
+    install: McpInstall = McpInstall {}
+}
+
+/// Decide which harnesses are selected. Fail-closed on ambiguity: a shared
+/// server needs `--from` (repeatable) and/or `--all`; `--from` is only valid
+/// for harnesses that reference the server; DSH (read-only/manual) is refused;
+/// with no config the only offer is `--stop` for a verified Orphaned server.
+fn mcp_select(ctx: McpPickCtx, req: McpUninstallReq) -> McpSel {
+    let sel = McpSel {}
+    let cfg_h = ctx.cfg_h.clone()
+    let obs_h = ctx.obs_h.clone()
+    let all_h = ctx.all_h.clone()
+    // validate --from values first
+    let froms = Vec.new<str>()
+    for f in req.from.clone() {
+        if !mcp_known_harness(f.clone()) {
+            sel.refusal = "refused:unknown-harness".clone()
+            sel.reason = "unknown harness '${f}' (expected hermes|codex|opencode|claude|omp|zcode)".clone()
+            return sel
+        }
+        if f == "dsh" || !cfg_h.contains(f.clone()) {
+            if f == "dsh" || all_h.contains(f.clone()) {
+                sel.refusal = "refused:config-readonly".clone()
+                sel.reason = "${f} has no editable config for this server (DSH config is profile manifests, read-only/manual). Remove it manually from ~/.dsh/profiles/<profile>/package.json and stop the plugin's process yourself".clone()
+                return sel
+            }
+            sel.refusal = "refused:harness-not-referencing".clone()
+            sel.reason = "harness '${f}' does not reference server '${req.server}' (referencing: ${if all_h.len() > 0u64 { std.text.join(all_h.clone(), ", ") } else { "none" }})".clone()
+            return sel
+        }
+        if !froms.contains(f.clone()) { froms.push(f.clone()) }
+    }
+    if req.all {
+        if cfg_h.len() == 0u64 {
+            sel.refusal = "refused:config-readonly".clone()
+            sel.reason = "no editable harness config references server '${req.server}'${if all_h.len() > 0u64 { " (observed only under ${std.text.join(all_h.clone(), ", ")}; read-only/manual)" } else { "" }}".clone()
+            return sel
+        }
+        sel.selected = mcp_uniq_sorted(cfg_h.clone())
+        sel.ok = true
+        return sel
+    }
+    if froms.len() > 0u64 {
+        sel.selected = mcp_uniq_sorted(froms.clone())
+        sel.ok = true
+        return sel
+    }
+    // no explicit selector
+    if all_h.len() >= 2u64 {
+        sel.refusal = "refused:select-harness".clone()
+        sel.reason = "shared server '${req.server}' is referenced by ${std.text.join(all_h.clone(), ", ")} — pass --from <harness> (repeatable) and/or --all".clone()
+        return sel
+    }
+    if cfg_h.len() == 1u64 {
+        sel.selected = mcp_uniq_sorted(cfg_h.clone())
+        sel.ok = true
+        return sel
+    }
+    // no config (or single observed-only harness)
+    let orphan = ctx.status == curfew.model.MV_ORPHANED && ctx.running && ctx.owner.len() == 0u64
+    if orphan && (req.stop || req.quarantine_install) {
+        if req.stop {
+            sel.ok = true
+            sel.stop_only_orphan = true
+            sel.stop_harnesses = Vec.new<str>()
+            return sel
+        }
+    }
+    if ctx.install.found {
+        if req.quarantine_install {
+            sel.ok = true
+            sel.stop_only_orphan = orphan && req.stop
+            return sel
+        }
+        sel.refusal = "refused:no-config".clone()
+        sel.reason = "no harness config references server '${req.server}'; the only local install is ${ctx.install.dir} — pass --quarantine-install to quarantine it${if orphan { " or --stop to stop the orphaned process" } else { "" }}".clone()
+        return sel
+    }
+    if all_h.len() == 1u64 {
+        let h = all_h[0].clone()
+        if h == "dsh" || obs_h.contains(h.clone()) {
+            sel.refusal = "refused:config-readonly".clone()
+            sel.reason = "server '${req.server}' has no editable harness config (${h} is read-only/manual). Remove it manually and stop the plugin's process yourself".clone()
+            return sel
+        }
+    }
+    if req.stop {
+        sel.refusal = "refused:not-orphaned".clone()
+        sel.reason = "--stop without a config selection can stop a verified Orphaned server only; '${req.server}' is ${ctx.status}${if ctx.owner.len() > 0u64 { " (${ctx.owner})" } else { "" }}".clone()
+        return sel
+    }
+    sel.refusal = "refused:no-config".clone()
+    if orphan {
+        sel.reason = "no harness config references server '${req.server}' and no user-local install dir was found; pass --stop to stop the verified Orphaned process".clone()
+    } else {
+        sel.reason = "no harness config references server '${req.server}' and no user-local install dir was found".clone()
+    }
+    sel
+}
+
+// ---------------------------------------------------------------- plan
+
+fn mcp_doc_base(action: str, target: str, store: Store) -> McpActionDoc {
+    McpActionDoc {
+        action: action.clone(), mode: "dry-run".clone(), target: target.clone(), server: target.clone(),
+        journal: journal_path(store.clone()),
+    }
+}
+
+fn mcp_push_config_command(doc: McpActionDoc, path: str, server: str, backup: str) -> McpActionDoc {
+    let d = doc.clone()
+    d.commands.push("backup ${path} -> ${backup} (mode 0600)".clone())
+    d.commands.push("edit ${path}: remove entry '${server}' (re-parse, validate, atomic replace, mode preserved)".clone())
+    d
+}
+
+/// Build the uninstall plan (preview when qid is empty; apply calls this with
+/// the real qid/qdir assigned). Reads configs read-only and computes hashes;
+/// never writes, never signals.
+fn mcp_plan_build(cap: curfew.model.McpCapture, store: Store, req: McpUninstallReq, qid: str, qdir: str) -> (McpActionDoc, McpPlanState) needs { std.sys.Fs, std.sys.Clock } {
+    let state = McpPlanState {}
+    let doc = mcp_doc_base("Uninstall".clone(), req.server.clone(), store.clone())
+    if cap.uid == 0u32 {
+        return (mcp_refuse(doc, "refused:root-not-allowed".clone(), "Curfew never runs as root (uid 0 refused)".clone()), state)
+    }
+    if !mcp_valid_server_name(req.server.clone()) {
+        return (mcp_refuse(doc, "refused:invalid-server".clone(), "server name must be 1-128 printable, non-space characters without / \\ or ..".clone()), state)
+    }
+    if cap.home.len() == 0u64 {
+        return (mcp_refuse(doc, "refused:path-escape".clone(), "home directory is unknown".clone()), state)
+    }
+    let entries = curfew.model.mcp_entries(cap.clone())
+    let matches = Vec.new<curfew.model.McpServerEntry>()
+    for e in entries.clone() {
+        if e.name == req.server { matches.push(e.clone()) }
+    }
+    if matches.len() == 0u64 {
+        return (mcp_refuse(doc, "refused:not-found".clone(), "no MCP server named '${req.server}' in the inventory".clone()), state)
+    }
+    if matches.len() > 1u64 {
+        let keys = Vec.new<str>()
+        for m in matches.clone() { keys.push(m.key.clone()) }
+        return (mcp_refuse(doc, "refused:ambiguous-server".clone(), "server name '${req.server}' matches ${matches.len()} inventory rows (${std.text.join(keys, " ; ")}) — nothing was changed".clone()), state)
+    }
+    let entry = matches[0].clone()
+    doc.status = entry.status.clone()
+    doc.rule = entry.rule.clone()
+    doc.install_source = entry.install_source.clone()
+    if entry.owner.len() > 0u64 {
+        let label = "".clone()
+        for u in entry.used_by.clone() { if u.detail.len() > 0u64 { label = u.detail.clone() } }
+        return (mcp_refuse(doc, "refused:app-managed".clone(), "'${req.server}' is owned by ${entry.owner}${if label.len() > 0u64 { " (${label})" } else { "" }} — Curfew never signals launchd/app-managed processes; disable the job in its owning app or with launchctl".clone()), state)
+    }
+    // harness sets
+    let cfg_h_raw = Vec.new<str>()
+    for r in entry.config_refs.clone() { cfg_h_raw.push(r.harness.clone()) }
+    let cfg_h = mcp_uniq_sorted(cfg_h_raw)
+    let obs_h_raw = Vec.new<str>()
+    let procs = Vec.new<curfew.model.McpProcFact>()
+    for p in cap.procs.clone() {
+        if curfew.model.mcp_proc_key(p.clone()) == entry.key {
+            procs.push(p.clone())
+            if p.harness.len() > 0u64 { obs_h_raw.push(p.harness.clone()) }
+        }
+    }
+    let obs_h = mcp_uniq_sorted(obs_h_raw)
+    let mut_all = Vec.new<str>()
+    for h in cfg_h.clone() { mut_all.push(h.clone()) }
+    for h in obs_h.clone() { mut_all.push(h.clone()) }
+    let all_h = mcp_uniq_sorted(mut_all)
+    // install dir candidate
+    let c_home = resolve_live(cap.home.clone())
+    let cand_paths = Vec.new<str>()
+    for p in procs.clone() { if p.identity.len() > 0u64 { cand_paths.push(p.identity.clone()) }; if p.command.len() > 0u64 { cand_paths.push(p.command.clone()) } }
+    for c in cap.configs.clone() {
+        if curfew.model.mcp_config_key(c.clone()) == entry.key {
+            let id = curfew.model.mcp_config_identity(c.clone())
+            if id.len() > 0u64 { cand_paths.push(id.clone()) }
+            if c.command.len() > 0u64 { cand_paths.push(c.command.clone()) }
+        }
+    }
+    let install = mcp_install_candidate(c_home.clone(), cand_paths.clone())
+    let ctx = McpPickCtx { status: entry.status.clone(), running: entry.running, owner: entry.owner.clone(), cfg_h: cfg_h.clone(), obs_h: obs_h.clone(), all_h: all_h.clone(), install: install.clone() }
+    let sel = mcp_select(ctx, req.clone())
+    if !sel.ok {
+        return (mcp_refuse(doc, sel.refusal, sel.reason), state)
+    }
+    if install.escape && req.quarantine_install {
+        return (mcp_refuse(doc, "refused:path-escape".clone(), install.reason.clone()), state)
+    }
+    // selected harnesses / shared warnings
+    doc.harnesses = sel.selected.clone()
+    if all_h.len() >= 2u64 {
+        let others = Vec.new<str>()
+        for h in all_h.clone() { if !sel.selected.contains(h.clone()) { others.push(h.clone()) } }
+        if others.len() > 0u64 {
+            doc.warnings.push("shared by ${std.text.join(all_h.clone(), ", ")} — removing from ${if sel.selected.len() > 0u64 { std.text.join(sel.selected.clone(), ", ") } else { "none" }} leaves ${std.text.join(others.clone(), ", ")} untouched (its processes are not stopped)".clone())
+        } else {
+            doc.warnings.push("shared by ${std.text.join(all_h.clone(), ", ")} — every referencing config harness is selected".clone())
+        }
+    }
+    if sel.stop_only_orphan {
+        doc.warnings.push("orphaned process stop only (no config entry, no install dir): ${req.server} pid(s) ${std.text.join(mcp_pids_text(entry.pids.clone()), ", ")}".clone())
+    }
+    // ---- config backups (read-only now; written on apply) ----
+    let mut_backups = Vec.new<McpBackupState>()
+    let idx = 0u64
+    for c in cap.configs.clone() {
+        if curfew.model.mcp_config_key(c.clone()) != entry.key { continue }
+        if !sel.selected.contains(c.harness.clone()) { continue }
+        let g = mcp_config_guard(cap.home.clone(), c.harness.clone(), c.config_path.clone())
+        if !g.ok {
+            return (mcp_refuse(doc, g.refusal, g.reason), state)
+        }
+        // dedupe same path
+        let dup = false
+        for b in mut_backups.clone() { if b.path == g.path { dup = true } }
+        if dup { continue }
+        let (read_ok, text) = mcp_read_text(g.path.clone())
+        if !read_ok {
+            return (mcp_refuse(doc, "refused:config-unreadable".clone(), "config is not readable as UTF-8 text: ${g.path}".clone()), state)
+        }
+        let ed = curfew.scan.mcp_edit_remove(c.harness.clone(), text.clone(), req.server.clone())
+        if !ed.ok {
+            return (mcp_refuse(doc, "refused:edit-unsupported".clone(), "cannot remove '${req.server}' from ${g.path}: ${ed.reason}".clone()), state)
+        }
+        let (valid, why) = curfew.scan.mcp_edit_validate(c.harness.clone(), text.clone(), ed.text.clone(), req.server.clone())
+        if !valid {
+            return (mcp_refuse(doc, "refused:edit-validate".clone(), "edit validation failed for ${g.path}: ${why}".clone()), state)
+        }
+        let bpath = if qdir.len() > 0u64 {
+            "${qdir}/configs/${idx}_${curfew.model.basename(g.path.clone())}".clone()
+        } else {
+            "${mcp_stored_note(store.clone(), qid.clone(), qdir.clone())}/configs/${idx}_${curfew.model.basename(g.path.clone())}".clone()
+        }
+        let bs = McpBackupState {
+            harness: c.harness.clone(), path: g.path.clone(), backup: bpath.clone(),
+            pre_hash: cmd_hash(text.clone()), post_hash: cmd_hash(ed.text.clone()),
+            bytes: text.len(), mode: mcp_mode_of(g.path.clone()),
+            pre_text: text.clone(), post_text: ed.text.clone(),
+        }
+        mut_backups.push(bs.clone())
+        idx += 1u64
+        doc.config_paths.push(g.path.clone())
+        doc.backups.push(McpBackup {
+            harness: bs.harness.clone(), path: bs.path.clone(), backup: bs.backup.clone(),
+            pre_hash: bs.pre_hash.clone(), post_hash: bs.post_hash.clone(), bytes: bs.bytes, mode: bs.mode,
+        })
+        doc = mcp_push_config_command(doc, g.path.clone(), req.server.clone(), bpath.clone())
+    }
+    if sel.selected.len() > 0u64 && mut_backups.len() == 0u64 {
+        return (mcp_refuse(doc, "refused:no-config".clone(), "selected harness(es) ${std.text.join(sel.selected.clone(), ", ")} have no config entry for '${req.server}' in this capture".clone()), state)
+    }
+    state.backups = mut_backups.clone()
+    // ---- pids ----
+    let stop_harnesses = sel.selected.clone()
+    for p in procs.clone() {
+        let take = sel.stop_only_orphan || stop_harnesses.contains(p.harness.clone())
+        if !take { continue }
+        if p.owner.len() > 0u64 {
+            return (mcp_refuse(doc, "refused:app-managed".clone(), "process ${p.pid} is owned by ${p.owner}${if p.label.len() > 0u64 { " (${p.label})" } else { "" }} — never signalled".clone()), state)
+        }
+        if p.pid <= 1u32 {
+            doc.errors.push("invalid pid ${p.pid} skipped".clone())
+            continue
+        }
+        let ps_state = McpPidState {
+            pid: p.pid, harness: p.harness.clone(), command: p.command.clone(),
+            command_hash: cmd_hash(p.command.clone()), rss_bytes: p.rss_bytes, matched_by: p.matched_by.clone(),
+        }
+        state.pids.push(ps_state.clone())
+        doc.pids.push(p.pid)
+        doc.processes.push(McpPidRef { pid: p.pid, harness: p.harness.clone(), command_hash: ps_state.command_hash.clone(), rss_bytes: p.rss_bytes })
+        doc.commands.push("/bin/ps -ww -o command= -p ${p.pid}".clone())
+        doc.commands.push("/bin/kill -TERM ${p.pid}".clone())
+    }
+    // observed harnesses whose pids are NOT stopped
+    for h in obs_h.clone() {
+        if sel.selected.contains(h.clone()) || sel.stop_only_orphan { continue }
+        let pids = Vec.new<str>()
+        for p in procs.clone() {
+            if p.harness == h { pids.push("${p.pid}".clone()) }
+        }
+        let pidtxt = if pids.len() > 0u64 { " pid(s) ${std.text.join(pids.clone(), ", ")}" } else { "" }
+        if h == "dsh" {
+            doc.notes.push("dsh also runs this server under its web parent${pidtxt} but has no editable config (read-only/manual) — its process is not stopped; remove the plugin manually from ~/.dsh/profiles/<profile>/package.json".clone())
+        } else {
+            doc.notes.push("observed under ${h}${pidtxt} — not selected, its process is not stopped".clone())
+        }
+    }
+    // ---- install dir ----
+    doc.install_dir = install.dir.clone()
+    doc.install_bytes = install.bytes
+    if install.reason.len() > 0u64 && install.dir.len() == 0u64 {
+        doc.notes.push("install source: ${install.reason}".clone())
+    }
+    if req.quarantine_install {
+        if install.reason.len() > 0u64 && install.dir.len() == 0u64 {
+            doc.warnings.push("install quarantine skipped: ${install.reason}".clone())
+        } else {
+            // opt-in install quarantine: only a user-local versioned dir
+            let tmp = McpInstall {}
+            let _ = tmp
+            if install.found {
+                let stored = if qdir.len() > 0u64 {
+                    "${qdir}/install/${curfew.model.basename(install.dir.clone())}".clone()
+                } else {
+                    "${mcp_stored_note(store.clone(), qid.clone(), qdir.clone())}/install/${curfew.model.basename(install.dir.clone())}".clone()
+                }
+                state.install_dir = install.dir.clone()
+                state.install_stored = stored.clone()
+                state.install_bytes = install.bytes
+                state.install_nodes = install.nodes
+                state.install_mode = install.mode
+                state.install_selected = true
+                doc.install_quarantine = true
+                doc.commands.push("move ${install.dir} -> ${stored}".clone())
+                doc.warnings.push("install directory ${install.dir} (${fmt_bytes(install.bytes)}, ${install.nodes} entries) is MOVED (never deleted) to the Curfew quarantine; restore returns the same bytes; second explicit confirmation: --quarantine-install".clone())
+            }
+        }
+    }
+    // ---- notes / reversibility ----
+    if sel.selected.len() > 0u64 {
+        let hs = std.text.join(sel.selected.clone(), ", ")
+        doc.notes.push("selected harness config(s): ${hs} (only the entry named '${req.server}' is removed; unrelated keys, entries, comments and formatting are preserved)".clone())
+        doc.notes.push("whole-file config backup is stored 0600 in a 0700 quarantine directory; config backups can contain secrets and are never printed".clone())
+        doc.notes.push("harness reload: no harness or gateway is restarted — a new session in ${hs} picks the change up; ~/.hermes/cache is never traversed".clone())
+        doc.notes.push("processes: /bin/kill -TERM after re-verifying pid identity (pid + command hash from the N2 capture); wait up to 5 s; no SIGKILL".clone())
+        doc.notes.push("apply the same command with --yes; dry-run writes no journal and edits nothing".clone())
+    }
+    if sel.stop_only_orphan {
+        doc.notes.push("no config entry is removed; only the verified Orphaned process(es) are stopped with /bin/kill -TERM".clone())
+    }
+    if entry.running && state.pids.len() == 0u64 && !sel.stop_only_orphan {
+        doc.warnings.push("running process(es) ${std.text.join(mcp_pids_text(entry.pids.clone()), ", ")} are not attributed to a harness parent and are not stopped — no signal is sent for a process Curfew cannot attribute to the selected harness".clone())
+    }
+    let reversible = doc.backups.len() > 0u64 || state.install_selected
+    doc.reversible = reversible
+    if reversible {
+        doc.reversible_by = if qid.len() > 0u64 { "curfew mcp restore ${qid}".clone() } else { "curfew mcp restore <qid> (qid printed on apply)".clone() }
+        if qid.len() > 0u64 { doc.notes.push("restore with: curfew mcp restore ${qid}".clone()) }
+    } else {
+        doc.reversible_by = "not reversible in Curfew: a stopped process is not restarted automatically".clone()
+        doc.warnings.push("not reversible: no config backup or install dir was quarantined; the harness restarts the server on its next session if still configured".clone())
+    }
+    doc.ok = true
+    doc.result = "preview".clone()
+    (doc, state)
+}
+
+fn mcp_pids_text(pids: Vec<u32>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in pids { out.push("${p}".clone()) }
+    out
+}
+
+pub fn mcp_uninstall_plan(cap: curfew.model.McpCapture, store: Store, req: McpUninstallReq) -> McpActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let (doc, _st) = mcp_plan_build(cap, store, req, "".clone(), "".clone())
+    doc
+}
+
+// ---------------------------------------------------------------- journal helpers
+
+fn mcp_append_intent(store: Store, seq: u64, entry_id: str, action: str, plan_json: str) -> AppendRes needs { std.sys.Fs, std.sys.Clock } {
+    append_record(store, JournalRecord {
+        seq, ts: now_secs(), kind: "intent".clone(), entry_id: entry_id.clone(), action: action.clone(),
+        plan: plan_json.clone(), result: "".clone(), verified: false,
+    })
+}
+
+fn mcp_append_outcome(doc_in: McpActionDoc, store: Store, seq: u64, entry_id: str, action: str, plan_json: str, result: str, verified: bool) -> McpActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let ar = append_record(store.clone(), JournalRecord {
+        seq: seq + 1u64, ts: now_secs(), kind: "outcome".clone(), entry_id: entry_id.clone(), action: action.clone(),
+        plan: plan_json.clone(), result: result.clone(), verified,
+    })
+    doc.result = result.clone()
+    doc.verified = verified
+    if !ar.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-outcome-failed".clone()
+        doc.errors.push("journal outcome failed: ${ar.err}".clone())
+    }
+    doc
+}
+
+// ---------------------------------------------------------------- apply (uninstall)
+
+/// Create the quarantine directory chain with mode 0700 and verify it. Store
+/// parents above `mcp-quarantine` keep whatever mode they already have.
+fn mcp_ensure_q_dirs(store: Store, now_s: u64, qdir: str, need_install: bool) -> bool needs { std.sys.Fs } {
+    let root = "${store.root}/${MCP_QUAR_SUB}".clone()
+    let date = "${root}/${date_folder(now_s)}".clone()
+    let made_root = try { std.sys.Fs.make_dir_all(store.root.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made_root { return false }
+    if !lexists(root.clone()) {
+        let ok = try { std.sys.Fs.create_dir_mode(root.clone(), MCP_MODE_DIR.to_u32())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return false }
+    }
+    if !lexists(date.clone()) {
+        let ok = try { std.sys.Fs.create_dir_mode(date.clone(), MCP_MODE_DIR.to_u32())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return false }
+    }
+    if !lexists(qdir.clone()) {
+        let ok = try { std.sys.Fs.create_dir_mode(qdir.clone(), MCP_MODE_DIR.to_u32())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return false }
+    }
+    let cfgdir = "${qdir}/configs".clone()
+    if !lexists(cfgdir.clone()) {
+        let ok = try { std.sys.Fs.create_dir_mode(cfgdir.clone(), MCP_MODE_DIR.to_u32())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return false }
+    }
+    if need_install {
+        let idir = "${qdir}/install".clone()
+        if !lexists(idir.clone()) {
+            let ok = try { std.sys.Fs.create_dir_mode(idir.clone(), MCP_MODE_DIR.to_u32())?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { return false }
+        }
+    }
+    // fail closed if the directories are not 0700 (never store secrets in 0755)
+    if !mcp_mode_is(qdir.clone(), MCP_MODE_DIR) || !mcp_mode_is(cfgdir.clone(), MCP_MODE_DIR) { return false }
+    if !mcp_mode_is(root.clone(), MCP_MODE_DIR) || !mcp_mode_is(date.clone(), MCP_MODE_DIR) { return false }
+    true
+}
+
+fn mcp_meta_of(doc: McpActionDoc, state: McpPlanState, home: str, now_s: u64) -> McpQuarantineMeta {
+    let m = McpQuarantineMeta {
+        qid: doc.qid.clone(), created: now_s, server: doc.server.clone(), home: home.clone(),
+        harnesses: doc.harnesses.clone(), restored_at: 0u64,
+    }
+    for b in state.backups.clone() {
+        m.configs.push(McpQuarantineConfig {
+            harness: b.harness.clone(), path: b.path.clone(), backup: b.backup.clone(),
+            pre_hash: b.pre_hash.clone(), post_hash: b.post_hash.clone(), bytes: b.bytes, mode: b.mode,
+        })
+    }
+    if state.install_selected {
+        m.install = McpQuarantineInstall {
+            present: true, orig: state.install_dir.clone(), stored: state.install_stored.clone(),
+            bytes: state.install_bytes, nodes: state.install_nodes, mode: state.install_mode,
+        }
+    }
+    m
+}
+
+fn mcp_write_meta(qdir: str, meta: McpQuarantineMeta) -> bool needs { std.sys.Fs } {
+    let path = "${qdir}/mcp.json".clone()
+    let text = std.json.encode(meta.clone())
+    if !mcp_write_text_mode(path.clone(), text.clone(), MCP_MODE_SECRET) { return false }
+    if !mcp_mode_is(path.clone(), MCP_MODE_SECRET) { return false }
+    let (ok, got) = mcp_read_text(path.clone())
+    ok && got == text
+}
+
+fn mcp_rollback_edits(doc_in: McpActionDoc, state: McpPlanState) -> McpActionDoc needs { std.sys.Fs } {
+    let doc = doc_in.clone()
+    for b in state.backups.clone() {
+        if !b.edited { continue }
+        let (cok, cur) = mcp_read_text(b.path.clone())
+        if cok && cmd_hash(cur) == b.pre_hash {
+            push_unique_str(mut doc.notes, "rollback: ${b.path} already holds its original bytes".clone())
+            continue
+        }
+        let restored = mcp_write_text_mode(b.path.clone(), b.pre_text.clone(), b.mode.to_u16())
+        let (rok, rt) = mcp_read_text(b.path.clone())
+        if restored && rok && cmd_hash(rt) == b.pre_hash {
+            push_unique_str(mut doc.notes, "rollback: restored ${b.path} (pre-hash ${b.pre_hash})".clone())
+        } else {
+            push_unique_str(mut doc.notes, "rollback FAILED for ${b.path}: original bytes are in ${b.backup}".clone())
+            doc.errors.push("rollback failed for ${b.path}".clone())
+        }
+    }
+    if state.install_selected {
+        let back = lexists(state.install_dir.clone())
+        let gone_stored = !lexists(state.install_stored.clone())
+        if !back && !gone_stored {
+            let mv = move_path(state.install_stored.clone(), state.install_dir.clone())
+            if mv.ok {
+                push_unique_str(mut doc.notes, "rollback: moved ${state.install_dir} back from the quarantine".clone())
+            } else {
+                doc.errors.push("rollback failed for install dir: ${mv.err}".clone())
+            }
+        }
+    }
+    doc
+}
+
+pub fn mcp_uninstall_apply(cap: curfew.model.McpCapture, store: Store, req: McpUninstallReq) -> McpActionDoc needs { McpTools, std.sys.Fs, std.sys.Clock, std.sys.FsSys } {
+    let doc0 = mcp_doc_base("Uninstall".clone(), req.server.clone(), store.clone())
+    doc0.mode = "applied".clone()
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc0.ok = false
+        doc0.result = "journal-unreadable".clone()
+        doc0.errors.push(jl.err.clone())
+        return doc0
+    }
+    let seq = next_seq(jl.records.clone())
+    let now_s = now_secs()
+    let now_ns = now_ns()
+    let qid = qid_for(now_ns, seq)
+    let qdir = mcp_q_dir(store.clone(), now_s, qid.clone())
+    let (plan_doc, state) = mcp_plan_build(cap.clone(), store.clone(), req.clone(), qid.clone(), qdir.clone())
+    let doc = plan_doc
+    doc.mode = "applied".clone()
+    if doc.refused { return doc }
+    doc.qid = qid.clone()
+    let entry_id = "mcp:uninstall:${qid}".clone()
+    doc.journal_id = entry_id.clone()
+    let action = "McpUninstall".clone()
+    let plan_json = std.json.encode(doc.clone())
+    let ir = mcp_append_intent(store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone())
+    if !ir.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-intent-failed".clone()
+        doc.errors.push("journal intent failed: ${ir.err}".clone())
+        return doc
+    }
+    // 1. quarantine dirs 0700 + backups 0600 (fail closed before any edit).
+    // Nothing is stored when there is no config backup and no install dir to
+    // move (orphan stop only): no quarantine dir, no metadata, not reversible.
+    let need_quar = state.backups.len() > 0u64 || state.install_selected
+    let mut_backups = Vec.new<McpBackupState>()
+    if need_quar {
+        if !mcp_ensure_q_dirs(store.clone(), now_s, qdir.clone(), state.install_selected) {
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:quarantine-dir-mode".clone(), false)
+            o.ok = false
+            return o
+        }
+        for b in state.backups.clone() {
+        let (rok, rtext) = mcp_read_text(b.path.clone())
+        if !rok || cmd_hash(rtext.clone()) != b.pre_hash {
+            let ro = mcp_rollback_edits(doc, state.clone())
+            let _ = remove_tree_no_follow(qdir.clone())
+            ro.ok = false
+            ro.errors.push("config changed between preview and apply: ${b.path}".clone())
+            let o = mcp_append_outcome(ro, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:config-changed-during-apply".clone(), false)
+            o.ok = false
+            return o
+        }
+        let wrote = mcp_write_text_mode(b.backup.clone(), b.pre_text.clone(), MCP_MODE_SECRET)
+        let (bok, btext) = mcp_read_text(b.backup.clone())
+        let mode_ok = mcp_mode_is(b.backup.clone(), MCP_MODE_SECRET)
+        if !wrote || !bok || btext != b.pre_text || !mode_ok {
+            let _ = remove_tree_no_follow(qdir.clone())
+            doc.ok = false
+            doc.errors.push("backup failed for ${b.path}: written=${wrote} mode0600=${mode_ok} (no config was edited)".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:backup".clone(), false)
+            o.ok = false
+            return o
+        }
+        let bs = b.clone()
+        bs.stored_ok = true
+        mut_backups.push(bs.clone())
+    }
+    // 2. metadata (paths + hashes only) before any edit
+    let meta = mcp_meta_of(doc.clone(), state.clone(), cap.home.clone(), now_s)
+    if !mcp_write_meta(qdir.clone(), meta.clone()) {
+        let _ = remove_tree_no_follow(qdir.clone())
+        doc.ok = false
+        doc.errors.push("quarantine metadata could not be written 0600 in ${qdir} (no config was edited)".clone())
+        let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:quarantine-meta".clone(), false)
+        o.ok = false
+        return o
+    }
+    // 3. optional install dir move (before edits so a failure leaves configs intact)
+    if state.install_selected {
+        let mv = move_path(state.install_dir.clone(), state.install_stored.clone())
+        if !mv.ok {
+            let _ = remove_tree_no_follow(qdir.clone())
+            doc.ok = false
+            doc.errors.push("install quarantine failed: ${mv.err}".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:install-quarantine".clone(), false)
+            o.ok = false
+            return o
+        }
+        let orig_gone = !lexists(state.install_dir.clone())
+        let stored_ok = lexists(state.install_stored.clone())
+        let bytes_ok = stored_ok && tree_bytes(state.install_stored.clone()) == state.install_bytes
+        let nodes_ok = stored_ok && tree_nodes(state.install_stored.clone()) == state.install_nodes
+        if !orig_gone || !stored_ok || !bytes_ok || !nodes_ok {
+            let _ = move_path(state.install_stored.clone(), state.install_dir.clone())
+            let _ = remove_tree_no_follow(qdir.clone())
+            doc.ok = false
+            doc.errors.push("install quarantine postcondition failed (orig-gone=${orig_gone}, stored=${stored_ok}, bytes=${bytes_ok}, nodes=${nodes_ok})".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:install-quarantine".clone(), false)
+            o.ok = false
+            return o
+        }
+        push_unique_str(mut doc.notes, "install dir moved to ${state.install_stored} (bytes/nodes preserved; never deleted)".clone())
+    }
+    }
+    // 4. config edits (atomic replace, mode preserved, verified)
+    let edited = Vec.new<McpBackupState>()
+    for b in mut_backups.clone() {
+        let wrote = mcp_write_text_mode(b.path.clone(), b.post_text.clone(), b.mode.to_u16())
+        let (ok2, now_text) = mcp_read_text(b.path.clone())
+        let hash_ok = ok2 && cmd_hash(now_text.clone()) == b.post_hash
+        let mode_ok = mcp_mode_is(b.path.clone(), b.mode.to_u16())
+        let (parsed, has_entry) = curfew.scan.mcp_text_has_entry(b.harness.clone(), now_text.clone(), req.server.clone())
+        let bs = b.clone()
+        bs.edited = true
+        edited.push(bs.clone())
+        if !wrote || !hash_ok || !mode_ok || !parsed || has_entry {
+            let mut_state = state.clone()
+            mut_state.backups = edited.clone()
+            let ro = mcp_rollback_edits(doc, mut_state)
+            let _ = remove_tree_no_follow(qdir.clone())
+            ro.ok = false
+            ro.errors.push("config edit failed for ${b.path} (written=${wrote}, hash=${hash_ok}, mode=${mode_ok}, parsed=${parsed}, entry-absent=${!has_entry}) — original bytes restored".clone())
+            let o = mcp_append_outcome(ro, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:config-edit".clone(), false)
+            o.ok = false
+            return o
+        }
+        push_unique_str(mut doc.notes, "edited ${b.path}: entry '${req.server}' removed, hash ${b.pre_hash} -> ${b.post_hash}, mode ${b.mode}".clone())
+    }
+    // 5. stop selected pids: identity check, /bin/kill -TERM, bounded wait
+    let mut_pids = Vec.new<McpPidRef>()
+    let mut_pstates = Vec.new<McpPidState>()
+    let me = std.sys.FsSys.getpid()
+    let still_running = 0u64
+    let mismatches = 0u64
+    let kill_failed = 0u64
+    for ps in state.pids.clone() {
+        let p = ps.clone()
+        if me > 0 && ps.pid == me.to_u32() {
+            doc.errors.push("pid ${ps.pid} is this Curfew process — never signalled".clone())
+            mismatches += 1u64
+            mut_pstates.push(p)
+            mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes })
+            continue
+        }
+        if ps.command.trim().len() == 0u64 || ps.matched_by.len() == 0u64 {
+            doc.errors.push("pid ${ps.pid} has no recorded command identity — never signalled".clone())
+            mismatches += 1u64
+            mut_pstates.push(p)
+            mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes })
+            continue
+        }
+        let chk = McpTools.run("/bin/ps".clone(), ["-ww".clone(), "-o".clone(), "command=".clone(), "-p".clone(), "${ps.pid}".clone()])
+        let (same, gone, detail) = mcp_pid_check(chk.clone(), ps.command.clone())
+        if gone {
+            p.exited = true
+            mut_pstates.push(p.clone())
+            mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes, exited: true })
+            push_unique_str(mut doc.notes, "pid ${ps.pid} already gone before signalling (${detail})".clone())
+            continue
+        }
+        if !same {
+            p.mismatch = true
+            mismatches += 1u64
+            doc.errors.push("pid ${ps.pid} identity mismatch (${detail}) — not signalled".clone())
+            mut_pstates.push(p.clone())
+            mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes })
+            continue
+        }
+        let k = McpTools.run("/bin/kill".clone(), ["-TERM".clone(), "${ps.pid}".clone()])
+        if !k.ok {
+            let chk2 = McpTools.run("/bin/ps".clone(), ["-ww".clone(), "-o".clone(), "command=".clone(), "-p".clone(), "${ps.pid}".clone()])
+            let (_s2, gone2, _d2) = mcp_pid_check(chk2, ps.command.clone())
+            if gone2 {
+                p.exited = true
+                mut_pstates.push(p.clone())
+                mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes, exited: true })
+                continue
+            }
+            p.kill_failed = true
+            kill_failed += 1u64
+            doc.errors.push("kill -TERM ${ps.pid} failed (exit ${k.code}): ${k.stderr.trim()}".clone())
+            mut_pstates.push(p.clone())
+            mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes })
+            continue
+        }
+        p.signalled = true
+        push_unique_str(mut doc.commands, "/bin/kill -TERM ${ps.pid}".clone())
+        // bounded wait: up to 10 polls of 500 ms (5 s)
+        let poll = 0u64
+        let gone_now = false
+        while poll < MCP_WAIT_POLLS {
+            let c3 = McpTools.run("/bin/ps".clone(), ["-ww".clone(), "-o".clone(), "command=".clone(), "-p".clone(), "${ps.pid}".clone()])
+            let (_s3, gone3, _d3) = mcp_pid_check(c3, ps.command.clone())
+            if gone3 {
+                gone_now = true
+                break
+            }
+            std.time.sleep(std.time.Duration { ns: MCP_WAIT_NS })
+            poll += 1u64
+        }
+        p.exited = gone_now
+        if !gone_now {
+            still_running += 1u64
+            doc.warnings.push("pid ${ps.pid} still running after SIGTERM and a 5 s wait — no SIGKILL is sent; it is recorded as partial:still-running".clone())
+        }
+        mut_pstates.push(p.clone())
+        mut_pids.push(McpPidRef { pid: ps.pid, harness: ps.harness.clone(), command_hash: ps.command_hash.clone(), rss_bytes: ps.rss_bytes, signalled: true, exited: gone_now })
+    }
+    doc.processes = mut_pids.clone()
+    let result = if still_running > 0u64 {
+        "partial:still-running".clone()
+    } else if mismatches > 0u64 {
+        "partial:pid-identity".clone()
+    } else if kill_failed > 0u64 {
+        "partial:kill-failed".clone()
+    } else {
+        "uninstalled".clone()
+    }
+    let verified = still_running == 0u64 && mismatches == 0u64 && kill_failed == 0u64
+    // final verification: configs absent + hashes match, install dir gone
+    if verified {
+        for b in state.backups.clone() {
+            let (ok2, now_text) = mcp_read_text(b.path.clone())
+            let (parsed, has_entry) = curfew.scan.mcp_text_has_entry(b.harness.clone(), now_text.clone(), req.server.clone())
+            if !ok2 || cmd_hash(now_text.clone()) != b.post_hash || !parsed || has_entry {
+                doc.errors.push("post-uninstall verification failed for ${b.path}".clone())
+                doc.ok = false
+                let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:verify".clone(), false)
+                o.ok = false
+                return o
+            }
+        }
+        if state.install_selected && (lexists(state.install_dir.clone()) || !lexists(state.install_stored.clone())) {
+            doc.errors.push("post-uninstall verification failed for install dir ${state.install_dir}".clone())
+            doc.ok = false
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:verify".clone(), false)
+            o.ok = false
+            return o
+        }
+    }
+    doc.ok = verified
+    if verified {
+        push_unique_str(mut doc.notes, "verified: ${doc.backups.len()} config file(s) no longer contain '${req.server}', ${mut_pids.len()} selected process(es) are gone${if state.install_selected { ", install dir is in quarantine" } else { "" }}".clone())
+    }
+    let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), result, verified)
+    if o.result == "journal-outcome-failed" { o.ok = false }
+    o
+}
+
+// ---------------------------------------------------------------- restore
+
+struct McpRestoreInfo {
+    qid: str = ""
+    qdir: str = ""
+    meta: McpQuarantineMeta = McpQuarantineMeta {}
+    configs: Vec<McpBackupState> = []
+    install: McpQuarantineInstall = McpQuarantineInstall {}
+}
+
+fn mcp_restore_prepare(store: Store, id: str) -> (McpActionDoc, McpRestoreInfo) needs { std.sys.Fs, std.sys.Clock } {
+    let doc = mcp_doc_base("Restore".clone(), id.clone(), store.clone())
+    let info = McpRestoreInfo {}
+    if !mcp_valid_id(id.clone()) {
+        return (mcp_refuse(doc, "refused:invalid-id".clone(), "restore id must be 1-240 chars of [A-Za-z0-9._:-] with no slash or ..".clone()), info)
+    }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return (doc, info)
+    }
+    let qid = if id.starts_with("mcp:uninstall:") { id[14u64..].clone() } else { id.clone() }
+    let want_id = "mcp:uninstall:${qid}".clone()
+    let found = false
+    for r in jl.records.clone() {
+        if r.kind == "intent" && r.action == "McpUninstall" && (r.entry_id == want_id || r.entry_id == qid) { found = true }
+    }
+    if !found {
+        return (mcp_refuse(doc, "refused:not-found".clone(), "no MCP uninstall journal record for '${id}'".clone()), info)
+    }
+    let qdir = mcp_find_q_dir(store.clone(), qid.clone())
+    if qdir.len() == 0u64 {
+        doc.ok = false
+        doc.result = "failed:missing-quarantine".clone()
+        doc.errors.push("quarantine directory for ${qid} not found under ${store.root}/${MCP_QUAR_SUB}".clone())
+        return (doc, info)
+    }
+    info.qid = qid.clone()
+    info.qdir = qdir.clone()
+    doc.qid = qid.clone()
+    doc.journal_id = "mcp:restore:${qid}".clone()
+    let meta_text_ok = mcp_read_text("${qdir}/mcp.json".clone())
+    let (mok, mtext) = meta_text_ok
+    if !mok {
+        doc.ok = false
+        doc.result = "failed:manifest-unreadable".clone()
+        doc.errors.push("quarantine metadata unreadable in ${qdir}".clone())
+        return (doc, info)
+    }
+    let meta: McpQuarantineMeta = try { std.json.decode<McpQuarantineMeta>(mtext)? } catch {
+        std.json.Bad { .. } => {
+            doc.ok = false
+            doc.result = "failed:manifest-unreadable".clone()
+            doc.errors.push("quarantine metadata is malformed in ${qdir}".clone())
+            return (doc, info)
+        }
+    }
+    info.meta = meta.clone()
+    doc.server = meta.server.clone()
+    doc.harnesses = meta.harnesses.clone()
+    doc.install_dir = meta.install.orig.clone()
+    doc.install_bytes = meta.install.bytes
+    doc.install_quarantine = meta.install.present
+    // already restored: marker or meta timestamp
+    if lexists("${qdir}/restored".clone()) || meta.restored_at > 0u64 {
+        doc.ok = true
+        doc.verified = true
+        doc.result = "already-restored".clone()
+        push_unique_str(mut doc.notes, "already restored (marker/meta present) — no writes, no journal entry".clone())
+        return (doc, info)
+    }
+    // precheck EVERY config and the install dir before writing anything
+    let all_cfg = true
+    for c in meta.configs.clone() {
+        let g = mcp_config_guard(meta.home.clone(), c.harness.clone(), c.path.clone())
+        if !g.ok {
+            return (mcp_refuse(doc, g.refusal, g.reason), info)
+        }
+        let (rok, now_text) = mcp_read_text(g.path.clone())
+        if !rok || cmd_hash(now_text.clone()) != c.post_hash {
+            return (mcp_refuse(doc, "refused:config-changed".clone(), "${g.path} changed since the uninstall (current hash does not equal the recorded post-uninstall hash) — refusing to overwrite; restore it by hand from ${c.backup}".clone()), info)
+        }
+        let (bok, btext) = mcp_read_text(c.backup.clone())
+        if !bok || cmd_hash(btext.clone()) != c.pre_hash {
+            doc.ok = false
+            doc.result = "failed:backup-invalid".clone()
+            doc.errors.push("config backup missing or corrupt: ${c.backup}".clone())
+            return (doc, info)
+        }
+        let bs = McpBackupState {
+            harness: c.harness.clone(), path: g.path.clone(), backup: c.backup.clone(),
+            pre_hash: c.pre_hash.clone(), post_hash: c.post_hash.clone(), bytes: c.bytes, mode: c.mode,
+            pre_text: btext.clone(), post_text: now_text.clone(),
+        }
+        info.configs.push(bs.clone())
+        doc.config_paths.push(g.path.clone())
+        doc.backups.push(McpBackup {
+            harness: c.harness.clone(), path: g.path.clone(), backup: c.backup.clone(),
+            pre_hash: c.pre_hash.clone(), post_hash: c.post_hash.clone(), bytes: c.bytes, mode: c.mode,
+        })
+        let _ = all_cfg
+    }
+    if meta.install.present {
+        if lexists(meta.install.orig.clone()) {
+            return (mcp_refuse(doc, "conflict:install-dir-exists".clone(), "restore destination already exists for the install dir: ${meta.install.orig}".clone()), info)
+        }
+        if !lexists(meta.install.stored.clone()) {
+            doc.ok = false
+            doc.result = "failed:backup-invalid".clone()
+            doc.errors.push("quarantined install dir is missing: ${meta.install.stored}".clone())
+            return (doc, info)
+        }
+        doc.commands.push("move ${meta.install.stored} -> ${meta.install.orig}".clone())
+    }
+    for b in info.configs.clone() {
+        doc.commands.push("restore ${b.path} from ${b.backup} (only if the current hash equals the recorded post-uninstall hash)".clone())
+    }
+    doc.notes.push("restores ${info.configs.len()} config file(s) from their 0600 backups after the hash check; nothing is written while any config has changed".clone())
+    doc.notes.push("no harness or gateway is restarted: a new session in ${std.text.join(doc.harnesses.clone(), ", ")} picks the entries up".clone())
+    if meta.install.present {
+        doc.warnings.push("the install dir ${meta.install.orig} (${fmt_bytes(meta.install.bytes)}) is moved back from the quarantine".clone())
+    }
+    doc.reversible = true
+    doc.reversible_by = if doc.harnesses.len() > 0u64 { "curfew mcp uninstall ${meta.server} --yes (from the restored config harness)" } else { "curfew mcp uninstall ${meta.server} --yes" }
+    doc.ok = true
+    doc.result = "preview".clone()
+    (doc, info)
+}
+
+pub fn mcp_restore_plan(store: Store, id: str) -> McpActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let (doc, _info) = mcp_restore_prepare(store, id)
+    doc
+}
+
+pub fn mcp_restore_apply(store: Store, id: str) -> McpActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let (plan_doc, info) = mcp_restore_prepare(store.clone(), id.clone())
+    let doc = plan_doc
+    doc.mode = "applied".clone()
+    if doc.refused || doc.result != "preview" { return doc }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return doc
+    }
+    let seq = next_seq(jl.records.clone())
+    let entry_id = "mcp:restore:${info.qid}".clone()
+    doc.journal_id = entry_id.clone()
+    let action = "McpRestore".clone()
+    let plan_json = std.json.encode(doc.clone())
+    let ir = mcp_append_intent(store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone())
+    if !ir.ok {
+        doc.ok = false
+        doc.result = "journal-intent-failed".clone()
+        doc.errors.push("journal intent failed: ${ir.err}".clone())
+        return doc
+    }
+    let now_s = now_secs()
+    // restore configs (precheck already proved every hash + backup)
+    let done = Vec.new<McpBackupState>()
+    for b in info.configs.clone() {
+        let wrote = mcp_write_text_mode(b.path.clone(), b.pre_text.clone(), b.mode.to_u16())
+        let (ok2, now_text) = mcp_read_text(b.path.clone())
+        let hash_ok = ok2 && cmd_hash(now_text.clone()) == b.pre_hash
+        let mode_ok = mcp_mode_is(b.path.clone(), b.mode.to_u16())
+        let (parsed, has_entry) = curfew.scan.mcp_text_has_entry(b.harness.clone(), now_text.clone(), doc.server.clone())
+        let bs = b.clone()
+        bs.edited = true
+        done.push(bs.clone())
+        if !wrote || !hash_ok || !mode_ok || !parsed || !has_entry {
+            // roll back what this restore already wrote (post-uninstall bytes kept in memory)
+            for d in done.clone() {
+                let _ = mcp_write_text_mode(d.path.clone(), d.post_text.clone(), d.mode.to_u16())
+            }
+            doc.ok = false
+            doc.errors.push("restore verification failed for ${b.path} (written=${wrote}, hash=${hash_ok}, mode=${mode_ok}, parsed=${parsed}, entry-present=${has_entry}) — post-uninstall bytes restored".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:restore-verify".clone(), false)
+            o.ok = false
+            return o
+        }
+        push_unique_str(mut doc.notes, "restored ${b.path} (hash ${b.post_hash} -> ${b.pre_hash}, mode ${b.mode}); entry '${doc.server}' is present".clone())
+    }
+    // restore the install dir, if any
+    if info.meta.install.present {
+        let mv = move_path(info.meta.install.stored.clone(), info.meta.install.orig.clone())
+        if !mv.ok {
+            for d in done.clone() {
+                let _ = mcp_write_text_mode(d.path.clone(), d.post_text.clone(), d.mode.to_u16())
+            }
+            doc.ok = false
+            doc.errors.push("install dir restore failed: ${mv.err} (configs rolled back)".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:restore-install".clone(), false)
+            o.ok = false
+            return o
+        }
+        if lexists(info.meta.install.stored.clone()) || !lexists(info.meta.install.orig.clone()) {
+            doc.ok = false
+            doc.errors.push("install dir restore postcondition failed".clone())
+            let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), "failed:restore-install".clone(), false)
+            o.ok = false
+            return o
+        }
+        push_unique_str(mut doc.notes, "restored install dir ${info.meta.install.orig} from quarantine (bytes/nodes preserved)".clone())
+    }
+    // marker + metadata timestamp (0600)
+    let mut_meta = info.meta.clone()
+    mut_meta.restored_at = now_s
+    let marker_ok = mcp_write_text_mode("${info.qdir}/restored".clone(), "${now_s}\n".clone(), MCP_MODE_SECRET)
+    let meta_ok = mcp_write_meta(info.qdir.clone(), mut_meta.clone())
+    if marker_ok && meta_ok {
+        push_unique_str(mut doc.notes, "restored marker written; a second restore is a no-op (already-restored)".clone())
+    } else {
+        push_unique_str(mut doc.warnings, "restore marker/meta could not be updated (marker=${marker_ok}, meta=${meta_ok}) — a second restore would refuse with conflict:install-dir-exists / refused:config-changed".clone())
+    }
+    // final verify
+    let verified = true
+    for b in info.configs.clone() {
+        let (ok2, now_text) = mcp_read_text(b.path.clone())
+        let (parsed, has_entry) = curfew.scan.mcp_text_has_entry(b.harness.clone(), now_text.clone(), doc.server.clone())
+        if !ok2 || cmd_hash(now_text.clone()) != b.pre_hash || !parsed || !has_entry { verified = false }
+    }
+    if info.meta.install.present && !lexists(info.meta.install.orig.clone()) { verified = false }
+    doc.ok = verified
+    if verified {
+        push_unique_str(mut doc.notes, "verified: entry '${doc.server}' is present again in ${info.configs.len()} config file(s)".clone())
+    }
+    let o = mcp_append_outcome(doc, store.clone(), seq, entry_id.clone(), action.clone(), plan_json.clone(), if verified { "restored".clone() } else { "failed:verify".clone() }, verified)
+    if o.result == "journal-outcome-failed" { o.ok = false }
+    o
+}
+
+// ---------------------------------------------------------------- exit codes
+
+/// Action exit codes (same 0-6 scheme as the rest of the CLI):
+/// 0 dry-run / applied and verified / already-restored
+/// 1 partial (still-running, pid-identity, kill-failed) or failed
+/// 2 not found (no such server, no such journal record)
+/// 3 permission denied
+/// 4 invalid input, refusal or conflict (app-managed, config-readonly,
+///   select-harness, config-changed, path-escape, unsupported-config, ...)
+/// 5 journal / quarantine IO (journal unreadable or unwritable, quarantine
+///   dir/meta/backup failure, missing quarantine or backup)
+pub fn mcp_action_exit_code(doc: McpActionDoc) -> u8 {
+    if doc.refusal.len() > 0u64 {
+        if doc.refusal == "refused:not-found" { return 2u8 }
+        if doc.refusal == "refused:permission-denied" { return 3u8 }
+        return 4u8
+    }
+    if doc.mode == "dry-run" {
+        if doc.result == "journal-unreadable" { return 5u8 }
+        if doc.ok { return 0u8 }
+        return 1u8
+    }
+    if doc.result == "already-restored" { return 0u8 }
+    if doc.result == "journal-unreadable" || doc.result == "journal-intent-failed" || doc.result == "journal-outcome-failed" { return 5u8 }
+    if doc.result == "failed:quarantine-dir-mode" || doc.result == "failed:quarantine-meta" || doc.result == "failed:backup"
+        || doc.result == "failed:backup-invalid" || doc.result == "failed:missing-quarantine" || doc.result == "failed:manifest-unreadable" { return 5u8 }
+    if doc.result.starts_with("refused:") || doc.result.starts_with("conflict:") { return 4u8 }
+    if doc.result.starts_with("partial:") || doc.result.starts_with("failed:") { return 1u8 }
+    if doc.ok && doc.verified { return 0u8 }
+    if doc.ok { return 0u8 }
+    1u8
+}

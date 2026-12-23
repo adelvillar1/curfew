@@ -918,6 +918,20 @@ pub fn collect_mcp(store: str) -> curfew.model.McpCapture needs {
     cap
 }
 
+/// Deterministic capture from explicit inputs (tests / QA): reads the harness
+/// configs under `home` with the same read-only N2 readers and assembles the
+/// inventory from the supplied ps/launchctl snapshots. No subprocesses run, no
+/// host process table is consulted, nothing is written.
+pub fn collect_mcp_inputs(home: str, pwd: str, uid: u32, captured_at: u64, hostname: str, ps_text: str, launchctl_list: str) -> curfew.model.McpCapture needs { std.sys.Fs } {
+    let load = mcp_configs_live(home.clone(), pwd.clone())
+    let inp = McpInput {
+        home: home.clone(), uid, captured_at, hostname: hostname.clone(), ps_text: ps_text.clone(), launchctl_list: launchctl_list.clone(),
+        configs: load.configs.clone(), notes: load.notes.clone(), errors: load.errors.clone(),
+    }
+    inp.notes.push("capture: explicit inputs (no subprocesses, no host facts)".clone())
+    assemble_mcp(inp)
+}
+
 // ---------------------------------------------------------------- deterministic fixture collection
 
 pub fn collect_mcp_fixture(dir: str) -> curfew.model.McpCapture needs { std.sys.Fs } {

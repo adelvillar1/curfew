@@ -24,6 +24,9 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew startup login-remove <name> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew startup restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]\n")
+    err("       curfew mcp uninstall <server> [--from harness]... [--all] [--stop] [--quarantine-install]\n")
+    err("                            [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew mcp restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -59,6 +62,11 @@ struct Args {
     once: bool = false
     interval: str = ""
     startup_filter: str = ""
+    // `mcp uninstall` selectors (N3)
+    froms: Vec<str> = []
+    all: bool = false
+    stop: bool = false
+    quarantine_install: bool = false
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -202,6 +210,19 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     }
                     i += 2u64
                     continue(i)
+                } else if v == "--from" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if x.len() == 0u64 { a.ok = false } else { a.froms.push(x.clone()) },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--all" {
+                    a.all = true
+                } else if v == "--stop" {
+                    a.stop = true
+                } else if v == "--quarantine-install" {
+                    a.quarantine_install = true
                 } else if v.starts_with("--") {
                     a.ok = false
                 } else if a.verb == "" {
@@ -918,6 +939,90 @@ fn run_startup(args: Args) -> u8 needs {
     curfew.model.startup_exit_code(doc, cap.login_denied)
 }
 
+/// Inventory flags are invalid on the MCP action verbs.
+fn mcp_action_flags_bad(args: Args) -> bool {
+    args.use_fixtures || args.fresh || args.pids.len() > 0u64 || args.ports.len() > 0u64
+        || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64
+        || args.exact || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" || args.startup_filter != ""
+}
+
+fn mcp_emit_action(args: Args, doc: curfew.exec.McpActionDoc) -> u8 needs { std.sys.Stdio } {
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_mcp_action(doc.clone()) { say("${l}\n") }
+    }
+    curfew.exec.mcp_action_exit_code(doc)
+}
+
+/// `curfew mcp uninstall <server> [--from harness]... [--all] [--stop]
+/// [--quarantine-install] [--dry-run|--yes] [--json] [--store DIR]` and
+/// `curfew mcp restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]`.
+/// Dry-run is the default and writes nothing; `--yes` applies (preview ->
+/// journal intent -> act -> verify -> journal outcome). Exit codes 0-6.
+fn run_mcp_action(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.rest.len() != 2u64 {
+        err("curfew mcp action: expected `curfew mcp uninstall <server> ...` or `curfew mcp restore <journal-id> ...`\n")
+        usage()
+        return 4u8
+    }
+    if mcp_action_flags_bad(args.clone()) {
+        err("curfew mcp action: inventory flags (--fixtures/--fresh/--running/--review/--idle/...) do not apply\n")
+        return 4u8
+    }
+    if args.dry_run && args.yes {
+        err("curfew mcp action: choose one of --dry-run or --yes (dry-run is the default)\n")
+        return 4u8
+    }
+    let sub = args.rest[0].clone()
+    let target = args.rest[1].clone()
+    if target.trim().len() == 0u64 {
+        err("curfew mcp action: target must not be empty\n")
+        return 4u8
+    }
+    let home = std.sys.Env.var("HOME") ?? "/Users/unknown"
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    let apply = args.yes && !args.dry_run
+    if sub == "uninstall" {
+        let req = curfew.exec.McpUninstallReq {
+            server: target.clone(), from: args.froms.clone(), all: args.all, stop: args.stop,
+            quarantine_install: args.quarantine_install,
+        }
+        let cap = curfew.scan.collect_mcp(args.store.clone())
+        let doc = provide { curfew.exec.LiveMcpTools } {
+            if apply {
+                curfew.exec.mcp_uninstall_apply(cap, store.clone(), req)
+            } else {
+                curfew.exec.mcp_uninstall_plan(cap, store.clone(), req)
+            }
+        }
+        return mcp_emit_action(args, doc)
+    }
+    if sub == "restore" {
+        if args.froms.len() > 0u64 || args.all || args.stop || args.quarantine_install {
+            err("curfew mcp restore: --from/--all/--stop/--quarantine-install apply to uninstall only\n")
+            return 4u8
+        }
+        let doc = if apply {
+            curfew.exec.mcp_restore_apply(store.clone(), target.clone())
+        } else {
+            curfew.exec.mcp_restore_plan(store.clone(), target.clone())
+        }
+        return mcp_emit_action(args, doc)
+    }
+    err("curfew mcp: unknown action '${sub}' (expected uninstall|restore)\n")
+    usage()
+    4u8
+}
+
 /// `curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]`:
 /// read-only MCP inventory (Startup/MCP plan, N2 — no actions). Exit codes:
 /// 0 clean, 1 review items (Broken/Orphaned/Disabled) or collector errors,
@@ -927,7 +1032,11 @@ fn run_mcp(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
     if args.rest.len() > 0u64 {
-        err("curfew mcp: no actions in N2 (uninstall/restore arrive in N3)\n")
+        let sub = args.rest[0].clone()
+        if sub == "uninstall" || sub == "restore" {
+            return run_mcp_action(args)
+        }
+        err("curfew mcp: unknown action '${sub}' (expected uninstall|restore)\n")
         usage()
         return 4u8
     }
@@ -935,7 +1044,8 @@ fn run_mcp(args: Args) -> u8 needs {
         || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64
         || args.exact || args.short || args.tree || args.warnings || args.listening || args.summary
         || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
-        || args.once || args.interval != "" {
+        || args.once || args.interval != "" || args.all || args.stop || args.quarantine_install
+        || args.froms.len() > 0u64 {
         err("curfew mcp: usage is curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]\n")
         return 4u8
     }
@@ -1002,6 +1112,11 @@ pub fn main() -> u8 needs {
         return 0u8
     }
     if !args.ok {
+        usage()
+        return 4u8
+    }
+    if args.verb != "mcp" && (args.all || args.stop || args.quarantine_install || args.froms.len() > 0u64) {
+        err("curfew ${args.verb}: --all/--from/--stop/--quarantine-install apply to `curfew mcp uninstall` only\n")
         usage()
         return 4u8
     }
