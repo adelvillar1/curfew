@@ -1,0 +1,160 @@
+/// `curfew apps` list view (spec §7.2, KI-54): one row per installed app with
+/// bundle/residue/total bytes, last-used label and state flags. Pure assembly
+/// over the scan report's `AppRecord`: no new eligibility, residue or last-used
+/// rules — `build_report` decides all of them and the same errors/notes carry
+/// over.
+namespace curfew.model
+
+@derive(std.Json)
+pub struct AppListRow {
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "BundlePath")
+    bundle_path: str
+    @std.Json(rename: "BundleID")
+    bundle_id: str
+    @std.Json(rename: "Version")
+    version: str
+    @std.Json(rename: "LastUsed")
+    last_used: Option<u64>
+    @std.Json(rename: "LastUsedLabel")
+    last_used_label: str
+    @std.Json(rename: "BundleBytes")
+    bundle_bytes: u64
+    @std.Json(rename: "ResidueBytes")
+    residue_bytes: u64
+    @std.Json(rename: "TotalBytes")
+    total_bytes: u64
+    @std.Json(rename: "State")
+    state: str
+    @std.Json(rename: "Running")
+    running: bool
+    @std.Json(rename: "RunningPIDs")
+    running_pids: Vec<u32>
+    /// never uninstalled by Curfew: protected, system or package-manager app
+    @std.Json(rename: "Protected")
+    protected: bool
+    @std.Json(rename: "System")
+    system: bool
+    @std.Json(rename: "PackageManager")
+    package_manager: bool
+    @std.Json(rename: "Uninstallable")
+    uninstallable: bool
+}
+
+@derive(std.Json)
+pub struct AppsDoc {
+    @std.Json(rename: "Apps")
+    apps: Vec<AppListRow>
+    @std.Json(rename: "Count")
+    count: u64
+    /// bundle + residue bytes over every listed app
+    @std.Json(rename: "Total")
+    total: u64
+    @std.Json(rename: "BundleBytes")
+    bundle_bytes: u64
+    @std.Json(rename: "ResidueBytes")
+    residue_bytes: u64
+    @std.Json(rename: "Errors")
+    errors: Vec<str>
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+/// State label for one app. Mirrors the Apps view copy
+/// (`curfew.app.prep.app_state`): Running, Protected, System · protected,
+/// Package manager, Never used, Installed. Display text only — the rules stay
+/// in `app_eligibility`.
+pub fn app_state_label(a: AppRecord) -> str {
+    if a.eligibility is .Running { return "Running".clone() }
+    if a.eligibility is .Protected { return "Protected".clone() }
+    if a.eligibility is .System { return "System · protected".clone() }
+    if a.eligibility is .PackageManager { return "Package manager".clone() }
+    if a.last_used is .None { return "Never used".clone() }
+    "Installed".clone()
+}
+
+/// One list row. `TotalBytes` is bundle + **all** residue bytes (certain and
+/// name-only), matching the Apps view's total column.
+pub fn app_list_row(a: AppRecord, now: u64) -> AppListRow {
+    let residue = app_residue_bytes(a.clone(), false)
+    AppListRow {
+        name: a.name.clone(),
+        bundle_path: a.bundle_path.clone(),
+        bundle_id: a.bundle_id.clone(),
+        version: a.version.clone(),
+        last_used: a.last_used,
+        last_used_label: last_used_label(a.last_used, now),
+        bundle_bytes: a.bundle_bytes,
+        residue_bytes: residue,
+        total_bytes: a.bundle_bytes + residue,
+        state: app_state_label(a.clone()),
+        running: a.eligibility is .Running,
+        running_pids: a.running_pids.clone(),
+        protected: a.eligibility is .Protected || a.eligibility is .System || a.eligibility is .PackageManager,
+        system: a.system,
+        package_manager: a.eligibility is .PackageManager,
+        uninstallable: a.uninstallable,
+    }
+}
+
+/// Rows ordered by total bytes (largest first), then name. Selection sort over
+/// the ~100 installed apps; the order is what both the table and the JSON list.
+fn sort_app_rows(rows: Vec<AppListRow>) -> Vec<AppListRow> {
+    let out = Vec.new<AppListRow>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= rows.len() { break }
+        let best = 0u64
+        let have = false
+        for i in 0..rows.len() {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else {
+                let a = rows[i].clone()
+                let b = rows[best].clone()
+                if a.total_bytes > b.total_bytes {
+                    best = i
+                } else if a.total_bytes == b.total_bytes && std.text.cmp(a.name.clone(), b.name.clone()) is .Less {
+                    best = i
+                }
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(rows[best].clone())
+        continue(n + 1u64)
+    }
+    out
+}
+
+/// `curfew apps` document: the report's app records as rows plus totals,
+/// errors and notes. `now` only feeds the last-used label.
+pub fn apps_doc(corpus: Corpus, now: u64) -> AppsDoc {
+    let rep = build_report(corpus.clone())
+    let rows = Vec.new<AppListRow>()
+    for a in rep.apps { rows.push(app_list_row(a, now)) }
+    let sorted = sort_app_rows(rows)
+    let bundle: u64 = 0
+    let residue: u64 = 0
+    let total: u64 = 0
+    for r in sorted.clone() {
+        bundle += r.bundle_bytes
+        residue += r.residue_bytes
+        total += r.total_bytes
+    }
+    let notes = Vec.new<str>()
+    for n in rep.notes { notes.push(n.clone()) }
+    notes.push("apps: ${sorted.len()} installed · total = bundle + residue bytes (residue includes name-only matches); last used comes from Spotlight, a missing date is Never".clone())
+    AppsDoc {
+        apps: sorted.clone(),
+        count: sorted.len(),
+        total,
+        bundle_bytes: bundle,
+        residue_bytes: residue,
+        errors: rep.errors.clone(),
+        notes: notes,
+    }
+}

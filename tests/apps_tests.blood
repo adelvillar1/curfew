@@ -43,6 +43,81 @@ test "apps: running, system, package-manager and protected are refused" {
     }
 }
 
+test "apps list: rows, totals, state labels and the apps golden (KI-54)" {
+    provide { std.sys.SystemFs } {
+        let c = load_corpus()?
+        let now = c.meta.captured_at
+        let doc = curfew.model.apps_doc(c.clone(), now)
+
+        // golden (contract shape + order)
+        let got = std.json.encode(doc.clone())
+        assert got == std.sys.Fs.read_text("fixtures/apps_contract.golden")?.trim()
+        for k in ["\"Apps\":[", "\"Count\":6", "\"Total\":", "\"BundleBytes\":", "\"ResidueBytes\":", "\"Errors\":", "\"Notes\":[", "\"LastUsedLabel\":", "\"State\":", "\"Protected\":", "\"Uninstallable\":"] {
+            assert got.contains(k.clone())
+        }
+        let dec = std.json.decode<curfew.model.AppsDoc>(got.clone())?
+        assert std.json.encode(dec) == got
+
+        // count and totals reconcile with the rows
+        assert doc.count == 6u64 && doc.apps.len() == 6u64
+        let sum_bundle: u64 = 0
+        let sum_residue: u64 = 0
+        let sum_total: u64 = 0
+        for r in doc.apps.clone() {
+            sum_bundle += r.bundle_bytes
+            sum_residue += r.residue_bytes
+            sum_total += r.total_bytes
+            assert r.total_bytes == r.bundle_bytes + r.residue_bytes
+        }
+        assert sum_bundle == doc.bundle_bytes && sum_residue == doc.residue_bytes && sum_total == doc.total
+        // largest total first
+        for i in 1..doc.apps.len() {
+            let prev = doc.apps[i - 1u64].total_bytes
+            let cur = doc.apps[i].total_bytes
+            assert prev > cur || (prev == cur && prev > 0u64)
+        }
+        assert doc.apps[0].name == "Firefox"
+
+        // state labels and flags carry the same rules as the report
+        let firefox = doc.apps[0].clone()
+        assert firefox.running && !firefox.protected && !firefox.uninstallable
+        assert firefox.running_pids.len() == 1u64 && firefox.last_used_label == "Today"
+        let mut_blender = false
+        let mut_hermes = false
+        let mut_safari = false
+        let mut_ollama = false
+        let mut_curfew = false
+        for r in doc.apps.clone() {
+            if r.name == "Blender" {
+                mut_blender = true
+                assert r.state == "Never used" && r.last_used is .None && r.last_used_label == "Never"
+                assert r.uninstallable && !r.protected
+            }
+            if r.name == "Hermes" { mut_hermes = true; assert r.state == "Protected" && r.protected && !r.uninstallable }
+            if r.name == "Safari" { mut_safari = true; assert r.state == "System · protected" && r.protected && r.system && !r.uninstallable }
+            if r.name == "Ollama" { mut_ollama = true; assert r.state == "Package manager" && r.protected && r.package_manager && !r.uninstallable }
+            if r.name == "Curfew" { mut_curfew = true; assert r.state == "Protected" && r.protected }
+        }
+        assert mut_blender && mut_hermes && mut_safari && mut_ollama && mut_curfew
+
+        // errors and notes carry over from the report
+        assert doc.errors.len() == 1u64 && doc.errors[0].contains("mdls")
+        assert doc.notes.len() == 2u64 && doc.notes[1].starts_with("apps: 6 installed")
+
+        // human table: header, one row per app, totals line and notes
+        let lines = curfew.cli.render_apps(doc.clone())
+        assert lines[0].starts_with("apps: 6 installed")
+        assert lines[1].starts_with("Name")
+        assert lines[1].contains("Bundle") && lines[1].contains("Residue") && lines[1].contains("Total")
+        assert lines.len() == 3u64 + doc.apps.len() + 1u64 + 2u64
+        assert lines[2].starts_with("Firefox") && lines[2].contains("Running") && lines[2].contains("Today")
+        let totals_line = lines[2u64 + doc.apps.len()]
+        assert totals_line.starts_with("totals: 6 app(s)")
+        assert curfew.cli.fmt_bytes(1024u64) == "1 KB" && curfew.cli.fmt_bytes(0u64) == "0 B"
+        assert curfew.cli.fmt_bytes(1536u64 * 1024u64 * 1024u64) == "1.5 GB"
+    }
+}
+
 test "apps: residue match certainty and last-used labels" {
     assert curfew.model.residue_certain("bundle-id")
     assert curfew.model.residue_certain("exact")

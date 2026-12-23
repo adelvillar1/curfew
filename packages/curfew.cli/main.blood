@@ -754,6 +754,40 @@ fn run_all(args: Args) -> u8 needs {
     code
 }
 
+/// `curfew apps [--json]`: installed apps with bundle id, version, last-used
+/// label, bundle/residue/total bytes and state flags. Read-only; reuses the
+/// scan's app collection and the same report rules (`KI-54`). Exit codes follow
+/// `scan`: 0 complete, 1 incomplete, 4 invalid flags, 5 corpus load failure.
+fn run_apps(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
+    std.tasks.Tasks, curfew.scan.Sys
+} {
+    if args.dry_run || args.yes || args.rest.len() > 0u64 || args.pids.len() > 0u64 || args.ports.len() > 0u64
+        || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.exact
+        || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" {
+        err("curfew apps: usage is curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
+        return 4u8
+    }
+    let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false, false, args.store.clone())
+    }
+    if !loaded.ok {
+        err("curfew apps: ${loaded.msg}\n")
+        return loaded.code
+    }
+    let corpus = loaded.corpus.clone()
+    let doc = curfew.model.apps_doc(corpus.clone(), corpus.meta.captured_at)
+    let complete = corpus.meta.scan == "complete"
+    if args.json {
+        say("${std.json.encode(doc)}\n")
+    } else {
+        for l in curfew.cli.render_apps(doc) { say("${l}\n") }
+    }
+    if complete { 0u8 } else { 1u8 }
+}
+
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
 /// `curfew __walk d:<path> | s:<path> ...` walks each path (d = deep, s = shallow)
 /// and prints one WalkMsg JSON line per task. Roots may contain any character
@@ -806,6 +840,9 @@ pub fn main() -> u8 needs {
     }
     if args.verb == "all" {
         return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_all(args) }
+    }
+    if args.verb == "apps" {
+        return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_apps(args) }
     }
     let is_scan = args.verb == "scan"
     let is_sweep = args.verb == "sweep"

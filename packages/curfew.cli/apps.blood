@@ -1,0 +1,70 @@
+/// Text rendering for `curfew apps` (human table with totals). Pure assembly:
+/// every value comes from `curfew.model.apps_doc`; nothing is invented.
+namespace curfew.cli
+
+/// Byte formatting shared by the CLI views (same units as the Apps view):
+/// `1.2 GB`, `345 MB`, `12 KB`, `900 B`.
+pub fn fmt_bytes(b: u64) -> str {
+    let gib = 1024u64 * 1024u64 * 1024u64
+    let mib = 1024u64 * 1024u64
+    let kib = 1024u64
+    if b >= gib {
+        let t = (b * 10u64 + gib / 2u64) / gib
+        if t % 10u64 == 0u64 { return "${t / 10u64} GB" }
+        return "${t / 10u64}.${t % 10u64} GB"
+    }
+    if b >= mib {
+        let t = (b * 10u64 + mib / 2u64) / mib
+        if t % 10u64 == 0u64 { return "${t / 10u64} MB" }
+        return "${t / 10u64}.${t % 10u64} MB"
+    }
+    if b >= kib {
+        return "${(b + kib / 2u64) / kib} KB"
+    }
+    "${b} B"
+}
+
+fn pad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out = "${out} ".clone()
+    }
+    out
+}
+
+fn pad_start(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out = " ${out}".clone()
+    }
+    out
+}
+
+/// Truncate a long name for the fixed table (keeps the head, ASCII `...`).
+fn fit(s: str, width: u64) -> str {
+    if s.len() <= width { return s.clone() }
+    if width < 4u64 { return s[0u64..width].clone() }
+    let cut = std.text.floor_char_boundary(s.clone(), width - 3u64)
+    "${s[0u64..cut]}...".clone()
+}
+
+const APP_NAME_W: u64 = 30
+const APP_STATE_W: u64 = 20
+const APP_LAST_W: u64 = 12
+const APP_NUM_W: u64 = 10
+
+/// `curfew apps` text: header, one row per app (largest total first), then the
+/// totals line and any errors/notes. Column widths are byte budgets, not
+/// measured display width (same caveat as the `all` table).
+pub fn render_apps(doc: curfew.model.AppsDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("apps: ${doc.count} installed · ${curfew.cli.fmt_bytes(doc.total.clone())} total (bundle ${curfew.cli.fmt_bytes(doc.bundle_bytes.clone())}, residue ${curfew.cli.fmt_bytes(doc.residue_bytes.clone())})".clone())
+    out.push("${pad_end("Name".clone(), APP_NAME_W)}  ${pad_end("State".clone(), APP_STATE_W)}  ${pad_end("Last used".clone(), APP_LAST_W)}  ${pad_start("Bundle".clone(), APP_NUM_W)}  ${pad_start("Residue".clone(), APP_NUM_W)}  ${pad_start("Total".clone(), APP_NUM_W)}".clone())
+    for r in doc.apps {
+        out.push("${pad_end(fit(r.name.clone(), APP_NAME_W), APP_NAME_W)}  ${pad_end(fit(r.state.clone(), APP_STATE_W), APP_STATE_W)}  ${pad_end(fit(r.last_used_label.clone(), APP_LAST_W), APP_LAST_W)}  ${pad_start(curfew.cli.fmt_bytes(r.bundle_bytes.clone()), APP_NUM_W)}  ${pad_start(curfew.cli.fmt_bytes(r.residue_bytes.clone()), APP_NUM_W)}  ${pad_start(curfew.cli.fmt_bytes(r.total_bytes.clone()), APP_NUM_W)}".clone())
+    }
+    out.push("totals: ${doc.count} app(s) · bundle ${curfew.cli.fmt_bytes(doc.bundle_bytes.clone())} · residue ${curfew.cli.fmt_bytes(doc.residue_bytes.clone())} · total ${curfew.cli.fmt_bytes(doc.total.clone())}".clone())
+    for e in doc.errors { out.push("  error: ${e}".clone()) }
+    for n in doc.notes { out.push("  note: ${n}".clone()) }
+    out
+}
