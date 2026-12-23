@@ -47,6 +47,14 @@ pub shareable extern service Sys {
     fn getattrlistbulk(dirfd: i32, alist: AttrList, mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
 }
 
+/// A hard-linked inode counted by a walk (first occurrence within that walk); the
+/// parent uses it to drop duplicate inodes when one root is split across walks.
+@derive(std.Json)
+pub struct WalkLink {
+    fileid: u64 = 0
+    alloc: u64 = 0
+}
+
 /// Outcome of one root walk. Portable so it can cross a std.tasks boundary.
 pub struct BulkOut {
     files: u64 = 0
@@ -55,7 +63,7 @@ pub struct BulkOut {
     others: u64 = 0
     /// allocated bytes of regular files, hard links counted once
     bytes: u64 = 0
-    /// bytes skipped because the inode was already counted in this root
+    /// bytes skipped because the inode was already counted in this walk
     dup_bytes: u64 = 0
     dup_files: u64 = 0
     open_errors: u64 = 0
@@ -65,7 +73,51 @@ pub struct BulkOut {
     /// true when the root itself could not be walked for a reason other than a
     /// permission denial: the caller falls back to the `du` bucket path.
     failed: bool = false
-    errlog: str = ""
+    errs: Vec<str> = []
+    /// multi-link inodes counted by this walk (first occurrences within it)
+    ml: Vec<WalkLink> = []
+}
+
+/// Wire shape between the parent scan and a `curfew __walk` worker (one JSON line).
+@derive(std.Json)
+pub struct WalkMsg {
+    path: str = ""
+    shallow: bool = false
+    bytes: u64 = 0
+    files: u64 = 0
+    dirs: u64 = 0
+    links: u64 = 0
+    others: u64 = 0
+    dup_bytes: u64 = 0
+    dup_files: u64 = 0
+    open_errors: u64 = 0
+    open_denied: u64 = 0
+    entry_errors: u64 = 0
+    bulk_errors: u64 = 0
+    failed: bool = false
+    errs: Vec<str> = []
+    ml: Vec<WalkLink> = []
+}
+
+pub fn to_msg(path: str, shallow: bool, st: BulkOut) -> WalkMsg {
+    WalkMsg {
+        path: path.clone(),
+        shallow,
+        bytes: st.bytes,
+        files: st.files,
+        dirs: st.dirs,
+        links: st.links,
+        others: st.others,
+        dup_bytes: st.dup_bytes,
+        dup_files: st.dup_files,
+        open_errors: st.open_errors,
+        open_denied: st.open_denied,
+        entry_errors: st.entry_errors,
+        bulk_errors: st.bulk_errors,
+        failed: st.failed,
+        errs: st.errs.clone(),
+        ml: st.ml.clone(),
+    }
 }
 
 fn u32_at(b: [u8], at: u64) -> u32 {
@@ -83,21 +135,12 @@ fn u64_at(b: [u8], at: u64) -> u64 {
 }
 
 fn note_err(mut st: BulkOut, line: str) {
-    if st.errlog.len() == 0u64 {
-        st.errlog = line.clone()
-        return
-    }
-    let lines = 1u64
-    for i in 0..st.errlog.len() {
-        if st.errlog.byte(i) == 10u8 { lines += 1u64 }
-    }
-    if lines < MAX_ERR_LINES {
-        st.errlog.push("\n".clone())
-        st.errlog.push(line.clone())
+    if st.errs.len() < MAX_ERR_LINES {
+        st.errs.push(line.clone())
     }
 }
 
-fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<u64, bool>) needs { std.sys.Fs, curfew.scan.Sys } {
+fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<u64, bool>, shallow: bool) needs { std.sys.Fs, curfew.scan.Sys } {
     if depth > MAX_DEPTH { return }
     let raw = try {
         let fd = std.sys.Fs.open(dir.clone(), std.sys.OpenHow.Read)?
@@ -202,17 +245,20 @@ fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<
                     } else {
                         seen.insert(fileid, true)
                         st.bytes += alloc
+                        st.ml.push(WalkLink { fileid, alloc })
                     }
                 } else {
                     st.bytes += alloc
                 }
             } else if obj == OBJ_VDIR {
                 st.dirs += 1u64
-                let ns = std.text.from_utf8_lossy(buf[name_start..name_start + name_len])
-                let child = dir.clone()
-                child.push("/")
-                child.push(ns)
-                dirs.push(child.clone())
+                if !shallow {
+                    let ns = std.text.from_utf8_lossy(buf[name_start..name_start + name_len])
+                    let child = dir.clone()
+                    child.push("/")
+                    child.push(ns)
+                    dirs.push(child.clone())
+                }
             } else if obj == OBJ_VLNK {
                 st.links += 1u64
             } else {
@@ -224,21 +270,21 @@ fn walk_dir(dir: str, mut st: BulkOut, mut buf: [u8], depth: u64, mut seen: Map<
     // Recurse after closing this directory's fd (depth-first, low fd pressure).
     while dirs.len() > 0u64 {
         let child = try { dirs.pop()? } catch { std.NotFound => break }
-        walk_dir(child, mut st, mut buf, depth + 1u64, mut seen)
+        walk_dir(child, mut st, mut buf, depth + 1u64, mut seen, shallow)
     }
 }
 
-/// Walk one root with a fresh buffer and hardlink map.
-pub fn walk_root(root: str) -> BulkOut needs { std.sys.Fs, curfew.scan.Sys } {
+/// Walk one directory tree with a fresh buffer and hardlink map.
+pub fn walk_root(root: str, shallow: bool) -> BulkOut needs { std.sys.Fs, curfew.scan.Sys } {
     let bb = std.bytes.Bytes.new()
     bb.resize(BUF_SIZE, 0u8)
     let buf = bb.slice_mut(0u64, BUF_SIZE)
     let st = BulkOut {}
     let seen = Map.new<u64, bool>()
-    walk_dir(root, mut st, mut buf, 0u64, mut seen)
+    walk_dir(root, mut st, mut buf, 0u64, mut seen, shallow)
     st
 }
 
 fn walk_task(paths: [str], k: u64) -> BulkOut needs { std.sys.Fs, std.tasks.Tasks, curfew.scan.Sys } {
-    walk_root(paths[k].clone())
+    walk_root(paths[k].clone(), false)
 }

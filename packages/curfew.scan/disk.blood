@@ -40,12 +40,29 @@ pub struct DiskMeasure {
     /// hardlink duplicates skipped by the bulk walker (inode already counted)
     dup_bytes: u64 = 0
     dup_files: u64 = 0
+    /// process pool: workers spawned, tasks answered by the pool, tasks walked in-process
+    pool_workers: u64 = 0
+    pool_tasks: u64 = 0
+    pool_missing: u64 = 0
+    pool_failed_workers: u64 = 0
+    pool_stdout_len: u64 = 0
+    pool_stderr: str = ""
+    pool_exe: str = ""
+    pool_ms_min: u64 = 0
+    pool_ms_max: u64 = 0
+    /// directory tasks the roots were expanded into
+    expand_tasks: u64 = 0
 }
 
 const BUCKETS: u64 = 48
 const CONCURRENCY: u64 = 12
 const LEAF_CAP: u64 = 2500
 const WALK_CONCURRENCY: u64 = 8
+/// Process pool (curfew __walk children) measured slower than the in-process
+/// walk with the same fine tasks on this host: 16.0-16.4 s vs 11.8 s total, disk
+/// 13.4-13.8 s vs 9.25 s (one child carries a heavy deep task: worker ms
+/// 2.9..13.2 s). Off by default; flip to `true` to re-measure (KI-12).
+const USE_POOL: bool = false
 
 fn readlink_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => .None }
@@ -206,8 +223,18 @@ fn measure_roots_du(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std
     out
 }
 
+fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs { std.sys.Fs, std.tasks.Tasks, curfew.scan.Sys } {
+    let t = tasks[miss[k]].clone()
+    walk_root(t.path.clone(), t.shallow)
+}
+
 /// Measure every existing root; missing roots are skipped (no fact, no error).
-pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys } {
+/// Roots are expanded into directory tasks and walked by a pool of child
+/// processes (`curfew __walk`, one JSON line per task); any task the pool did not
+/// answer is walked in-process, and a root whose walk failed falls back to `du`.
+pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs {
+    std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys, std.sys.Env, std.sys.FsSys
+} {
     let out = DiskMeasure {}
     let walk_keys = Vec.new<str>()
     let walk_paths = Vec.new<str>()
@@ -246,30 +273,119 @@ pub fn measure_roots(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, st
             }
         }
     }
-    let n = walk_paths.len()
-    out.walked = n
-    let fallback = Vec.new<DiskRoot>()
-    if n > 0u64 {
-        let outputs = std.tasks.for_n_bounded(n, WALK_CONCURRENCY) { k => walk_task(walk_paths, k) }
-        for i in 0..n {
-            let b = outputs[i].clone()
-            out.dup_bytes += b.dup_bytes
-            out.dup_files += b.dup_files
-            if b.failed {
-                fallback.push(DiskRoot { key: walk_keys[i].clone(), path: walk_paths[i].clone(), label: "" })
-                continue
+    out.walked = walk_keys.len()
+
+    // Directory tasks: depth-bounded expansion, shallow parent + deep leaves.
+    let tasks = Vec.new<WalkTask>()
+    for i in 0..walk_keys.len() {
+        expand_tasks(walk_keys[i].clone(), walk_paths[i].clone(), EXPAND_DEPTH, mut tasks)
+    }
+    out.expand_tasks = tasks.len()
+
+    // Process pool: one child per round-robin chunk, each answering one JSON line per task.
+    let by_path = Map.new<str, WalkMsg>()
+    let exe = self_exe()
+    out.pool_exe = exe.clone()
+    if USE_POOL && tasks.len() >= POOL_MIN_TASKS && exe.len() > 0u64 {
+        let chunks = walk_pooled(exe.clone(), tasks)
+        out.pool_workers = chunks.len()
+        for ch in chunks {
+            if ch.code != 0u64 { out.pool_failed_workers += 1u64 }
+            if ch.ms > out.pool_ms_max { out.pool_ms_max = ch.ms }
+            if out.pool_ms_min == 0u64 || ch.ms < out.pool_ms_min { out.pool_ms_min = ch.ms }
+            out.pool_stdout_len += ch.stdout.len()
+            if out.pool_stderr.len() < 240u64 && ch.stderr.trim().len() > 0u64 {
+                out.pool_stderr.push("worker ${ch.code}: ${ch.stderr.trim()}\n".clone())
             }
-            for line in b.errlog.lines() {
+            if ch.stdout.len() == 0u64 { continue }
+            for line in ch.stdout.lines() {
                 let l = line.trim()
-                if l.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(l.clone()) }
+                if l.len() == 0u64 { continue }
+                let m = try { std.json.decode<WalkMsg>(l.clone())? } catch {
+                    std.json.Bad { .. } => WalkMsg {}
+                }
+                if m.path.len() > 0u64 {
+                    by_path.insert(m.path.clone(), m.clone())
+                    out.pool_tasks += 1u64
+                }
             }
-            let ok = b.open_errors == 0u64 && b.entry_errors == 0u64 && b.bulk_errors == 0u64
-            out.measured.push(Measured {
-                key: walk_keys[i].clone(),
-                path: walk_paths[i].clone(),
-                kb: b.bytes / 1024u64,
-                ok,
-            })
+        }
+    }
+
+    // Tasks the pool did not answer (small root sets, spawn failure, lost line):
+    // walk them in-process, in parallel, and count them.
+    let miss = Vec.new<u64>()
+    for i in 0..tasks.len() {
+        if !by_path.contains(tasks[i].path.clone()) { miss.push(i) }
+    }
+    out.pool_missing = miss.len()
+    let miss_out = Vec.new<BulkOut>()
+    if miss.len() > 0u64 {
+        let picked = std.tasks.for_n_bounded(miss.len(), WALK_CONCURRENCY) { k => walk_task_at(tasks, miss, k) }
+        for b in picked { miss_out.push(b.clone()) }
+    }
+    let miss_pos = Map.new<u64, u64>()
+    for k in 0..miss.len() { miss_pos.insert(miss[k].clone(), k) }
+
+    // Aggregate per root key: bytes sum, cross-task hardlink dedupe, errors, ok.
+    let bytes_by_key = Map<str, u64>.new()
+    let ok_by_key = Map<str, bool>.new()
+    let failed_keys = Map.new<str, bool>()
+    let seen_link = Map.new<str, bool>()
+    for i in 0..tasks.len() {
+        let t = tasks[i].clone()
+        let m = if by_path.contains(t.path.clone()) {
+            by_path.lookup(t.path.clone()) ?? WalkMsg {}
+        } else {
+            match miss_pos.lookup(i) {
+                .Some(p) => to_msg(t.path.clone(), t.shallow, miss_out[p].clone()),
+                .None => to_msg(t.path.clone(), t.shallow, BulkOut {})
+            }
+        }
+        let key = t.key.clone()
+        out.dup_bytes += m.dup_bytes
+        out.dup_files += m.dup_files
+        for e in m.errs {
+            if e.len() > 0u64 && out.errors.len() < 300u64 { out.errors.push(e.clone()) }
+        }
+        if m.failed {
+            failed_keys.insert(key.clone(), true)
+            continue
+        }
+        let add = m.bytes
+        for l in m.ml {
+            let k2 = "${key}|${l.fileid}".clone()
+            if seen_link.contains(k2.clone()) {
+                if add >= l.alloc { add -= l.alloc } else { add = 0u64 }
+                out.dup_bytes += l.alloc
+                out.dup_files += 1u64
+            } else {
+                seen_link.insert(k2, true)
+            }
+        }
+        let cur = bytes_by_key.lookup(key.clone()) ?? 0u64
+        bytes_by_key.insert(key.clone(), cur + add)
+        let prev = ok_by_key.lookup(key.clone()) ?? true
+        ok_by_key.insert(key.clone(), prev && m.open_errors == 0u64 && m.entry_errors == 0u64 && m.bulk_errors == 0u64)
+    }
+    let fallback = Vec.new<DiskRoot>()
+    for i in 0..walk_keys.len() {
+        let key = walk_keys[i].clone()
+        if failed_keys.contains(key.clone()) {
+            fallback.push(DiskRoot { key: key.clone(), path: walk_paths[i].clone(), label: "" })
+            continue
+        }
+        out.measured.push(Measured {
+            key: key.clone(),
+            path: walk_paths[i].clone(),
+            kb: (bytes_by_key.lookup(key.clone()) ?? 0u64) / 1024u64,
+            ok: ok_by_key.lookup(key.clone()) ?? true,
+        })
+    }
+    if out.pool_tasks > 0u64 || out.pool_missing > 0u64 {
+        out.notes.push("walk pool: ${out.pool_workers} child process(es) (${out.pool_failed_workers} nonzero, ms ${out.pool_ms_min}..${out.pool_ms_max}), ${out.pool_tasks}/${tasks.len()} task(s) pooled, ${out.pool_missing} task(s) in-process, ${out.pool_stdout_len} stdout bytes, exe=${out.pool_exe} (${walk_keys.len()} roots)".clone())
+        if out.pool_stderr.len() > 0u64 {
+            out.notes.push("walk pool worker stderr: ${out.pool_stderr}".clone())
         }
     }
     if fallback.len() > 0u64 {

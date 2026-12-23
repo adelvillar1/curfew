@@ -22,6 +22,7 @@ struct Args {
     fixtures: str = ""
     use_fixtures: bool = false
     ok: bool = true
+    rest: Vec<str> = []
 }
 
 fn parse_args() -> Args needs { std.sys.Env } {
@@ -45,7 +46,8 @@ fn parse_args() -> Args needs { std.sys.Env } {
                 } else if a.verb == "" {
                     a.verb = v.clone()
                 } else {
-                    a.ok = false
+                    // Positional after the verb: only the hidden `__walk` worker verb takes any.
+                    a.rest.push(v.clone())
                 }
                 i += 1u64
                 continue(i)
@@ -55,11 +57,44 @@ fn parse_args() -> Args needs { std.sys.Env } {
     a
 }
 
+/// Hidden worker verb for the process-pool walker (read-only, never spawns):
+/// `curfew __walk d:<path> | s:<path> ...` walks each path (d = deep, s = shallow)
+/// and prints one WalkMsg JSON line per task. Roots may contain any character
+/// (they are argv entries, never shell words).
+fn walk_args_ok(args: Args) -> bool {
+    if args.rest.len() == 0u64 { return false }
+    let ok = true
+    for a in args.rest {
+        if a.len() < 3u64 || a.byte(1u64) != 58u8 {
+            ok = false
+        } else if a.byte(0u64) != 100u8 && a.byte(0u64) != 115u8 {
+            ok = false
+        }
+    }
+    ok
+}
+
 pub fn main() -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock
 } {
     let args = parse_args()
-    if !args.ok || args.verb != "scan" {
+    if args.verb == "__walk" {
+        if !walk_args_ok(args) {
+            err("usage: curfew __walk d:<path>|s:<path> ...\n")
+            return 1u8
+        }
+        provide { curfew.scan.Sys } {
+            for a in args.rest {
+                let shallow = a.byte(0u64) == 115u8
+                let path = a[2u64..a.len()].clone()
+                let st = curfew.scan.walk_root(path.clone(), shallow)
+                let msg = curfew.scan.to_msg(path.clone(), shallow, st)
+                say("${std.json.encode(msg)}\n")
+            }
+        }
+        return 0u8
+    }
+    if !args.ok || args.verb != "scan" || args.rest.len() > 0u64 {
         usage()
         return 4u8
     }

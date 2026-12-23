@@ -1,0 +1,166 @@
+/// Process-pool walk driver. Splits roots into directory tasks (depth-bounded
+/// expansion; the parent gets a shallow task that counts only its direct files
+/// and the children are walked deep), runs the tasks in N child processes of this
+/// executable (`curfew __walk d:<path> | s:<path> ...`), and returns each
+/// worker's stdout (one WalkMsg JSON line per task, in chunk order).
+///
+/// Why processes: on this host the in-process walk uses ~1.5-2 cores whatever the
+/// worker count, while separate walker processes scale ~3.5x on APFS metadata
+/// (KI-12). The worker never spawns workers, so there is no recursion.
+namespace curfew.scan
+
+const POOL_MIN_TASKS: u64 = 24u64
+const POOL_WORKERS: u64 = 8u64
+const EXPAND_DEPTH: u64 = 5u64
+const TASK_CAP: u64 = 2500u64
+
+pub struct WalkTask {
+    key: str = ""
+    path: str = ""
+    shallow: bool = false
+    /// weight proxy for chunk scheduling (directory entries)
+    weight: u64 = 0
+}
+
+pub struct PoolChunk {
+    stdout: str = ""
+    stderr: str = ""
+    code: u64 = 0
+    ok: bool = false
+    ms: u64 = 0
+}
+
+/// Absolute path of the running executable (argv[0] resolved against cwd).
+/// Empty when it cannot be determined; the caller then stays in-process.
+/// Note: `std.sys.Env.arg(i)` is 0-based over user args (argv[i+1]); the program
+/// path comes from `std.os.argv0_bytes()`.
+pub fn self_exe() -> str needs { std.sys.Env, std.sys.FsSys } {
+    let a0 = match std.os.argv0_bytes() {
+        .Some(b) => std.text.from_utf8_lossy(b.view_range(0u64, b.len())),
+        .None => "".clone()
+    }
+    if a0.len() == 0u64 { return "".clone() }
+    if a0.starts_with("/") { return a0.clone() }
+    let cwd = cwd_now()
+    if cwd.len() == 0u64 { return "".clone() }
+    "${cwd}/${a0}"
+}
+
+/// Expand a root into tasks: a shallow task counts the directory's direct files,
+/// children are expanded up to `depth` (bounded by TASK_CAP) and walked deep at
+/// the leaves. Every directory's files are counted exactly once per root.
+pub fn expand_tasks(key: str, path: str, depth: u64, mut tasks: Vec<WalkTask>) needs { std.sys.Fs } {
+    if tasks.len() >= TASK_CAP {
+        tasks.push(WalkTask { key: key.clone(), path: path.clone(), shallow: false })
+        return
+    }
+    let entries = try { std.sys.Fs.list(path.clone())? } catch {
+        std.sys.IoError { .. } => {
+            // Let the walker report the unreadable path (and its error kind).
+            tasks.push(WalkTask { key: key.clone(), path: path.clone(), shallow: false })
+            return
+        }
+    }
+    let subdirs = Vec.new<str>()
+    for e in entries {
+        if e.kind is std.sys.FileKind.Dir { subdirs.push("${path}/${e.name}") }
+    }
+    if depth == 0u64 || subdirs.len() < 2u64 {
+        // Stop here: the task walks this whole subtree, so its weight proxy peeks
+        // two levels down (cheap: one list per child directory).
+        let weight = peek_weight(path.clone(), entries.len())
+        tasks.push(WalkTask { key: key.clone(), path: path.clone(), shallow: false, weight })
+        return
+    }
+    // Shallow task counts this directory's direct files; every child directory is
+    // pulled into a task of its own.
+    let weight = if entries.len() == 0u64 { 1u64 } else { entries.len() }
+    tasks.push(WalkTask { key: key.clone(), path: path.clone(), shallow: true, weight })
+    for d in subdirs {
+        expand_tasks(key.clone(), d.clone(), depth - 1u64, mut tasks)
+    }
+}
+
+/// Weight proxy for a deep task: entries at this level plus entries of its direct
+/// children (two cheap `list` calls deep). Understates big subtrees but separates
+/// a 50k-file app bundle from a three-file leaf.
+fn peek_weight(path: str, own: u64) -> u64 needs { std.sys.Fs } {
+    let w = own + 1u64
+    let entries = try { std.sys.Fs.list(path.clone())? } catch {
+        std.sys.IoError { .. } => { return w }
+    }
+    let subdirs = Vec.new<str>()
+    for e in entries {
+        if e.kind is std.sys.FileKind.Dir { subdirs.push("${path}/${e.name}") }
+    }
+    let total = w
+    let k = 0u64
+    while k < subdirs.len() && k < 32u64 {
+        let kids = try { std.sys.Fs.list(subdirs[k].clone())? } catch {
+            std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>()
+        }
+        total += kids.len()
+        k += 1u64
+    }
+    total
+}
+
+/// Worker id per task: weight classes cycle round-robin across workers, so heavy
+/// tasks (big subtrees) and light ones each spread evenly instead of piling up.
+pub fn assign_workers(tasks: Vec<WalkTask>, workers: u64) -> Vec<u64> {
+    let assign = Vec.new<u64>()
+    if workers <= 1u64 {
+        for i in 0..tasks.len() { assign.push(0u64) }
+        return assign
+    }
+    let counters = Map.new<u64, u64>()
+    for i in 0..tasks.len() {
+        let t = tasks[i].clone()
+        let cls = if t.weight > 4096u64 {
+            0u64
+        } else if t.weight > 256u64 {
+            1u64
+        } else if t.weight > 16u64 {
+            2u64
+        } else {
+            3u64
+        }
+        let n = counters.lookup(cls) ?? 0u64
+        assign.push(n % workers)
+        counters.insert(cls, n + 1u64)
+    }
+    assign
+}
+
+fn chunk_args(tasks: Vec<WalkTask>, assign: Vec<u64>, k: u64) -> Vec<str> {
+    let args = Vec.new<str>()
+    args.push("__walk".clone())
+    let i = 0u64
+    while i < tasks.len() {
+        if assign[i] == k {
+            let t = tasks[i].clone()
+            if t.shallow {
+                args.push("s:${t.path}".clone())
+            } else {
+                args.push("d:${t.path}".clone())
+            }
+        }
+        i += 1u64
+    }
+    args
+}
+
+fn run_chunk(exe: str, tasks: Vec<WalkTask>, assign: Vec<u64>, k: u64) -> PoolChunk needs { std.sys.Process, std.tasks.Tasks } {
+    let args = chunk_args(tasks, assign, k)
+    let out = run_tool(exe.clone(), args)
+    PoolChunk { stdout: out.stdout.clone(), stderr: out.stderr.clone(), code: out.code, ok: out.ok, ms: out.ms }
+}
+
+/// Spawn the pool: one child per worker, all in parallel.
+pub fn walk_pooled(exe: str, tasks: Vec<WalkTask>) -> Vec<PoolChunk> needs { std.sys.Process, std.tasks.Tasks } {
+    let n = tasks.len()
+    if n == 0u64 || exe.len() == 0u64 { return Vec.new<PoolChunk>() }
+    let workers = if n < POOL_WORKERS { n } else { POOL_WORKERS }
+    let assign = assign_workers(tasks, workers)
+    std.tasks.for_n_bounded(workers, workers) { k => run_chunk(exe.clone(), tasks, assign, k) }
+}

@@ -155,3 +155,49 @@ test "KI-10: cwd_now reads the scan process working directory" {
         assert cwd.len() > 1u64
     }
 }
+
+test "walk task assignment spreads heavy tasks across workers" {
+    let tasks = Vec.new<curfew.scan.WalkTask>()
+    for i in 0..16u64 {
+        tasks.push(curfew.scan.WalkTask { key: "k".clone(), path: "p".clone(), shallow: false, weight: 5000u64 })
+    }
+    let a = curfew.scan.assign_workers(tasks, 8u64)
+    assert a.len() == 16u64
+    // the first 8 heavy tasks each go to a different worker
+    let covered = Map.new<u64, bool>()
+    for i in 0..8u64 { covered.insert(a[i].clone(), true) }
+    assert covered.len() == 8u64
+    // a single worker degenerates to worker 0
+    let tasks2 = Vec.new<curfew.scan.WalkTask>()
+    tasks2.push(curfew.scan.WalkTask { key: "k".clone(), path: "p".clone(), shallow: true, weight: 3u64 })
+    let a2 = curfew.scan.assign_workers(tasks2, 1u64)
+    assert a2.len() == 1u64 && a2[0] == 0u64
+}
+
+test "WalkMsg round-trips through the worker wire format" {
+    let msg = curfew.scan.WalkMsg {
+        path: "/tmp/a b dir".clone(),
+        shallow: true,
+        bytes: 4096u64,
+        files: 1u64,
+        dirs: 2u64,
+        dup_bytes: 512u64,
+        dup_files: 3u64,
+        open_denied: 1u64,
+        errs: ["unreadable path: /tmp/x".clone()],
+        ml: [curfew.scan.WalkLink { fileid: 42u64, alloc: 4096u64 }],
+    }
+    let enc = std.json.encode(msg.clone())
+    let back = try { std.json.decode<curfew.scan.WalkMsg>(enc.clone())? } catch {
+        std.json.Bad { .. } => curfew.scan.WalkMsg {}
+    }
+    assert back.path == "/tmp/a b dir"
+    assert back.shallow
+    assert back.bytes == 4096u64
+    assert back.dup_files == 3u64
+    assert back.open_denied == 1u64
+    assert back.ml.len() == 1u64
+    assert back.ml[0].fileid == 42u64
+    assert back.ml[0].alloc == 4096u64
+    assert back.errs.len() == 1u64
+}
