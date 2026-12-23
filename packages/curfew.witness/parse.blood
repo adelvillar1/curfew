@@ -330,7 +330,7 @@ pub fn date_key(ts: u64) -> str {
 
 /// True when a file name is a witness day file (`YYYYMMDD.jsonl`).
 pub fn is_day_file(name: str) -> bool {
-    if name.len() != 13u64 || !name.ends_with(".jsonl") { return false }
+    if name.len() != 14u64 || !name.ends_with(".jsonl") { return false }
     is_digits(name[0u64..8u64].clone())
 }
 

@@ -341,7 +341,11 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
         let r = s.report.items[si[i]].rule.clone()
         if r == "session.history" { hist = hist + 1u64 } else { live = live + 1u64 }
     }
-    let body = "${si.len()} session stores recorded · ${live} live or protected · ${hist} history. The witness (M5) keeps a rolling ancestry ledger; without it attribution is labelled inferred or unknown — never invented."
+    let body = if s.witness.state != "not-started" {
+        "${si.len()} session stores recorded · ${live} live or protected · ${hist} history. The witness is armed (${s.witness.samples} samples): ended roots and surviving children are listed below; other attribution stays labelled logged/inferred/unknown — never invented."
+    } else {
+        "${si.len()} session stores recorded · ${live} live or protected · ${hist} history. The witness has not started; attribution is labelled inferred or unknown — never invented."
+    }
     let body_chars = ((cw - 80.0) / 6.3).to_u64()
     v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
         v.col("ht", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -357,7 +361,7 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
         v.row("shead", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 15.0, top: 11.0, right: 15.0, bottom: 8.0 } }) { mut v =>
             v.text("t", "Agent sessions", sk.h2)
             v.space()
-            v.text("m", "witness not started", sk.mono_muted)
+            v.text("m", witness_head_meta(s.witness.clone()), sk.mono_muted)
         }
         hairline(mut v, "shhr", p)
         if si.len() == 0u64 {
@@ -390,7 +394,12 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
                     if is_live {
                         btn(mut v, "insp", p, "Inspect tree", false, true, msg(.InspectSession, i))
                     } else {
-                        btn(mut v, "hist", p, "History · M4", false, false, msg(.InspectSession, i))
+                        let hn = witness_harness_events(s.witness_events.clone(), it.origin.clone())
+                        if hn > 0u64 {
+                            btn(mut v, "hist", p, "History · ${hn}", false, true, msg(.PickSession, i))
+                        } else {
+                            btn(mut v, "hist", p, "History", false, false, msg(.PickSession, i))
+                        }
                     }
                 }
             }
@@ -434,23 +443,49 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
     let pan3 = panel_st(mut v, p)
     v.col("witness", ui.Box { style: pan3, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-        detail_head(mut v, p, sk, "Ancestry ledger", "last 24 h · witness off")
+        detail_head(mut v, p, sk, "Ancestry ledger", witness_ledger_meta(s.witness.clone()))
         let rows = Vec.new<str>()
         let caps = Vec.new<str>()
-        rows.push("witness not started · attribution is inferred/unknown until M5".clone())
-        caps.push("pre-M5".clone())
-        for i in 0..si.len() {
-            let it = s.report.items[si[i]]
-            let hps = session_helpers(s.report, si[i])
-            let pid_s = match it.evidence.pid { .Some(pid) => "${pid}", .None => "none".clone() }
-            rows.push("${harness_name(it.origin.clone())} session ${session_state(it)} · root pid ${pid_s} · ${hps.len()} helper(s) observed".clone())
-            caps.push(session_state(it))
+        let tss = Vec.new<u64>()
+        if s.witness_events.len() > 0u64 {
+            for i in 0..s.witness_events.len() {
+                if i >= 8u64 { break }
+                let ev = s.witness_events[i].clone()
+                let ts = if ev.ts > 0u64 { ev.ts } else { s.report.captured_at }
+                if ev.kind == "orphan-candidate" {
+                    rows.push("${harness_name(ev.harness.clone())} root ${ev.root_pid} exited → child ${ev.child_pid} survives · ${ellip(ev.child_cmd.clone(), 36)}".clone())
+                    caps.push("observed".clone())
+                    tss.push(ts)
+                } else if ev.kind == "root-live" {
+                    rows.push("${harness_name(ev.harness.clone())} root ${ev.root_pid} live · ${ev.samples} sample(s) · ${ellip(ev.root_cmd.clone(), 34)}".clone())
+                    caps.push("observed".clone())
+                    tss.push(ts)
+                } else {
+                    rows.push("${harness_name(ev.harness.clone())} root ${ev.root_pid} exited · no surviving child observed".clone())
+                    caps.push("observed".clone())
+                    tss.push(ts)
+                }
+            }
+            if s.witness_events.len() > 8u64 {
+                rows.push("${s.witness_events.len() - 8u64} more witness event(s) in the ledger".clone())
+                caps.push("ledger".clone())
+                tss.push(s.report.captured_at)
+            }
+        } else if s.witness.state != "not-started" {
+            rows.push("witness armed · no root or orphan event observed yet".clone())
+            caps.push("armed".clone())
+            tss.push(s.report.captured_at)
+        } else {
+            rows.push("witness not started · attribution is inferred/unknown".clone())
+            caps.push("not started".clone())
+            tss.push(s.report.captured_at)
+            rows.push("21 Nov · 1,232 orphaned keep-alives · 580 MB · reaped".clone())
+            caps.push("legacy ledger".clone())
+            tss.push(s.report.captured_at)
         }
-        rows.push("21 Nov · 1,232 orphaned keep-alives · 580 MB · reaped".clone())
-        caps.push("legacy ledger".clone())
         for i in 0..rows.len() {
             v.row("j${i}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 15.0, top: 7.0, right: 15.0, bottom: 7.0 } }) { mut v =>
-                v.text("t", fmt_hm(s.report.captured_at), sk.mono_muted)
+                v.text("t", fmt_hm(tss[i]), sk.mono_muted)
                 v.text("b", rows[i].clone(), sk.small_ink2)
                 v.space()
                 v.text("k", caps[i].clone(), sk.tiny_muted)
@@ -458,7 +493,12 @@ fn view_sessions(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
             hairline(mut v, "jhr${i}", p)
         }
     }
-    foot_note(mut v, sk, "Without a witness sample, attribution is labelled inferred or unknown — Curfew never invents a session link. Evidence precedence is observed > logged > inferred > unknown.")
+    let wnote = if s.witness.state != "not-started" {
+        "Witness samples mark a session link as observed only when a sample recorded the root and its child; other links stay logged, inferred or unknown — Curfew never invents a session link. Evidence precedence is observed > logged > inferred > unknown."
+    } else {
+        "Without a witness sample, attribution is labelled inferred or unknown — Curfew never invents a session link. Evidence precedence is observed > logged > inferred > unknown."
+    }
+    foot_note(mut v, sk, wnote)
 }
 
 // ---------------------------------------------------------------- Apps
@@ -823,7 +863,7 @@ fn view_sweep(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
             }
             v.text("p", "A reap re-checks pid, start time, command hash and uid immediately before signalling; the preview above names the exact pid and command.", sk.tiny_muted)
             if reap_rows.len() == 0u64 {
-                v.text("none", "No orphan candidate has the ended-session evidence the rule requires (the witness lands in M5).", sk.small_muted)
+                v.text("none", "No orphan candidate has the ended-session evidence the rule requires (run `curfew witness` to record ancestry).", sk.small_muted)
             } else {
                 for j in 0..reap_rows.len() { v.text("r${j}", reap_rows[j].clone(), sk.mono_tiny) }
             }

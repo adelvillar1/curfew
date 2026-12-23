@@ -165,7 +165,7 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
             stat_col(mut v, p, sk, "s0", "Clear now", fmt_bytes(dg.disk_clear), "temp scratch · no owner", p.sage)
             stat_col(mut v, p, sk, "s1", "Regenerable", fmt_bytes(dg.disk_regen), "cache · rebuild cost shown", p.amber)
             stat_col(mut v, p, sk, "s2", "Needs review", fmt_bytes(dg.disk_review), "artifacts · worktrees · history", p.rust)
-            stat_col(mut v, p, sk, "s3", "Orphan processes", "${mut_orphans}", "witness lands in M5", p.slate)
+            stat_col(mut v, p, sk, "s3", "Orphan processes", "${mut_orphans}", witness_stat_sub(s.witness.clone()), p.slate)
         }
         hairline(mut v, "hr_bot", p)
     }
@@ -518,7 +518,7 @@ fn orphan_note(mut v: ui.View<Msg>, p: Pal, sk: Skins, orphans: u64) {
     let _ = orphans
     v.col("orphannote", ui.Box { style: empt, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
         v.text("t", "Nothing orphaned right now.", sk.body_bold)
-        v.text("b", "The witness (M5) samples the process table every 15 s; when a session root exits and a child survives, it lands here as a candidate with the observed evidence chain.", sk.small_muted)
+        v.text("b", "The witness samples the process table every 15 s; when a session root exits and a child survives, it lands here as a candidate with the observed evidence chain.", sk.small_muted)
     }
 }
 

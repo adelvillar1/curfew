@@ -149,10 +149,10 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
         v.spacer("gap2", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
         v.col("bottom", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             v.row("wit", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                dot(mut v, "d", p.slate, 6.0)
-                v.text("wt", "Witness not started", sk.small_ink2)
+                dot(mut v, "d", witness_dot_color(p, s.witness.clone()), 6.0)
+                v.text("wt", witness_rail_title(s.witness.clone()), sk.small_ink2)
             }
-            v.text("wl", "attribution is inferred/unknown until M5", sk.tiny_muted)
+            v.text("wl", witness_rail_sub(s.witness.clone()), sk.tiny_muted)
             v.text("machine", ellip("${s.report.hostname}", 30u64), sk.tiny_muted)
             v.text("last", "Last scan ${fmt_hm(s.report.captured_at)} · ${s.last_scan_ms} ms", sk.tiny_muted)
         }

@@ -427,3 +427,63 @@ pub fn app_index_by_name(report: curfew.model.ScanReport, name: str) -> u64 {
     }
     0u64
 }
+
+// ---------------------------------------------------------------- Witness copy
+// Pure copy for the rail line, Sessions header and Ancestry ledger panel.
+// "armed" only when a recent sample exists (status fresh); stale/not-started
+// never claim observed attribution.
+
+pub fn witness_rail_title(st: curfew.witness.WStatus) -> str {
+    let w = plural(st.samples, "sample")
+    if st.state == "fresh" {
+        "Witness armed · ${st.samples} ${w}".clone()
+    } else if st.state == "stale" {
+        "Witness stale · ${st.samples} ${w}".clone()
+    } else {
+        "Witness not started".clone()
+    }
+}
+
+pub fn witness_rail_sub(st: curfew.witness.WStatus) -> str {
+    if st.state == "fresh" {
+        if st.orphans > 0u64 {
+            "last ${st.age_secs}s ago · ${st.orphans} orphan candidate(s)".clone()
+        } else {
+            "last ${st.age_secs}s ago · ${st.tracked} tracked".clone()
+        }
+    } else if st.state == "stale" {
+        "last sample ${st.age_secs}s ago · chain may be cold".clone()
+    } else {
+        "attribution is inferred/unknown until a sample".clone()
+    }
+}
+
+pub fn witness_dot_color(p: Pal, st: curfew.witness.WStatus) -> ui.Color {
+    if st.state == "fresh" { p.sage } else if st.state == "stale" { p.amber } else { p.slate }
+}
+
+pub fn witness_head_meta(st: curfew.witness.WStatus) -> str {
+    if st.state == "fresh" { "witness armed · ${st.samples} samples".clone() }
+    else if st.state == "stale" { "witness stale · ${st.samples} samples".clone() }
+    else { "witness not started".clone() }
+}
+
+pub fn witness_ledger_meta(st: curfew.witness.WStatus) -> str {
+    if st.state == "not-started" { "last 7 d · witness off".clone() }
+    else if st.state == "fresh" { "armed · ${st.samples} samples".clone() }
+    else { "stale · ${st.samples} samples".clone() }
+}
+
+pub fn witness_stat_sub(st: curfew.witness.WStatus) -> str {
+    if st.state == "fresh" { "witness armed · observed chain".clone() }
+    else if st.state == "stale" { "witness stale · last sample cold".clone() }
+    else { "witness not started".clone() }
+}
+
+pub fn witness_harness_events(events: Vec<curfew.witness.WEvent>, harness: str) -> u64 {
+    let n = 0u64
+    for e in events {
+        if e.harness == harness { n = n + 1u64 }
+    }
+    n
+}

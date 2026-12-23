@@ -110,6 +110,12 @@ fn load_store(mut s: State) needs { std.sys.Fs } {
     s.journal_err = jl.err.clone()
     s.journal = jl.records.clone()
     s.quarantine = curfew.exec.list_quarantine(s.store.clone())
+    // Witness ledger under <store>/witness: status + events for the rail and
+    // the Sessions ancestry panel (empty ledger = not started, never guessed).
+    s.witness_dir = curfew.witness.witness_dir(s.store.root.clone())
+    let wl = curfew.witness.read_ledger(s.witness_dir.clone())
+    s.witness = curfew.witness.status(wl.clone(), s.now)
+    s.witness_events = curfew.witness.events(wl)
     s.store_loaded = true
 }
 

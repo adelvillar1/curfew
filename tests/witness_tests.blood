@@ -1,0 +1,319 @@
+/// M5b1 witness tests: parsers/signatures, pure ledger state machine (root
+/// exit -> orphan candidate with Observed evidence), no-witness stays
+/// inferred/unknown, omp daemon stays Review, retention prune and cap, and a
+/// real spawned session root + child that is killed and observed (TempDir).
+namespace curfew.tests
+
+fn wz_uid() -> u32 needs { std.sys.Process } {
+    let o = curfew.exec.run_tool("/usr/bin/id", ["-u"])
+    let t = o.stdout.trim()
+    let v = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 { v = v * 10u64 + (b - 48u8).to_u64() }
+    }
+    v.to_u32()
+}
+
+fn wz_ctx(uid: u32, now: u64) -> curfew.model.ScanContext {
+    curfew.model.ScanContext {
+        home: "/Users/owner".clone(), caller_uid: uid, current_session_id: "".clone(),
+        current_cwd: "/Users/owner/Projects/curfew".clone(), temp_root: "/var/folders/ab/cd/T".clone(),
+        curfew_ancestors: [], live_sessions: [], ended_sessions: [], captured_at: now,
+    }
+}
+
+fn wz_root(pid: u32, start: str, cmd: str, harness: str) -> curfew.witness.WProc {
+    curfew.witness.WProc {
+        pid, ppid: 1u32, uid: 501u32, start: start.clone(), cmd: cmd.clone(), cwd: "".clone(),
+        root: harness.clone(), root_pid: pid, root_start: start.clone(), depth: 0u64,
+    }
+}
+
+fn wz_child(pid: u32, ppid: u32, start: str, cmd: str, root_pid: u32, root_start: str, depth: u64) -> curfew.witness.WProc {
+    curfew.witness.WProc {
+        pid, ppid, uid: 501u32, start: start.clone(), cmd: cmd.clone(), cwd: "".clone(),
+        root: "".clone(), root_pid, root_start: root_start.clone(), depth,
+    }
+}
+
+fn wz_proc(pid: u32, ppid: u32, uid: u32, cmd: str, exe: str, age: u64, now: u64) -> curfew.model.ProcFact {
+    curfew.model.ProcFact {
+        pid, ppid, uid, command: cmd.clone(), exe: exe.clone(), age_secs: age,
+        start_time: if now > age { now - age } else { 0u64 }, launchd_checked: false,
+    }
+}
+
+fn wz_has_event(evs: Vec<curfew.witness.WEvent>, kind: str, child: u32, root: u32) -> bool {
+    for e in evs {
+        if e.kind == kind && e.child_pid == child && e.root_pid == root { return true }
+    }
+    false
+}
+
+test "witness: date keys, ps/lsof/launchctl parsers and harness signatures" {
+    assert curfew.witness.date_key(1797940800u64) == "20261222"
+    assert curfew.witness.date_key(1709164800u64) == "20240229"
+    assert curfew.witness.date_key(0u64) == "19700101"
+    assert curfew.witness.day_file_name(1798013582u64) == "20261223.jsonl"
+    assert curfew.witness.is_day_file("20261223.jsonl".clone())
+    assert !curfew.witness.is_day_file("ledger.json".clone())
+    assert !curfew.witness.is_day_file("2026123.jsonl".clone())
+
+    let ps = "  101     1   501    07:06:12 Tue Dec 22 19:03:15 2026     /bin/sh /tmp/bin/codex\nbogus line\n  102   101   501       1:05 Fri Dec 18 11:57:04 2026     /usr/bin/tail -f /dev/null\n"
+    let rows = curfew.witness.parse_ps_w(ps.clone())
+    assert rows.len() == 2u64
+    assert rows[0].pid == 101u32 && rows[0].ppid == 1u32 && rows[0].uid == 501u32
+    assert rows[0].etime_secs == 7u64 * 3600u64 + 6u64 * 60u64 + 12u64
+    assert rows[0].start == "Tue Dec 22 19:03:15 2026"
+    assert rows[0].cmd == "/bin/sh /tmp/bin/codex"
+    assert rows[1].pid == 102u32 && rows[1].ppid == 101u32 && rows[1].cmd == "/usr/bin/tail -f /dev/null"
+
+    // harness signatures: script basename, store cwd, launchctl dsh label, hermes; daemon is not a root
+    assert curfew.witness.harness_of("/bin/sh /tmp/bin/codex".clone(), "".clone(), "".clone(), "/Users/x".clone()) == "codex"
+    assert curfew.witness.harness_of("/usr/bin/tail -f /dev/null".clone(), "".clone(), "".clone(), "/Users/x".clone()) == ""
+    assert curfew.witness.harness_of("/opt/homebrew/bin/node /app/a.js".clone(), "".clone(), "/Users/x/.claude/projects/p".clone(), "/Users/x".clone()) == "claude"
+    assert curfew.witness.harness_of("/opt/homebrew/bin/node /app/a.js".clone(), "dev.dsh.web".clone(), "".clone(), "/Users/x".clone()) == "dsh"
+    assert curfew.witness.harness_of("/Applications/Hermes Agent.app/Contents/MacOS/Hermes Agent".clone(), "".clone(), "".clone(), "/Users/x".clone()) == "hermes"
+    assert curfew.witness.harness_of("/usr/bin/osascript -l JavaScript -e x".clone(), "".clone(), "".clone(), "/Users/x".clone()) == ""
+    assert curfew.witness.harness_of("/Users/x/.omp/bin/omp --run".clone(), "".clone(), "".clone(), "/Users/x".clone()) == "omp"
+    assert curfew.witness.harness_of("__omp_worker_daemon --run".clone(), "".clone(), "".clone(), "/Users/x".clone()) == ""
+
+    // lsof cwd parser (-F pcn with fcwd)
+    let cw = "p101\nfcwd\nn/tmp/x\np102\nfcwd\nn/Users/x\np103\nf3\nn/tmp/file\n"
+    let m = curfew.witness.parse_lsof_cwd(cw.clone())
+    assert (m.lookup(101u32) ?? "") == "/tmp/x"
+    assert (m.lookup(102u32) ?? "") == "/Users/x"
+    assert m.lookup(103u32) is .None
+
+    // lsof listen parser: pid + port, deduped, bounded
+    let ls = "p651\ncapp\nf12\nPTCP\nn*:65317\nf13\nPTCP\nn*:65317\np1063\ncIPN\nf15\nPTCP\nn127.0.0.1:49206\nf16\nPTCP\nn[::1]:8080\n"
+    let ports = curfew.witness.parse_lsof_listen_w(ls.clone())
+    assert ports.len() == 3u64
+    assert ports[0].pid == 651u32 && ports[0].port == 65317u16
+    assert ports[1].pid == 1063u32 && ports[1].port == 49206u16
+    assert ports[2].port == 8080u16
+
+    // launchctl list: running pid -> label, loaded `-` dropped
+    let lc = "PID\tStatus\tLabel\n-\t0\tcom.a\n222\t-9\tdev.dsh.web\n"
+    let labels = curfew.witness.parse_launchctl_w(lc.clone())
+    assert labels.len() == 1u64 && labels[0].pid == 222u32 && labels[0].label == "dev.dsh.web"
+
+    // command clean: control bytes to spaces, capped on a char boundary
+    let dirty = "node /x\u{1b}[31m" //
+    let cleaned = curfew.witness.clean_cmd(dirty.clone())
+    assert !cleaned.contains("\u{1b}") && cleaned.starts_with("node /x [31m")
+    let long = curfew.witness.clean_cmd("a".repeat(900u64))
+    assert long.len() <= 200u64 && long.len() > 0u64
+}
+
+test "witness: root exit -> orphan candidate with Observed chain; no witness stays inferred/unknown" {
+    let root = wz_root(500u32, "s1".clone(), "/bin/sh /tmp/bin/codex".clone(), "codex".clone())
+    let tail = wz_child(501u32, 500u32, "s2".clone(), "/usr/bin/tail -f /dev/null".clone(), 500u32, "s1".clone(), 1u64)
+    let s1 = curfew.witness.WSample { ts: 1000u64, procs: [root.clone(), tail.clone()], labels: [], ports: [], notes: "".clone() }
+    let l1 = curfew.witness.step(curfew.witness.empty_ledger(), s1.clone(), true)
+    assert l1.samples == 1u64 && l1.roots.len() == 1u64 && l1.roots[0].alive
+    assert l1.seen.len() == 2u64
+    let e1 = curfew.witness.events(l1.clone())
+    assert wz_has_event(e1.clone(), "root-live".clone(), 0u32, 500u32)
+    assert curfew.witness.orphan_events(l1.clone()).len() == 0u64
+    let st_live = curfew.witness.status(l1.clone(), 1010u64)
+    assert st_live.state == "fresh" && st_live.fresh && st_live.roots == 1u64 && st_live.orphans == 0u64 && st_live.samples == 1u64
+    assert curfew.witness.status(l1.clone(), 1000u64 + curfew.witness.FRESH_SECS + 1u64).state == "stale"
+
+    // root gone, child still present (reparented, ppid 1 in the sample)
+    let survivor = wz_child(501u32, 1u32, "s2".clone(), "/usr/bin/tail -f /dev/null".clone(), 500u32, "s1".clone(), 1u64)
+    let s2 = curfew.witness.WSample { ts: 1015u64, procs: [survivor.clone()], labels: [], ports: [], notes: "".clone() }
+    let l2 = curfew.witness.step(l1.clone(), s2.clone(), true)
+    assert !l2.roots[0].alive && l2.roots[0].exited_at == 1015u64
+    assert l2.samples == 2u64
+    let orph = curfew.witness.orphan_events(l2.clone())
+    assert orph.len() == 1u64 && orph[0].kind == "orphan-candidate"
+    assert orph[0].root_pid == 500u32 && orph[0].child_pid == 501u32 && orph[0].harness == "codex"
+    assert orph[0].child_ppid == 1u32 && orph[0].samples == 2u64 && orph[0].ts == 1015u64
+    assert orph[0].root_cmd == "/bin/sh /tmp/bin/codex"
+    let st_orph = curfew.witness.status(l2.clone(), 1020u64)
+    assert st_orph.state == "fresh" && st_orph.orphans == 1u64 && st_orph.roots == 0u64 && st_orph.tracked == 1u64
+
+    // observed fields feed the model: ClearNow orphan with Observed evidence chain
+    let procs = [wz_proc(501u32, 1u32, 501u32, "/usr/bin/tail -f /dev/null".clone(), "/usr/bin/tail".clone(), 300u64, 1020u64)]
+    let wprocs = curfew.scan.apply_witness(procs.clone(), l2.clone())
+    assert wprocs[0].witness_observed && wprocs[0].witness_root_exited
+    assert wprocs[0].witness_root_pid == 500u32 && wprocs[0].witness_root_harness == "codex"
+    assert wprocs[0].witness_samples == 2u64 && wprocs[0].witness_root_exited_at == 1015u64
+    let ctx = wz_ctx(501u32, 1020u64)
+    let item = curfew.model.process_item(wprocs[0].clone(), wprocs.clone(), [], ctx.clone())
+    assert item.verdict is .ClearNow && item.action is .Reap && item.rule == "proc.orphan_clear"
+    assert item.origin == "orphan" && item.confidence is .Observed
+    assert item.evidence.note.contains("witness observed: root pid 500 (codex) exited · 2 sample(s)")
+    assert curfew.model.reap_guard(item.clone(), ctx.clone())
+
+    // no witness: the same process stays a Review candidate (Inferred), never Observed
+    let nw = [wz_proc(601u32, 1u32, 501u32, "/usr/bin/tail -f /dev/null".clone(), "/usr/bin/tail".clone(), 300u64, 1020u64)]
+    let nw_applied = curfew.scan.apply_witness(nw.clone(), curfew.witness.empty_ledger())
+    assert !nw_applied[0].witness_observed && !nw_applied[0].witness_root_exited && nw_applied[0].witness_root_pid == 0u32
+    let nw_item = curfew.model.process_item(nw_applied[0].clone(), nw_applied.clone(), [], ctx.clone())
+    assert nw_item.verdict is .Review && nw_item.rule == "proc.candidate_no_evidence" && nw_item.confidence is .Inferred
+    assert !curfew.model.reap_guard(nw_item.clone(), ctx.clone())
+    // an unknown command stays Unknown confidence without witness
+    let unk = [wz_proc(602u32, 1u32, 501u32, "/usr/local/bin/mystery".clone(), "/usr/local/bin/mystery".clone(), 300u64, 1020u64)]
+    let unk_item = curfew.model.process_item(unk[0].clone(), unk.clone(), [], ctx.clone())
+    assert unk_item.verdict is .Review && unk_item.confidence is .Unknown
+    // not-started status and empty events without samples
+    let st0 = curfew.witness.status(curfew.witness.empty_ledger(), 1020u64)
+    assert st0.state == "not-started" && !st0.fresh && st0.samples == 0u64 && st0.orphans == 0u64
+    assert curfew.witness.events(curfew.witness.empty_ledger()).len() == 0u64
+}
+
+test "witness: omp worker daemon stays Review with Observed evidence" {
+    let root = wz_root(600u32, "s6".clone(), "/Users/owner/.omp/bin/omp --run".clone(), "omp".clone())
+    let daemon = wz_child(601u32, 600u32, "s7".clone(), "__omp_worker_daemon --run".clone(), 600u32, "s6".clone(), 1u64)
+    let s1 = curfew.witness.WSample { ts: 2000u64, procs: [root.clone(), daemon.clone()], labels: [], ports: [], notes: "".clone() }
+    let survivor = wz_child(601u32, 1u32, "s7".clone(), "__omp_worker_daemon --run".clone(), 600u32, "s6".clone(), 1u64)
+    let s2 = curfew.witness.WSample { ts: 2015u64, procs: [survivor.clone()], labels: [], ports: [], notes: "".clone() }
+    let l1 = curfew.witness.step(curfew.witness.empty_ledger(), s1.clone(), true)
+    let l2 = curfew.witness.step(l1.clone(), s2.clone(), true)
+    let orph = curfew.witness.orphan_events(l2.clone())
+    assert orph.len() == 1u64 && orph[0].child_pid == 601u32 && orph[0].harness == "omp"
+
+    let procs = [wz_proc(601u32, 1u32, 501u32, "__omp_worker_daemon --run".clone(), "/Users/owner/.omp/bin/omp".clone(), 5000u64, 2020u64)]
+    let wprocs = curfew.scan.apply_witness(procs.clone(), l2.clone())
+    let ctx = wz_ctx(501u32, 2020u64)
+    let d = curfew.model.decide_process(wprocs[0].clone(), wprocs.clone(), [], ctx.clone())
+    assert d.verdict is .Review && d.rule == "proc.daemon_helper" && d.action is .Inspect
+    assert d.origin == "omp" && d.confidence is .Observed
+}
+
+test "witness: retention prune drops old day files and ledger entries; file cap" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m5b1-prune")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = "${td.path()}/witness"
+        plant("${dir}/20261201.jsonl", "{}\n")
+        plant("${dir}/20261222.jsonl", "{}\n")
+        plant("${dir}/ledger.json", "{}")
+        let now = 1798013582u64 // 20261223
+        let removed = curfew.witness.prune_files(dir.clone(), now)
+        assert removed == 1u64
+        assert !std.sys.Fs.exists("${dir}/20261201.jsonl".clone())?
+        assert std.sys.Fs.exists("${dir}/20261222.jsonl".clone())?
+        assert std.sys.Fs.exists("${dir}/ledger.json".clone())?
+        // a file inside the window is kept
+        assert curfew.witness.prune_files(dir.clone(), now) == 0u64
+
+        // ledger entries older than the window are trimmed
+        let root = wz_root(500u32, "s1".clone(), "/bin/sh /tmp/bin/codex".clone(), "codex".clone())
+        let child = wz_child(501u32, 500u32, "s2".clone(), "/usr/bin/tail -f /dev/null".clone(), 500u32, "s1".clone(), 1u64)
+        let s1 = curfew.witness.WSample { ts: 1000u64, procs: [root.clone(), child.clone()], labels: [], ports: [], notes: "".clone() }
+        let l1 = curfew.witness.step(curfew.witness.empty_ledger(), s1.clone(), true)
+        let kept = curfew.witness.prune_ledger(l1.clone(), 1000u64 + curfew.witness.RETENTION_SECS - 10u64)
+        assert kept.roots.len() == 1u64 && kept.seen.len() == 2u64
+        let trimmed = curfew.witness.prune_ledger(l1.clone(), 1000u64 + curfew.witness.RETENTION_SECS + 100u64)
+        assert trimmed.roots.len() == 0u64 && trimmed.seen.len() == 0u64
+
+        // bounded file cap predicate (8 MiB): fresh file accepts, near cap stops
+        assert !curfew.witness.would_cap(0u64, 1000u64)
+        assert !curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES - 100u64, 50u64)
+        assert curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES - 100u64, 150u64)
+        assert curfew.witness.would_cap(curfew.witness.FILE_MAX_BYTES + 1u64, 10u64)
+    }
+}
+
+test "witness: real spawned session root + child, root killed -> orphan candidate Observed (TempDir)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m5b1-e2e")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let home = "${base}/home"
+        let dir = "${base}/store/witness"
+        let script = "${base}/bin/codex"
+        let child_file = "${base}/child.pid"
+        // root script: a shell named like the codex harness that spawns tail and waits
+        plant(script.clone(), "#!/bin/sh\n/usr/bin/tail -f /dev/null &\necho $! > '${child_file}'\nwait\n")
+        let cmd = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, script.clone())
+        let child = std.sys.spawn_stdin(cmd)?
+        let root_pid = child.pid()
+        // wait for the script to report its tail child pid
+        loop (t: u64 = 0u64) {
+            if t >= 100u64 { break }
+            let exists = try { std.sys.Fs.exists(child_file.clone())? } catch { std.sys.IoError { .. } => false }
+            if exists { break }
+            std.time.sleep(std.time.millis(50i64))
+            continue(t + 1u64)
+        }
+        let pid_text = try { std.sys.Fs.read_text(child_file.clone())? } catch {
+            std.sys.IoError { .. } => "".clone()
+            std.Malformed { .. } => "".clone()
+        }
+        let tail_pid = curfew.scan.num32(pid_text.trim())
+        assert tail_pid > 0u32
+        let uid = wz_uid()
+        assert uid > 0u32
+
+        let now1 = curfew.witness.now_secs()
+        let o1 = curfew.witness.run_once_at(dir.clone(), now1, home.clone())
+        assert o1.ok && o1.appended
+        // root observed alive under its harness
+        let root_seen = false
+        for r in o1.ledger.roots.clone() {
+            if r.pid == root_pid && r.harness == "codex" && r.alive { root_seen = true }
+        }
+        assert root_seen
+        // child recorded under the root
+        match curfew.witness.lookup_seen(o1.ledger.clone(), tail_pid, "/usr/bin/tail -f /dev/null".clone()) {
+            .Some(s) => {
+                assert s.root_pid == root_pid && s.present
+            }
+            .None => { assert false }
+        }
+        assert curfew.witness.orphan_events(o1.ledger.clone()).len() == 0u64
+
+        // kill the root and reap it; the tail survives (reparented to launchd)
+        let sent = try { std.sys.Process.kill(root_pid.to_u64(), 15i32)?; true } catch { std.os.Errno { .. } => false }
+        assert sent
+        let reaped_exit = std.sys.PipeChild.close_exit(move child)?
+        let _ = reaped_exit
+        std.time.sleep(std.time.millis(300i64))
+        assert curfew.exec.ident_of(tail_pid).alive
+
+        let now2 = now1 + 15u64
+        let o2 = curfew.witness.run_once_at(dir.clone(), now2, home.clone())
+        assert o2.ok && o2.appended
+        let root_exited = false
+        for r in o2.ledger.roots.clone() {
+            if r.pid == root_pid && !r.alive && r.exited_at == now2 { root_exited = true }
+        }
+        assert root_exited
+        let orph = curfew.witness.orphan_events(o2.ledger.clone())
+        let hit = false
+        for e in orph.clone() {
+            if e.kind == "orphan-candidate" && e.root_pid == root_pid && e.child_pid == tail_pid {
+                hit = true
+                assert e.harness == "codex" && e.samples >= 2u64 && e.child_ppid == 1u32
+            }
+        }
+        assert hit
+
+        // the same observation feeds scan/model: child is a ClearNow orphan with Observed evidence
+        let procs = [wz_proc(tail_pid, 1u32, uid, "/usr/bin/tail -f /dev/null".clone(), "/usr/bin/tail".clone(), 300u64, now2)]
+        let wprocs = curfew.scan.apply_witness(procs.clone(), o2.ledger.clone())
+        assert wprocs[0].witness_observed && wprocs[0].witness_root_exited
+        assert wprocs[0].witness_root_pid == root_pid && wprocs[0].witness_root_harness == "codex"
+        let ctx = wz_ctx(uid, now2)
+        let item = curfew.model.process_item(wprocs[0].clone(), wprocs.clone(), [], ctx.clone())
+        assert item.verdict is .ClearNow && item.rule == "proc.orphan_clear" && item.confidence is .Observed
+        assert item.evidence.note.contains("witness observed: root pid ${root_pid} (codex) exited")
+        assert curfew.model.reap_guard(item.clone(), ctx)
+
+        // status/events the UI reads: fresh, observed orphan counted; no orphan when stale
+        let st = curfew.witness.status(o2.ledger.clone(), now2 + 5u64)
+        assert st.state == "fresh" && st.samples >= 2u64 && st.orphans >= 1u64
+        assert wz_has_event(curfew.witness.events(o2.ledger.clone()), "orphan-candidate".clone(), tail_pid, root_pid)
+        assert curfew.witness.status(o2.ledger.clone(), now2 + 500u64).state == "stale"
+
+        // cleanup the surviving child (own test process only)
+        let _ = try { std.sys.Process.kill(tail_pid.to_u64(), 15i32)?; true } catch { std.os.Errno { .. } => false }
+        std.time.sleep(std.time.millis(150i64))
+    }
+}

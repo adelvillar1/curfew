@@ -163,6 +163,11 @@ pub struct State {
     restore_result: str = ""
     restore_paths: Vec<str> = []
     restore_errors: Vec<str> = []
+    // Witness ledger read from the store (status for the rail/header, events
+    // for the Sessions ancestry panel). Read-only; no sample is fabricated.
+    witness: curfew.witness.WStatus = curfew.witness.WStatus {}
+    witness_events: Vec<curfew.witness.WEvent> = []
+    witness_dir: str = ""
     // QA harness flags (honored only when CURFEW_STORE and CURFEW_FIXTURES are both set)
     qa_mode: bool = false
     qa_select: Vec<str> = []

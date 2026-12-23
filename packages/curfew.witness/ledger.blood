@@ -120,7 +120,7 @@ pub fn lookup_seen(ledger: WLedger, pid: u32, command: str) -> Option<WSeen> {
 fn trim_roots(roots: Vec<WRoot>, cutoff: u64) -> Vec<WRoot> {
     let keep = Vec.new<WRoot>()
     for r in roots {
-        if r.alive || r.exited_at >= cutoff || r.last_seen >= cutoff { keep.push(r.clone()) }
+        if r.last_seen >= cutoff || r.exited_at >= cutoff { keep.push(r.clone()) }
     }
     let out = Vec.new<WRoot>()
     let n = keep.len()
@@ -157,7 +157,7 @@ fn trim_seen(seen: Vec<WSeen>, cutoff: u64) -> Vec<WSeen> {
         for i in 0..n {
             let s = seen[i]
             if used[i] { continue }
-            if !s.present && s.last_seen < cutoff { continue }
+            if s.last_seen < cutoff { continue }
             if !found { best = i; found = true; continue }
             let a = seen[i]
             let b = seen[best]

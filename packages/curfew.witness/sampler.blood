@@ -366,6 +366,14 @@ pub struct AppendOut {
     err: str = ""
 }
 
+/// True when appending `line_len` bytes to a file already holding `current_len`
+/// bytes would pass FILE_MAX_BYTES (a fresh file always accepts its first line).
+pub fn would_cap(current_len: u64, line_len: u64) -> bool {
+    if current_len == 0u64 { return false }
+    if current_len >= FILE_MAX_BYTES { return true }
+    line_len > FILE_MAX_BYTES - current_len
+}
+
 /// One JSONL line: append to the day file; stop at FILE_MAX_BYTES (the day file
 /// stays bounded) and create the witness directory when missing.
 pub fn append_line(dir: str, ts: u64, line: str) -> AppendOut needs { std.sys.Fs } {
@@ -383,7 +391,7 @@ pub fn append_line(dir: str, ts: u64, line: str) -> AppendOut needs { std.sys.Fs
         .Some(s) => { cur = s.len }
         .None => ()
     }
-    if cur > 0u64 && cur + line.len() > FILE_MAX_BYTES {
+    if would_cap(cur, line.len()) {
         out.capped = true
         out.bytes = cur
         return out

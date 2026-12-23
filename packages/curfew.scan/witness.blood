@@ -13,7 +13,7 @@ pub fn load_witness(home: str) -> curfew.witness.WLedger needs { std.sys.Fs } {
     curfew.witness.read_ledger(witness_dir_for(home.clone()))
 }
 
-fn root_present(procs: Vec<curfew.model.ProcFact>, root_pid: u32, root_cmd: str) -> bool {
+fn root_present(procs: [curfew.model.ProcFact], root_pid: u32, root_cmd: str) -> bool {
     for p in procs {
         if p.pid == root_pid {
             if root_cmd == "" { return true }
@@ -40,13 +40,13 @@ fn root_exit_time(ledger: curfew.witness.WLedger, root_pid: u32, root_start: str
 /// Fill witness evidence fields on each process from the ledger's observed
 /// entries. The root itself is live; a child is `witness_root_exited` only if
 /// its root pid is gone (or reused by another command).
-pub fn apply_witness(procs: Vec<curfew.model.ProcFact>, ledger: curfew.witness.WLedger) -> Vec<curfew.model.ProcFact> {
+pub fn apply_witness(procs: [curfew.model.ProcFact], ledger: curfew.witness.WLedger) -> Vec<curfew.model.ProcFact> {
     let out = Vec.new<curfew.model.ProcFact>()
     if ledger.seen.len() == 0u64 {
         for p in procs { out.push(p.clone()) }
         return out
     }
-    for p in procs.clone() {
+    for p in procs {
         let q = p.clone()
         match curfew.witness.lookup_seen(ledger.clone(), p.pid, p.command.clone()) {
             .Some(s) => {
@@ -57,7 +57,7 @@ pub fn apply_witness(procs: Vec<curfew.model.ProcFact>, ledger: curfew.witness.W
                 let rc = root_cmd_of(ledger.clone(), s.root_pid, s.root_start.clone())
                 q.witness_root_cmd = rc.clone()
                 if s.pid != s.root_pid {
-                    q.witness_root_exited = !root_present(procs.clone(), s.root_pid, rc.clone())
+                    q.witness_root_exited = !root_present(procs, s.root_pid, rc.clone())
                     if q.witness_root_exited {
                         q.witness_root_exited_at = root_exit_time(ledger.clone(), s.root_pid, s.root_start.clone())
                     }
