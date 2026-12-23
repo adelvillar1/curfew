@@ -940,3 +940,146 @@ Read-only check: no `~/Library/Application Support/Curfew/v2` store created; `sc
 - Exit-code precedence chosen: 5 > 4 > 2 > 3 > 1 > 6 > 0 (KI-40).
 
 No `curfew all`, no witness/packaging/UI/M5b, no mutations, no root/network/Jev, no contract/mockup edits.
+
+**M5a2 `curfew all` + sanitization — 2026-12-23 — base `2e175e0` (M5a1); code `eeef0c1`, tests/goldens `eb24a8d`, perf fix `3c41a02`; docs commit follows. Plan stays `status: active` (witness, packaging, M5b pending).**
+
+### 1. What shipped
+
+- `packages/curfew.model/sanitize.blood` (new): shared output sanitizer. UTF-8 decode; C0/DEL/invalid bytes → `\xNN`; C1, zero-width, bidi controls/isolates, LS/PS, BOM, soft hyphen, ALM, MVS, interlinear → `\uXXXX`; cap `SANITIZE_MAX_TEXT = 512` bytes with `...` at a char boundary (`std.text.floor_char_boundary`); idempotent; clean text unchanged.
+- `packages/curfew.model/all.blood` (new, pure): `parse_since` (duration `s|m|h|d|w` → `age_secs <= dur`, all-digits → `start_time >= epoch`; empty/`0`/`0s`/unknown unit/negative/word invalid), `parse_source_kind` (seven lowercase taxonomy kinds), `AllFilters`, `descends_from` (`--parent` = descendants directly or through others, loop-protected, recycled parent breaks the walk), `all_rows` (PID order; reuses `walk_chain`/`resolve_source`/`warnings_for`/`decide_process` — no new verdict/source rules), `all_summary` (`(Type, Name)` groups, count desc then type/name, sorted distinct command names), `all_forest` (roots = matched processes whose parent is not matched, depth cap 32), `all_short_rows`, `all_exit_code`, `all_rows_safe`/`sanitize_row`, and the four contract documents `AllDocProcesses`/`AllDocShort`/`AllDocSummary`/`AllDocTree` (`Processes` replaced by `Sources` or `Tree`).
+- `packages/curfew.cli/all.blood` (new): `render_list` (grouped by source kind, `[Verdict rule]`, warnings), `render_short`, `render_tree`, `render_summary(with_tree)`, `filters_note`, footer (`Processes` / `Warnings` lines).
+- `packages/curfew.cli/why.blood`: `safe`, `sanitize_why_report`, `sanitize_why_tree`, `sanitize_short_rows`, `sanitize_warnings_row`; every render function sanitizes at its boundary.
+- `packages/curfew.scan/why.blood`: `collect_light(version)`; `collect_why()` = `2.0.0-m5a1`, new `collect_all()` = `2.0.0-m5a2` (same light collector: ps snapshot, lsof, launchctl list/print, port facts, app records; **no disk walk**).
+- `packages/curfew.cli/main.blood`: flags `--listening --summary --source --since --parent` (validated: invalid/empty/missing value → exit 4), `run_all` + JSON/human dispatch, `emit_why` sanitizes before `std.json.encode`, `why`/`scan`/`sweep` reject all-only flags.
+- `packages/curfew.model/why.blood` (`verdict_name`) and `packages/curfew.model/process.blood` (`has_listening_port`) made `pub` (additive, no behaviour change).
+- Fixtures: `fixtures/all_contract_{processes,short,summary,tree}.golden` generated from the built binary (`--fixtures fixtures/why`; short golden with `--source shell --source ssh`); `fixtures/all/corpus_hostile.json` (ESC/C1/bidi/zero-width/DEL/newline/tab, 3000-byte command, 900-byte path, hostile launchd label and cwd).
+- Tests: `tests/all_tests.blood` (14), `tests/sanitize_tests.blood` (6).
+
+### 2. Verification (real output)
+
+```text
+$ ~/.blood/bin/blood check                             → ok: check
+$ ~/.blood/bin/blood test                              → ok listed=0 picked=96 executed=62 passed=96 failed=0 skipped=0 refused=0 cached=34
+$ ~/.blood/bin/blood test -k all                       → ok picked=20 executed=17 passed=20 failed=0 refused=0
+$ ~/.blood/bin/blood test -k sanitize                  → ok picked=6 executed=3 passed=6 failed=0 refused=0
+$ ~/.blood/bin/blood build curfew.main -o build/curfew → ok: built curfew.main -> build/curfew
+```
+76 → 96 tests (14 `all` + 6 sanitizer, the M5a1 76 all still green; no golden or fixture was regenerated — the four `why_contract_*.golden` files are byte-identical through the CLI sanitizer, pinned by a test).
+
+`curfew all` fixture exit-code matrix (`--fixtures fixtures/why` unless noted; real runs):
+
+```text
+all --parent 1000 --short                 exit 0  (3 matched: 1001,1002,1004; 0 warnings)
+all                                        exit 1  (18 matched of 18; 9 with warnings)
+all --parent 999999                        exit 2  "no process matches these filters" (0 matched of 18)
+all --json --parent 900                    exit 6  (1 matched: pid 901 unknown source, no warnings)
+all --json --fixtures /nonexistent         exit 5  "curfew all: cannot read fixture corpus (/nonexistent)"
+all --source bogus | --since 0 | --since 5x | --parent abc | --parent 0 | --since | --source
+  | --short --tree | --short --summary | foo | --dry-run → exit 4
+all --listening --short                    → 1 0 /sbin/launchd, 1001 node … (2 matched: socket-job port facts + plain listener)
+all --since 1h --short                     → 901, 1003, 1004 (age <= 3600 s)
+all --since 205 --short                    → 1020, 1030 (start_time >= 205)
+all --parent 1000 --short                  → 1001, 1002, 1004 (descendants, incl. grandchild 1004)
+all --source shell --source ssh --short    → 6 matched (OR)
+all --source ssh --warnings                → 920 only (AND)
+all --source init --warnings               → 900,1003,1010,1020,1030
+all --source shell --listening             → 1001 only (AND)
+all --warnings                             → 9 matched of 18
+all --source init --fixtures fixtures/why  → 5 matched (init group)
+all --fixtures fixtures/all/corpus_hostile.json --short:
+  2001  1  /bin/sh -c \x1b[31mred\x1b[0m\u009b2J\u202e\u200b\ufeff\x7ftail  ? (original parent exited)
+  2002  1  /usr/bin/python3 AAAA…(512 bytes)…  ? (original parent exited)
+  2003  1  /bin/echo line1\x0aline2\x09tabbed  ? (original parent exited)
+  2004  1  /opt/tools/pppp…(512 bytes)…  ? (original parent exited)
+  2005  1  /opt/tools/x \u2028sep\u2066iso\u2069\u061c  ? (original parent exited)
+```
+Exit 3 is fixture/unit-proven only (synthetic corpus with `parent_unreadable`, test `all exit codes: 0 clean, 1 warnings, 2 no matches, 3 permission, 6 unknown`); `why` exit matrix unchanged.
+
+### 3. JSON contract shapes (goldens)
+
+```text
+all --json                       → {CapturedAt, Hostname, Version, BootedAt, Total, Filters, Processes:[{PID,PPID,UID,Command,Exe,CWD,Source,SourceName,Warnings,Ports,AgeSecs,StartTime,Verdict,Rule,ParentExited,ParentUnreadable}], Errors, Notes}
+all --short --json               → same document, Processes:[{PID,Command,PPID,ParentExited}]
+all --summary --json             → Sources:[{Type,Name,Count,PIDs,WarningPIDs,Commands}] replaces Processes
+all --summary --tree --json      → Tree:[{PID,Command,Source,Warnings,Children}] replaces Processes
+all --tree --json                → the same Tree document (one builder)
+Filters = {Listening, Source:[kind...], Since:"<raw>", Parent:[u32...], Warnings}
+```
+Goldens: `fixtures/all_contract_processes.golden` (5,773 B, 18 rows), `all_contract_short.golden` (846 B, `--source shell --source ssh`, 6 rows, `"Source":["shell","ssh"]`), `all_contract_summary.golden` (1,152 B, `init 5 / shell 4 / cron 2 / ssh 2 / supervisor 2 / unknown 2 / launchd 1`), `all_contract_tree.golden` (2,221 B, one root pid 1 with 10 children, 1000→1001→1002→1004). Each golden is pinned with an encode→decode→encode round trip in `tests/all_tests.blood`. `Notes` carries the collector line plus `total: N matched of M process(es) scanned`.
+
+### 4. Live e2e on this Mac (built binary, no `--fixtures`, 786–795 processes)
+
+```text
+$ ./build/curfew all | head -3
+all: 787 process(es) matched of 787 — filters: none
+launchd · 479 process(es)
+  197  /usr/libexec/keybagd -t 15  [Keep proc.launchd_service]  warnings: root
+exit=1
+
+$ ./build/curfew all --summary             (exit 1; save: scratch/m5a2/live-summary.txt)
+all --summary: 786 process(es) matched of 786 — filters: none
+launchd · 479 process(es)
+  com.apple.AssetCacheLocatorService  2  AssetCacheLocatorService
+  com.apple.XprotectFramework.PluginService  2  XProtectPluginService  warnings: 1
+  …
+  unknown                         69  Firefox,Google,Hermes,Open,Opera,Python,Tern,deckcraft-cli,gridcraft-cli,kiri-forge,launchd,next-server,node,pdfcraft-cli,plugin-container,postgres:,rtadvd,systemstats,wordcraft-cli  warnings: 41
+Processes   : 786 matched of 786
+Warnings    : 489 process(es) with warnings (curfew all --warnings)
+# kind groups: launchd 479 · shell 23 · init 215 · unknown 69
+
+$ ./build/curfew all --summary --tree --json > scratch/m5a2/live-tree.json     exit 1, 160,348 bytes
+keys ['CapturedAt','Hostname','Version','BootedAt','Total','Filters','Tree','Errors','Notes']
+Total 786  roots 1  nodes 786  maxdepth 6  Errors 0
+root0: 1 /sbin/launchd unknown children 693
+Notes: ['collectors: why (process snapshot, lsof, launchctl list/print, port facts, app records; no disk walk)',
+        'total: 786 matched of 786 process(es) scanned']
+
+$ ./build/curfew all --listening --short      → 22 matched of 788 (ControlCenter 716, Tailscale IPNExtension 1063, kiri daemon 1115, gitea-runner 1117 …)  exit 1
+$ ./build/curfew all --source unknown --short → 71 rows (74 lines)         exit 1
+$ ./build/curfew all --source shell --source ssh --short → 24 matched      exit 1
+$ ./build/curfew all --since 30m --short      → 17 matched (biomesyncd 51711, spotlightknowledged 52614 …)  exit 1
+$ ./build/curfew all --parent 1 --short       → 793 rows                  exit 1
+$ ./build/curfew all --parent 1 --warnings --short → 495 rows             exit 1
+$ ./build/curfew all --warnings --short       → 498 rows (501 lines)      exit 1
+$ ./build/curfew all --source init --listening --short → 1 matched (Tailscale IPNExtension 1063; AND filter) exit 1
+$ ./build/curfew all --parent 999999          → 0 matched of 790, "no process matches these filters"        exit 2
+$ ./build/curfew all --json --fixtures fixtures/why --parent 900 → exit 6  (fixture)
+$ ./build/curfew all --source bogus|--since 0|--since 5x|--short --tree|--short --summary|--parent abc|--parent 0|--since|--source|foo|--dry-run → exit 4
+$ ./build/curfew all --fixtures /nonexistent --json → "curfew all: cannot read fixture corpus (/nonexistent)"  exit 5
+$ ./build/curfew why --pid 1 --summary → exit 4;  ./build/curfew scan --listening → exit 4
+```
+
+Timing (wall, warm, this Mac): `all --short` 0.40 s; `all --json` 0.34 / 0.35 / 0.36 s; `all --summary` 0.41 / 0.41 / 0.42 s (a first draft of `all_summary` rebuilt each group inside the ordering loop and took **16.03 s** — fixed in `3c41a02`, KI-43). JSON sizes: `all --json` 390,304 B; `all --short --json` 141,278 B; `all --summary --json` 69,191 B; `all --summary --tree --json` 160,348 B.
+
+Read-only check: no `~/Library/Application Support/Curfew/v2` created (`No such file or directory`); `scan-cache.json` untouched (`Dec 22 23:43`, 133,068 B); `git status --short` clean after commits; no mutation verb added.
+
+### 5. Tests (96 total; 20 new)
+
+- `tests/all_tests.blood` (14): source OR within a filter and AND across filters (source+listening, source+warnings); `--listening` (pid 1 socket-job facts + pid 1001); `--since` duration/epoch and every `parse_since` refusal (empty, blank, `0`, `0s`, `5x`, `-5m`, `soon`, `1w`, epoch); `--parent` descendants direct + through others, repeatable OR, parent never its own child, unknown pid = no matches; `--warnings` count == rows with warnings (9); rows in PID order with source/name/warnings/verdict/rule (910 launchd `proc.launchd_service`, 1010 ClearNow `proc.orphan_clear`, 1001 `proc.session_owned` + port 4242) and short rows PPID/ParentExited; summary reconciliation (ΣCount == rows, PIDs unique/complete, WarningPIDs == warned rows, init group 5 with sorted commands, largest first); tree forest (single root, 10 children, 1000→1001→1002→1004, filtered re-root at 1001); summary+tree doc equality and node sources; exit matrix 0/1/2/3/6 + partial run = 1; four golden tests with round trips.
+- `tests/sanitize_tests.blood` (6): C0/DEL/C1 escaped and nothing raw; zero-width/bidi/LS/BOM/ALM escaped; clean UTF-8 passthrough + idempotence + 4000-char cap (512, ends `...`, `sanitize_max` 16); hostile why terminal+JSON safe with PID intact; hostile all rows/groups/docs capped, escaped, PID column intact, no raw control in any of the four documents; the four `why` goldens byte-identical through the CLI sanitizer.
+- No existing test changed; `why_contract_*` goldens unchanged; `tests/helpers.blood` unchanged.
+
+### 6. Decisions taken (from the M5a2 brief)
+
+1. `--parent PID` matches **descendants, direct or through others** (witr `--parent` wording: "started by these pids, directly or through others"); the parent itself never matches; a recycled parent breaks the walk.
+2. `--since`: all digits = epoch (`start_time >= epoch`); digits + `s|m|h|d|w` = duration (`age_secs <= dur`); `0`, `0s`, unknown unit, negative, empty or a word → exit 4 (never match-all).
+3. `--summary` groups by resolved source `(Type, Name)` — one entry per source (launchd = job label, shell = shell name, ssh/cron/init/unknown = kind name), count desc then type/name; human output nests them under kind headers (`launchd · 479 process(es)`).
+4. `Tree` is one shape for `--tree` and `--summary --tree`: forest of matched processes, node `{PID, Command, Source, Warnings, Children}`, roots = matched processes whose parent is not matched; human `--summary --tree` = summary block then the same forest; `--short` + `--tree`/`--summary` → exit 4.
+5. Exit precedence for `all`: **5 internal > 4 invalid > 2 no matches > 3 permission > 1 warnings/partial > 6 all-unknown > 0** (`why` unchanged).
+6. `Total` = matched rows; `--short --json` uses `Processes` with `{PID, Command, PPID, ParentExited}` elements; `AllProcessRow` adds `ParentExited`/`ParentUnreadable` and `AllDoc*` `Notes` ends with `total: N matched of M process(es) scanned`.
+
+### 7. Gaps / KIs
+
+- KI-39 → resolved for `why` + `all` (shared sanitizer, terminal + JSON); residuals in **KI-42** (explicit hidden-char list, byte cap not column width, raw non-ASCII kept).
+- KI-40 → `all` precedence added (above); `why` precedence unchanged.
+- KI-37 → `all` edge semantics recorded (`--source` exact lowercase, no comma lists, `--summary --tree` allowed, cross-verb flag rejection).
+- **KI-41:** `all` is a subset of witr's surface (no positional name filter, no comma-separated repeatables, no `--user/--pid/--port/--file/--exact`); `--summary` prints one row per launchd label (~480 rows / 69 KB on this Mac), no cap or paging.
+- **KI-43:** no shared memoized snapshot with `scan`/`why`; chains walked twice per row; the `all_summary` O(keys²·rows) draft (16.0 s) fixed to 0.41 s in `3c41a02`.
+- No witness/packaging/UI/M5b, no mutations, no root/network/Jev, no secrets, no contract/mockup edits (only golden fixtures, KI rows and this Evidence).
+- Files: new `packages/curfew.model/{sanitize,all}.blood`, `packages/curfew.cli/all.blood`, `tests/all_tests.blood`, `fixtures/all_contract_{processes,short,summary,tree}.golden`, `fixtures/all/corpus_hostile.json`; changed `packages/curfew.model/{why,process}.blood` (visibility only), `packages/curfew.scan/why.blood`, `packages/curfew.cli/{why,main}.blood`, `tests/sanitize_tests.blood`, `docs/known-issues.md`. Scratch: `~/.hermes/profiles/builder/cache/scratch/m5a2/{gen_hostile.py,inspect_tree.py,live-summary.txt,live-tree.json}`.
+
+### 8. Deviations from the M5a2 brief
+
+- `--tree` (without `--summary`) emits the `Tree` document; the brief/spec listed `Tree` only under `--summary --tree`, so both share one shape (decision 4).
+- Exit code 3 cannot be produced live on this Mac so far (no matched chain with an unreadable parent in the sample runs); it is pinned by a synthetic-corpus test.
+- `all` adds fields beyond the spec's minimum (`AllProcessRow` has 16 fields), additive per §7.2.1.
