@@ -1179,3 +1179,35 @@ Blood 0.0.19 `std.sys.run_argvs` / `run_batch` return empty stdout/stderr with s
 Reviewer positive: KI-50 fix complete at API level (no run_argvs consumers remain); post-fix coverage claims substantiate (1,452 items/799 procs/37 ports/106 ids/27 dates/git+launchd metadata restored); 101 tests/golden/exit matrix reproduce; read-only discipline verified (no v2 store).
 
 **M6 fix scope (plan reopened):** KI-57 mdls correctness (FIRST), KI-60/61 hardening, post-fix timing + first-paint measurement or host-conditional C1 amendment, UI text/legend/clip fixes, missing paper/1024 captures with provenance, then re-review. Plan remains `active` until those land and reviewer confirms.
+
+**M6a fix — 2026-12-23 — commits `a111301` (mdls), `f8a8382` (KI-60/61); base `09c1358`; docs/Evidence commit follows. Plan stays `status: active` (M6b UI/captures + re-review pending).**
+
+### 1. KI-57 mdls misattribution — FIXED and verified on the real Mac
+
+- **Reproduced first:** `/Applications/Superconductor.app` is a dangling symlink; mdls aborts its argv there (batch2 of 40 args → 1 entry + `could not find`), so 40+1+28=69 entries aligned to 108 apps. Before fix vs per-path mdls: **match=76, mismatch=32** (Chess/Clock/App Store had dates while per-path mdls is `(null)`; Tailscale/Uncode/ZCode/Curfew null while per-path has a date); nulls note said 42.
+- **Fix (`a111301`):** `MdlsBatch/MdlsAlign/align_mdls_batches` in `scan/parse.blood` length-checks each batch against its arg count; a shortfall marks trailing paths unassigned and re-queries them (global indices, as a batch), an overrun distrusts the whole batch, no positional concatenation across shortfall. `apps.blood` carries each batch's path list, emits named errors/notes, re-queries per path, counts every no-date app and unreadable ones. 2 regression tests in `tests/collector_tests.blood` (shortfall never shifts onto later batches; aligned/unreadable/overrun).
+- **After fix:** **match=108, mismatch=0** (date=41, null=67), 1 unreadable bundle (Superconductor) with named notes/errors (`mdls: batch aborted after 1 of 40 … 39 unassigned; re-queried per path`; `67 app bundle(s) have no Spotlight last-used date (1 unreadable by mdls; …)`). Verifier: `~/.hermes/profiles/builder/cache/scratch/m6a/verify_mdls_perpath.py` (one per-path `/usr/bin/mdls -name kMDItemLastUsedDate` per bundle). C9's mdls guarantee demonstrable.
+
+### 2. KI-60 / KI-61 hardening — FIXED (`f8a8382`)
+
+- `protected_base_reason(exe, command)` shared with `protected_process_reason`; `exec/reap.blood` builds `Ident.exe` from `ps -o comm=`, and `enrich_reap`/`terminate` refuse a protected base/system path against the live identity before signalling (`refused:protected-process:tmux`). Test: live tmux-named symlink to `/bin/sleep` refused by both enrich and a hand-built terminate entry (process stays alive).
+- `reap_guard` missing ppid is now fail-closed (`.None => false`; ppid 1 / parent_exited still pass). 105 tests total (101 + 4).
+
+### 3. KI-58 timing — measured, cold still over gate on this host
+
+`~/.hermes/profiles/builder/cache/scratch/m6a/timing.py` → `timing.json` (post-fix build):
+```
+cold 1: wall 10.29 s  loadavg 1.68 2.01 1.91  phases roots 219 / collectors 1395 / walk 9636 / post 329 ms; total 10184 ms
+cold 2: wall 10.22 s  loadavg 3.01 2.28 2.01  phases roots 230 / collectors 1507 / walk 9652 / post 328 ms; total 10210 ms
+cold 3: wall 10.19 s  loadavg 3.09 2.32 2.03  phases roots 226 / collectors 1462 / walk 9623 / post 328 ms; total 10177 ms
+warm:   wall  1.65 s  loadavg 3.25 2.38 2.05  phases roots 230 / collectors 1096 / walk 1098 / post 306 ms; total 1634 ms
+```
+mdls re-query costs nothing measurable (collectors 1.40–1.51 s); cold is dominated by disk walk (9.6 s, 734 roots, 2,124 hard-link dups) and remains 10.19–10.29 s (>10 s) on this host. **No contract edit made**; host-conditional C1/KI-6 decision left to owner/planner. Spec §8 app first-paint `<300 ms` not measured (pyobjc/Quartz absent; no clean poll route in budget) — recorded as open.
+
+### 4. Docs updated
+
+`FUNCTIONAL-SPECIFICATIONS.md` (67 of 108 no date / 1 unreadable; batch length-check/requery) and `TECHNICAL-DOCUMENTATION.md` (mdls shortfall/requery rule). KI-57/60/61 updates filed; KI-58 numbers updated.
+
+### 5. Remaining M6b
+
+KI-59: UI text/legend/clip fixes (KI-51 `Available in M4`, KI-52 dashed legend vs rust ring, paper-1024 `0 helpers` card-bottom clip), 12 missing captures (paper × six non-Overview; 1024×768 × six non-Overview) with fixture provenance + vision reads, first-paint measurement if a route exists, cold timing retry if host quiet; then re-review.

@@ -283,9 +283,11 @@ pure functions (`parse.blood`).
   outside `~/.hermes`).
 - **Apps (`apps.blood`)**: `/Applications`, `~/Applications`, `/Applications/Utilities`,
   `/System/Applications`; `plutil` bundle metadata; batched `mdls -name kMDItemLastUsedDate`
-  (null → `last_used: null`); residue map by bundle id (`certain`) and display name
-  (name-only) with existence checks; bundle/residue bytes through the same walker pool;
-  running pids; system/package-manager/protected classification.
+  with per-batch length checks — a shortfall (mdls aborts on a missing path) marks trailing
+  paths unassigned, re-queries them per path, and emits named notes/errors (KI-57; every app
+  verified against per-path mdls); null → `last_used: null`; residue map by bundle id
+  (`certain`) and display name (name-only) with existence checks; bundle/residue bytes through
+  the same walker pool; running pids; system/package-manager/protected classification.
 - **Witness bridge (`curfew.scan/witness.blood`)**: loads `<store>/witness/ledger.json` and
   applies `Observed` evidence (root exited + surviving child) to the corpus; a process with
   no witness/log evidence stays `Inferred`/`Unknown`; the omp worker daemon stays Review.

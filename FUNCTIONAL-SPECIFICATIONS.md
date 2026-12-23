@@ -188,7 +188,7 @@ Eligibility order:
 4. Any running pid whose executable/command is under the bundle → `Running` ("Running — quit first").
 5. Else `Normal` (`Uninstallable`).
 
-Last-used date comes from Spotlight `kMDItemLastUsedDate` via batched `mdls`. A null date (or zero) is shown as **Never**, never guessed. On this Mac ~42 of 107 apps had no date (Never).
+Last-used date comes from Spotlight `kMDItemLastUsedDate` via batched `mdls`, length-checked per batch against its arg count (a shortfall re-queries trailing paths per path; KI-57). A null date (or zero) is shown as **Never**, never guessed. On this Mac 67 of 108 apps had no date (Never; 1 unreadable by mdls), and every app matched a per-path mdls check.
 
 Residue map (existing paths only): `~/Library/Application Support/<name|id>`, `~/Library/Caches/<id|name>`, `~/Library/Preferences/<id>.plist`, `~/Library/Saved Application State/<id>.savedState`, `~/Library/LaunchAgents/<id>.plist`, `~/Library/Logs/<name>`, `~/Library/Containers/<id>`, `~/Library/Group Containers/*<id>*`, `~/Library/HTTPStorages/<id>`, `~/Library/WebKit/<id>`, `~/Library/Application Scripts/<id>`, `~/Library/Cookies/<id>.binarycookies`. Matches by bundle id (or exact) are `certain: true`; name-only matches are `certain: false` ("possible residue"). The UI "Total" shows bundle + **all** residue; the uninstall plan moves the bundle + **certain** residue only, and lists name-only residue as a note (never counted in the plan total).
 
