@@ -1,5 +1,5 @@
 ---
-status: completed
+status: active
 created: 2026-12-22
 updated: 2026-12-23
 slug: curfew-rewrite
@@ -1169,3 +1169,13 @@ Blood 0.0.19 `std.sys.run_argvs` / `run_batch` return empty stdout/stderr with s
 | C12 model-fit guardrail | PASS | grep no Jev/network runtime; shadow absent/off; rules authority; temp precedence pinned; KI-50 fixed rules data only |
 
 **Reviewer gate:** next — criteria matrix + severity findings against this plan; all KIs remain in `docs/known-issues.md` (KI-50 fixed; KI-1/3/5/10/15/17/20/21/39/44/45/48 resolved/updated; open: KI-6/7/9/11/12/13/14/16/18/19/46/47/49/51–56). No real-machine mutation was run.
+
+**Reviewer verdict (2026-12-23): REOPEN — plan status set back to `active`.** Reviewer matrix: C0/C2/C3/C5/C6/C12 PASS; C7/C8/C10/C11 PASS-with-KI; **C9 PARTIAL**; **C1 FAIL/not demonstrated**; **C4 PARTIAL**. Reproducible blockers:
+1. **HIGH — KI-57:** mdls batch abort misattributes Spotlight dates. `parse_mdls_dates` assumes one line per path; mdls aborts on `/Applications/Superconductor.app` emitting `"<arg>: could not find <path>."`; batches concatenate 40+1+28 = 69 entries aligned to apps 0..68, so batch-3 dates attach to apps 41..68 (proof: Chess/Clock show dates while single-path mdls says `(null)`; ~39 apps unassigned; nulls note undercount 42 vs 81). Fix batch abort detection + length checks/per-path queries; re-verify every app last_used vs per-path mdls.
+2. **MEDIUM — KI-58:** C1 `<10 s` gate not demonstrated on final code: post-KI-50 measurements 10.24 s and 10.07 s wall (pre-fix 9.2–9.8 s quiet cannot be cited); spec §8 first-paint `<300 ms` never measured.
+3. **MEDIUM — KI-59:** C4 capture matrix incomplete (paper × six non-Overview views; 1024×768 × non-Overview never captured); `m3b-paper-1024` has real clipped text (`0 helpers` under Hermes/omp at session-trees card bottom); capture is fixture-data-driven (provenance unstated); KI-51 (stale `Available in M4` text) and KI-52 (dashed-parent-gone legend vs rust ring) confirmed.
+4. **LOW — KI-60:** exec `terminate`/`enrich_reap` does not re-check protected bases (sudo/tmux/terminal) at signal time; model guard only (defense-in-depth; unreachable via shipped pipeline).
+5. **LOW — KI-61:** `reap_guard` treats missing ppid as parent-gone (`.None => true`); unreachable via process_evidence; make fail-closed.
+Reviewer positive: KI-50 fix complete at API level (no run_argvs consumers remain); post-fix coverage claims substantiate (1,452 items/799 procs/37 ports/106 ids/27 dates/git+launchd metadata restored); 101 tests/golden/exit matrix reproduce; read-only discipline verified (no v2 store).
+
+**M6 fix scope (plan reopened):** KI-57 mdls correctness (FIRST), KI-60/61 hardening, post-fix timing + first-paint measurement or host-conditional C1 amendment, UI text/legend/clip fixes, missing paper/1024 captures with provenance, then re-review. Plan remains `active` until those land and reviewer confirms.
