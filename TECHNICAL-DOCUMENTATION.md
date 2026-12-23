@@ -8,14 +8,18 @@ sweep (reap / reclaim / quarantine / uninstall) or restore what was quarantined,
 append-only journal.
 
 Nothing in this document is projected behaviour: every statement is read from the tree at
-`5b98265` or from the Evidence recorded in `docs/plans/2026-12-22-curfew-rewrite.md`. Where
-a number is host-dependent (timings, permission-denied counts) it is labelled as measured
-on the owner's Mac.
+`b1dbb22` (Curfew 2.0.0 + N5a) or from the Evidence recorded in
+`docs/plans/2026-12-22-curfew-rewrite.md` (M0–M5b2a) and
+`docs/plans/2026-12-23-startup-mcp-visibility.md` (N0–N4, N5a). Where a number is
+host-dependent (timings, permission-denied counts, startup/MCP item counts) it is labelled
+as measured on the owner's Mac.
 
 Related documents: `docs/plans/2026-12-22-curfew-rewrite-spec.md` (product/rules/data
 model/architecture/UI spec), `docs/plans/2026-12-22-curfew-rewrite-model-fit.md`
 (model-fit, rules-are-authority decision), `docs/plans/2026-12-22-curfew-rewrite.md`
-(plan + Evidence), `docs/features/agent-residue.md` (feature page),
+(plan + Evidence), `docs/plans/2026-12-23-startup-mcp-visibility.md` (Startup/MCP plan +
+Evidence), `docs/plans/2026-12-23-memory-relief.md` (queued Memory plan — **not built**),
+`docs/features/agent-residue.md` and `docs/features/startup-mcp.md` (feature pages),
 `DESIGN.md` (visual/UX system), `FUNCTIONAL-SPECIFICATIONS.md` (behavior),
 `docs/known-issues.md` (KI ledger), `README.md` (quick start).
 
@@ -85,6 +89,13 @@ packages/
     all.blood            all filters, rows, summary groups, forest, exit code, AllDoc* documents
     sanitize.blood       shared output sanitizer (sanitize_text/sanitize_max)
     text.blood           path/text helpers
+    startup.blood        StartupDoc/StartupItem/StartupFact/StartupBTM, startup_state/trigger/
+                         target_ok/redact_arg, verdict precedence + rules, startup_doc,
+                         startup_view_indices, parse_startup_filter, startup_exit_code
+    mcp.blood            McpDoc/McpServerEntry/McpHarnessUse/McpCapture, config entry model,
+                         canonical grouping, match, attribution, status precedence, mcp_doc,
+                         mcp_view_indices, parse_mcp_filter, mcp_exit_code, mcp_redact_arg
+    palette.blood        9-item nav order + ⌘K entries (Startup, MCP included)
   curfew.scan/           read-only collectors + why/witness bridge
     exec.blood           absolute-path tool runner, run_tools_batch, clock helpers, num parsers
     parse.blood          pure parsers (ps, lsof, launchctl list/print, sysctl boottime, mdls,
@@ -102,6 +113,16 @@ packages/
                          collect_why_store/collect_all_store (--store witness dir)
     scan.blood           collect()/collect_store() orchestration, phase overlap, notes/timings,
                          incomplete reasons, store override (KI-47)
+    startup.blood        collect_startup/collect_startup_fixture: plutil + launchctl list/
+                         print-disabled/print + System Events login items, bounded batches
+                         (PRINT_CAP 140), script-target resolution, Apple-hidden filter;
+                         sfltool never invoked
+    mcp.blood            collect_mcp/collect_mcp_inputs/collect_mcp_fixture: one ps +
+                         launchctl list snapshot, MCP process match, ancestry, launchd owner;
+                         collect_mcp_fixture_home + mcp_configs_live_with_exists for QA
+    mcp_edit.blood       format adapters (read-only parse helpers): Hermes YAML, Codex TOML,
+                         OpenCode/Claude/omp/ZCode JSON entry removal + validation; DSH has
+                         no adapter
   curfew.exec/           plan -> journal -> act -> verify -> outcome, restore
     plan.blood           PlanEntry/Plan, default selection, explicit --id/--app planning
     journal.blood        journal.jsonl store paths, load/append/unresolved/balanced
@@ -112,27 +133,58 @@ packages/
     driver.blood         enrich_plan, summarize, human descriptions
     storeview.blood      quarantine listing for the Restore UI
     util.blood
+    startup_actions.blood  StartupActionDoc, startup_plan/startup_apply, startup_restore_plan/
+                           apply, startup_preview_from_item (pure N4 fixture preview), guard
+                           matrix, launchctl/osascript runners (StartupTools), journal
+                           actions Disable/Enable/Quarantine/LoginRemove/Restore with entry
+                           ids startup:<verb>:<target> and startup:restore:<qid>, exit mapping
+    mcp_actions.blood      McpActionDoc, mcp_uninstall_plan/apply, mcp_restore_plan/apply,
+                           config quarantine (0600 files / 0700 dirs), install-dir boundary,
+                           PID identity + SIGTERM runner (McpTools), journal actions
+                           McpUninstall/McpRestore, exit mapping
   curfew.witness/        rolling ancestry sampler + ledger (pure ledger logic)
     types.blood          WProc/WSample/WRoot/WSeen/WLedger/WEvent/WStatus, caps/retention
     parse.blood          sample parsers / state parsers for sampler
     ledger.blood         pure ledger state machine (step, events, status, trim)
     sampler.blood        one read-only tick, JSONL append, ledger write, prune, run_loop
   curfew.cli/            CLI + JSON contract
-    main.blood           arg parsing, verb dispatch, scan/sweep/restore/why/all/witness, __walk
+    main.blood           arg parsing, verb dispatch, scan/sweep/restore/why/all/witness,
+                         startup/mcp dispatch, __walk, --help/-h (usage, exit 0)
     why.blood            why text/JSON renderers (sanitized)
     all.blood            all text renderers (sanitized)
     apps.blood           `curfew apps` table renderer (fmt_bytes, render_apps)
+    startup.blood        startup inventory renderer (render_startup) + startup action doc
+                         renderer (render_startup_action)
+    mcp.blood            mcp inventory renderer (render_mcp) — read-only, no actions
+    mcp_actions.blood    mcp uninstall/restore doc renderer (render_mcp_action, numbered plan
+                         steps, no shell block)
     fixtures.blood       --fixtures loader
-  curfew.app/            native pkg/ui app (7 views, detail inspectors, previews)
-    tokens.blood, prep.blood, widgets.blood, state.blood, draw.blood, views.blood, views2.blood,
+  curfew.app/            native pkg/ui app (9 views, detail inspectors, previews)
+    tokens.blood         Pal/pal(paper) night+paper, numer()/plural(), fmt_* helpers
+    prep.blood           digest, buckets, copy helpers, witness_rail_sub
+    widgets.blood        chips, buttons, checkbox, treemap/tile_at (short-tile verdict fold),
+                         dot, btn, hairline, canvas tree
+    state.blood          State, update, Startup/MCP modal state + plan requests, QA flags
+    draw.blood           shell/rail (9 nav)/topbar/banners/palette/uninstall/restore overlays
+    views.blood          Overview, Processes, Ports
+    views2.blood         Disk, Sessions, Apps, Sweep
+    views3.blood         Startup, MCP views + inspectors, info_box, startup_state_cell
+    modals.blood         Startup action modal + MCP uninstall modal (plan/refusal, scrolling
+                         body with pinned footer, row-estimate scroll hint)
+    load.blood           QA fixture loaders (fixtures/startup, fixtures/mcp, QA MCP home),
+                         Startup/MCP plan requests and apply calls
     main.blood
 scripts/
   package-app.sh         build + assemble + ad-hoc sign + --install
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (51,151 B)
   make-icon.py           reproducible icon generator
-tests/                   13 *_tests.blood files, 101 tests total
-fixtures/                corpora + goldens (scan, why, all, hostile)
+tests/                   22 *.blood files (19 test modules + all_tests.blood, helpers.blood,
+                         package.blood), 189 tests total (rules, disk, apps, collector, exec,
+                         mcp, mcp_exec, startup, startup_exec, startup_mcp_view, palette,
+                         action_golden, property, lifecycle, why, all, sanitize, witness,
+                         golden) + cli_failure_e2e.py
+fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, action docs)
 docs/                    plans/, features/, known-issues.md
 spike/                   M0 probes (reference only, own workspace)
 ```
@@ -339,6 +391,58 @@ pure functions (`parse.blood`).
 Incomplete scans: any collector error yields `scan: "incomplete"`, `Errors` and a Notes
 line `incomplete reason: <collector>: ...`; the CLI exit code becomes 1.
 
+### 4.1 Startup collector (`curfew.scan/startup.blood`, N0)
+
+- **One bounded pass** (`capture: 248 ms` measured on the owner's Mac, N0 Evidence):
+  `/bin/launchctl list` + `print-disabled` (+ `print gui/<uid>/<label>` for up to
+  `PRINT_CAP` 140 labels), one batched `/usr/bin/plutil -convert json` for every plist,
+  `/bin/ps`, `/usr/sbin/lsof -iTCP -sTCP:LISTEN`, `/usr/bin/osascript` for System Events
+  login items. Every subprocess is `std.sys.timeout`-bounded; any failure becomes a collector
+  error or a per-item note, never a panic.
+- **Roots:** `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`
+  (`StartupRoots` lets tests point `/Library`/`/System` at a TempDir; production uses the
+  real paths). Labels in `launchctl list` with no local plist become `unregistered`;
+  `com.apple.*` / `application.com.apple.*` labels with no local plist are counted as
+  Apple-hidden and never shown.
+- **Program-target resolution** (`startup_target_ok`): resolves `ProgramArguments[0]` plus
+  the script target behind `/bin/bash`, `zsh -lc`, `/usr/bin/osascript -l JavaScript -e …`,
+  `node`, `python3`; inline `-e`/`-c` payloads are display-redacted (`…(N bytes redacted)`).
+- **`sfltool` is never invoked.** No source file names the binary except the BTM note text
+  (`BTM.Available=false`, `BTM.SettingsURL=x-apple.systempreferences:com.apple.LoginItems-Settings.extension`);
+  the test `startup safety: no sfltool command in startup sources` asserts the collector and
+  action sources never spell it. Live counts on the owner's Mac (2026-12-23): 34 user
+  agents (32 plists + 2 strays), 7 `/Library/LaunchAgents`, 11 `/Library/LaunchDaemons`,
+  8 login items, 19 unregistered, 912 Apple hidden.
+- **Redaction:** `startup_redact_arg` masks values of secret-looking args; `EnvironmentVariables`
+  are never read or emitted (KI-75 notes it is over-eager on `--author`).
+
+### 4.2 MCP collector + config adapters (`curfew.scan/mcp.blood`, `mcp_edit.blood`, N2/N3)
+
+- **Process side:** one `/bin/ps` + `/bin/launchctl list` snapshot (`capture: 30 ms` measured,
+  N2 Evidence); `mcp_match_process` matches MCP argv/executable (subcommand `mcp`,
+  `mcp_server.py`, `*mcp*.mjs`, `daemon-cli.mjs mcp`, `--od-mcp-managed`, or an exact config
+  command/args) and rejects noise tokens (shell wrappers, Curfew's own `mcp` verb, browser
+  `webmcp`, crashpad annotations, `tail …/mcp.log`). Parent ancestry is walked from the ps
+  snapshot to attribute observed harnesses and launchd/app owners.
+- **Config readers (read-only):** Hermes `~/.hermes/config.yaml` (`mcp_servers`), Codex
+  `~/.codex/config.toml` (`[mcp_servers.*]`), OpenCode `~/.config/opencode/opencode.json`
+  (`mcp`), Claude `~/.claude.json`/`~/.claude/settings.json`/project `.mcp.json`, omp
+  `~/.omp/agent/mcp.json`, ZCode `~/.zcode/cli/config.json`; DSH has no parseable MCP
+  config (`~/.dsh/profiles/*/package.json` plugin manifests + `cordis.yml`) and stays
+  read-only/manual. Files are read with a 2 MiB bounded read (`read_regular_bounded`).
+- **Redaction:** emitted fields are name, transport, command path, `mcp_redact_arg`-redacted
+  args, URL **host only**, enabled. `env`/`env_vars`/API keys/`bearer_token_env_var`/URL
+  queries never leave the adapter; a malformed JSON file yields `error: "malformed"` with no
+  raw bytes. The fixture corpus carries synthetic `FAKE-*` secrets and the golden contains
+  zero of them; `/tmp/n2-verify-live.json` grepped 0 for each secret token.
+- **Edit adapters (`mcp_edit.blood`, N3):** `mcp_edit_remove(harness, text, name)` removes only
+  the named entry (Hermes YAML entry + its `env:` block; Codex TOML `[mcp_servers.<name>]`
+  plus nested `[mcp_servers.<name>.env]`; JSON members in Claude/omp/ZCode/OpenCode) and
+  `mcp_edit_validate` re-parses the result and proves the entry is gone while unrelated keys,
+  comments and indentation survive. Fail-closed: inline-flow YAML, multi-line TOML strings,
+  `\uXXXX`-escaped JSON keys and DSH all return `ok:false` / `refused:edit-unsupported`
+  (KI-80). The adapters contain no write/rename/remove calls — the exec layer does the write.
+
 ## 5. Execution core (`curfew.exec`)
 
 - **Store layout**: `~/Library/Application Support/Curfew/v2/`
@@ -398,6 +502,65 @@ line `incomplete reason: <collector>: ...`; the CLI exit code becomes 1.
   covered by unit/property tests (`tests/exec_tests.blood`,
   `tests/exec_property_tests.blood`).
 
+### 5.1 Startup actions (`curfew.exec/startup_actions.blood`, N1)
+
+- **Doc:** `StartupActionDoc` (see §7.1) built by `startup_plan` (live: reads the plist through
+  `StartupTools`, populates kind/scope/state/runs/last exit) or `startup_preview_from_item`
+  (N4 pure fixture preview: same guards and command builder, no plist read, no tool, no
+  journal). `startup_apply` = guards → journal intent → act → verify → journal outcome;
+  `startup_restore_plan/apply` handles quarantine restore by qid or `startup:restore:<qid>`.
+- **Runners:** `StartupTools` is a provided interface (`/bin/launchctl`, `/usr/bin/osascript`,
+  `/bin/ps` reads) so tests inject `SimStartupTools` (TempDir only; no real launchctl or
+  System Events call is possible in the suite). `StartupRoots` points `/Library`/`/System` at
+  a TempDir.
+- **Journal:** intents/outcomes with `action` ∈ `Disable|Enable|Quarantine|LoginRemove|Restore`,
+  entry ids `startup:<verb>:<target>` and `startup:restore:<qid>`; the plan JSON is embedded in
+  the record (`journal.blood`). Unreadable journal → `journal-unreadable`, nothing mutated.
+  No crash-intent replay (KI-73).
+- **Quarantine:** `<store>/quarantine/<date>/<qid>/payload/0_<basename>` + `manifest.json` +
+  `startup.json` (restore decision: optional bootstrap, old facts); bytes and POSIX mode
+  preserved on the same volume (KI-72); metadata files are not 0600 (KI-74). `remove_tree_no_follow`
+  is never used on a plist.
+- **Guards/refusals:** uid 0, self/ancestor, Apple, Hermes, `/Library` admin, unregistered,
+  not found, symlink/`..` path escape, plist parse error, label mismatch, invalid label,
+  invalid login name, wrong kind, Apple-event denied (list or delete), `--dry-run --yes`,
+  `--fixtures` on an action. A failed bootout/bootstrap rolls back the paired command and
+  records `verified=false`.
+
+### 5.2 MCP uninstall / restore (`curfew.exec/mcp_actions.blood`, N3)
+
+- **Doc:** `McpActionDoc` (`mcp_uninstall_plan` / `mcp_uninstall_apply`, `mcp_restore_plan` /
+  `mcp_restore_apply`). Selection: `--from <harness>` (repeatable) / `--all` over the harnesses
+  that reference the server (config ∪ observed), `--stop` for the Orphaned case; a shared
+  server with no selector refuses `refused:select-harness`.
+- **Run order (uninstall):** guards → journal intent → whole-file config backup (0600) into
+  `<store>/mcp-quarantine/<date>/<qid>/configs/<idx>_<basename>` (0700 dirs) → `mcp.json` meta
+  → optional install-dir move (`install/<name>`) → per-config edit via `mcp_edit_remove` +
+  `mcp_edit_validate` + atomic replace (rollback of already-edited configs on failure) →
+  per-pid `/bin/ps -ww -o command= -p <pid>` identity check then `/bin/kill -TERM <pid>` →
+  poll up to 10 × 500 ms → journal outcome (`uninstalled`, `partial:still-running`,
+  `partial:pid-identity`, `partial:kill-failed`, `failed:config-edit`). No `-KILL`/`-9` and no
+  `Process.kill` exists in the layer (asserted by a source-grep test); no harness restart.
+- **Quarantine layout** (deliberately separate from the sweep `quarantine/` tree):
+  `<store>/mcp-quarantine/<date>/<qid>/{configs/0_<basename>, install/<name>, mcp.json, restored}`.
+  `curfew restore <qid>` (sweep) therefore cannot pick up an MCP entry. Journal actions are
+  `McpUninstall` / `McpRestore`, entry ids `mcp:uninstall:<qid>` / `mcp:restore:<qid>`
+  (restore accepts the bare or prefixed id). An orphan `--stop` writes no quarantine and no
+  qid; restore then reports `failed:missing-quarantine` (exit 5).
+- **Install-dir boundary:** only `~/.local/share/<tool>/<version>` where `<version>` contains a
+  digit and only `[A-Za-z0-9._-]`, is a real directory (lstat Dir, `resolve_live` identical),
+  and the command path continues below it; everything else is a warning-level skip; only
+  symlinked/`..` candidates refuse `refused:path-escape`, and only with
+  `--quarantine-install`.
+- **Restore:** `mcp_restore_prepare` verifies every live config's hash equals the recorded
+  post-uninstall hash **before** writing anything (`refused:config-changed`, atomic), restores
+  bytes + original mode, moves the install dir back, writes `restored` + `RestoredAt`; a second
+  restore is `already-restored`. Marker write failure after a successful restore is not
+  resumable (KI-79).
+- **Backups can contain secrets** (whole-file copies, mode 0600, 0700 dir) and are never
+  printed or serialized into the doc/journal; a test greps doc JSON, plan JSON, journal text,
+  `mcp.json` and rendered text for the synthetic secrets (0 matches).
+
 ## 6. Witness (`curfew.witness`)
 
 A read-only rolling ancestry sampler. One tick runs a `ps` snapshot, `launchctl list`,
@@ -454,7 +617,26 @@ Flag validation is strict: cross-verb flags, empty values, unknown verbs, `--dry
 `scan` cannot start a file or pid query; `why`/`all`/`apps`/`witness` reject mutation flags.
 `--store DIR` is accepted by `witness`/`sweep`/`restore` and by `scan`/`why`/`all`/`apps`
 (KI-47): the read verbs take the witness ledger from `<DIR>/witness` and put the rescan cache
-at `<DIR>/scan-cache.json`.
+at `<DIR>/scan-cache.json`. `startup`/`mcp` take `--store DIR` for their journal/quarantine
+root, and their actions take `--dry-run` (default) or `--yes`. `--help`/`-h` prints the
+same usage block on stderr and exits 0 (any verb; no per-verb help text — KI-91).
+
+Startup/MCP verbs (N0–N3, listed by `curfew --help`):
+
+```text
+curfew startup [--json] [--user|--system|--login|--review|--running] [--fixtures DIR] [--store DIR]
+curfew startup disable|enable|quarantine <label> [--dry-run|--yes] [--json] [--store DIR]
+curfew startup login-remove <name> [--dry-run|--yes] [--json] [--store DIR]
+curfew startup restore <journal-id|qid> [--dry-run|--yes] [--json] [--store DIR]
+curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]
+curfew mcp uninstall <server> [--from harness]... [--all] [--stop] [--quarantine-install]
+                            [--dry-run|--yes] [--json] [--store DIR]
+curfew mcp restore <qid|mcp:uninstall:<qid>> [--dry-run|--yes] [--json] [--store DIR]
+```
+
+`--all`/`--from`/`--stop`/`--quarantine-install` are rejected on any other verb (exit 4);
+`--fixtures` is rejected on an action (exit 4); `--idle` is MCP-only and `--user/--system/
+--login` are startup-only (`startup --idle` → 4).
 
 ### 7.1 JSON shapes (pinned by goldens)
 
@@ -490,6 +672,35 @@ at `<DIR>/scan-cache.json`.
 - `sweep --dry-run --json` / `sweep --yes --json` / `restore --json` emit plan/apply/restore
   documents (`Outcome`, `ApplyResult`, `RestoreResult` with `Id, Result, AlreadyRestored,
   Paths, Errors, Notes`).
+- `startup --json` → `StartupDoc` `{CapturedAt, Hostname, Version, Home, Counts, Summary,
+  Filters, Items, BTM, Errors, Notes}`; `Counts` `{User, UserPlists, UserStray, SystemAgents,
+  SystemDaemons, Login, Unregistered, AppleHidden, Total}`; `Summary` is the verdict
+  histogram by verdict word; `Items[]` carry `Kind, Scope, PlistPath, Label, Name, Program,
+  Args, Trigger, State, Loaded, Running, PID, RSSBytes, Runs, LastExit, Disabled, Owner,
+  OwnerApp, BundleIDs, Holding{Processes, RSSBytes, Ports}, Verdict, Rule, Review, Warning,
+  Notes, InspectOnly`; `BTM` `{Available, Note, SettingsURL}`. Golden:
+  `fixtures/startup_contract.golden` (fixture corpus, 41 items, host-independent).
+- `mcp --json` → `McpDoc` `{CapturedAt, Hostname, Version, Home, Counts, Harnesses, Servers,
+  Errors, Notes}`; `Counts` `{Running, RunningServers, Servers, Harnesses, ConfigEntries,
+  Shared, Review, Idle, AppManaged, InUse, ConfiguredIdle, RemoteIdle, Disabled, Orphaned,
+  Broken}`; `Servers[]` carry `Name, Command, Args (redacted), Transport, Status, Rule,
+  PIDs, RSSBytes, Ports, InstallSource, InstallDir, InstallBytes, UsedBy[] (harness, source,
+  entry, enabled, pids, observed parents), Config refs (harness, path, entry, enabled),
+  Warnings, Notes`. Golden: `fixtures/mcp_contract.golden` (fixture corpus; 0 `FAKE` matches).
+- `startup <action> --json` → `StartupActionDoc` (see `FUNCTIONAL-SPECIFICATIONS.md` §8.2).
+  Goldens: `fixtures/startup_action_disable_preview.golden`,
+  `fixtures/startup_action_refused.golden` (pure N1 fixture preview over the N0 fixture
+  inventory, fixed store root, no tool, no journal).
+- `mcp uninstall|restore --json` → `McpActionDoc`. Goldens:
+  `fixtures/mcp_action_uninstall_preview.golden`,
+  `fixtures/mcp_action_uninstall_refused.golden`,
+  `fixtures/mcp_action_restore_preview.golden`, produced by `tests/action_golden_tests.blood`
+  from the N3 simulator (`SimMcpTools`, TempDir home/store) with the scratch base path, qid,
+  date and FNV hashes normalized to `<base>`/`<qid>`/`<date>`/`<hash>`; backup `Bytes` is
+  normalized to `<bytes>` because a fixture config names the scratch install dir, and the
+  tests pin the real relation (`bytes == the config file size`) instead (KI-92). Regenerate
+  with `CURFEW_WRITE_GOLDENS=1 blood test tests/action_golden_tests.blood` (never set in a
+  normal run).
 
 ### 7.2 Sanitization
 
@@ -522,6 +733,10 @@ output (KI-39 resolved for `why`/`all`).
 | `why` | precedence 5 corpus/internal > 4 invalid/ambiguous > 2 not found > 3 unreadable parent > 1 warnings or Review verdict > 6 cause unknown > 0 (KI-40) |
 | `all` | precedence 5 internal > 4 invalid > 2 no matches > 3 permission (unreadable parent) > 1 warnings or partial run > 6 all-unknown with no warnings > 0 (KI-40 update) |
 | `__walk` | 0 ok; 1 bad task spec |
+| `startup` | 0 clean; 1 review items or collector errors; 2 no filter matches; 4 invalid flags / unknown filter; 5 fixture dir missing |
+| `startup disable\|enable\|quarantine\|login-remove\|restore` | 0 dry-run / ok; 1 failed; 2 not-found; 3 apple-event-denied or permission-denied; 4 refusal / conflict / invalid (`--dry-run --yes`, `--fixtures` on an action, protected/admin/path-escape/parse/label/kind refusals); 5 journal-unreadable; 6 unregistered (inspect only) |
+| `mcp` | 0 clean; 1 review items or collector errors; 2 no filter matches; 4 invalid flags / unknown filter; 5 fixture dir missing |
+| `mcp uninstall\|restore` | 0 dry-run / applied / verified / already-restored; 1 partial (`partial:still-running`, `partial:pid-identity`, `partial:kill-failed`) or `failed:*`; 2 `refused:not-found`; 3 `refused:permission-denied`; 4 other refusals/conflicts; 5 journal/quarantine IO (`journal-unreadable`, `failed:quarantine-dir-mode`, `failed:missing-quarantine`) |
 
 Exit 3 (`all`) and the `why` exit 3 path are fixture-proven; on the owner's Mac no live
 sample produced a matched process with an unreadable parent.
@@ -536,12 +751,18 @@ sample produced a matched process with an unreadable parent.
   `all_summary` O(keys²·rows) fix in `3c41a02`, KI-43).
 - The host filesystem metadata throughput is the wall; parallelism was exhausted (KI-6,
   KI-12). Cold-scan time is host-dependent (isolated spike 2.08 s for 475k files).
+- `curfew startup --json` (N0 live, `--store` TempDir): `capture: 248 ms` for one bounded
+  pass (launchctl list/print-disabled/print batch, plutil batch, ps, lsof, osascript login
+  items); `curfew mcp --json` (N2 live): `capture: 30 ms` (one ps + one launchctl list
+  snapshot; config files read with a 2 MiB bounded read). Both are one-shot read-only
+  collectors — no disk walk, no network, no `sfltool`.
 
 ## 8. UI (`curfew.app`, `pkg/ui`)
 
 `packages/curfew.app` builds the native window `Curfew — residue` (1280×880 default, min
 1024×720, `ui.tokens` dark graphite/cobalt night + paper themes, 3 s tick, ⌘K palette,
-⌘1–⌘6 views, ⌘7/⌘⏎ Sweep, ⌘R rescan, Esc close). Tick auto-refresh (KI-16 resolved):
+⌘1–⌘9 views in rail order (Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps,
+Sweep), ⌘⏎ Sweep, ⌘R rescan, Esc close). Tick auto-refresh (KI-16 resolved):
 the real app receives `Tick` messages every 3 s and pauses while the window is unfocused
 (expected; verified with the screen locked); while focused/loaded, 10 ticks (~30 s) set
 `want_scan`, which `drive()` fulfils on the next `Runner.next` return, and the interval
@@ -610,9 +831,62 @@ installed at `~/Applications/Curfew.app` (`dev.curfew.app`, 2.0.0, uid 501 launc
 The M0 spike bundle `~/Applications/Curfew-v2-spike.app` (`dev.curfew.spike`) is untouched.
 No root, no network, no notarization.
 
+### 8.2 Startup and MCP views, modals and QA (N4 / N5a)
+
+- **Nav/palette (`curfew.model/palette.blood`)**: 9 items in rail order (Overview, Processes,
+  Ports, Disk, Sessions, **Startup**, **MCP**, Apps, Sweep) with `⌘1…⌘9` and `⌘K` entries
+  (`⌘6` Startup, `⌘7` MCP). Memory is absent: `docs/plans/2026-12-23-memory-relief.md` inserts
+  it 3rd → 10 items and 40 view captures. `tests/palette_tests.blood` pins names and key
+  bindings.
+- **Startup view (`views3.blood`)**: metrics, 7 filter chips, local search
+  (`curfew.model.startup_view_indices`), inventory table (`startup_state_cell`), inspector,
+  actions gated by `curfew.app.startup_can_act`, BTM note + `Open Login Items settings`.
+- **MCP view (`views3.blood`)**: metrics, 6 filter chips, local search
+  (`curfew.model.mcp_view_indices`), server table with source-coded harness chips
+  (`cfg`/`obs`/`cfg+obs`), inspector, review/unused panel (Configured idle listed apart and
+  labelled *not unused*), `Uninstall MCP…` only for non-app-managed entries.
+- **Modals (`modals.blood`)**: the Startup action modal renders `StartupActionDoc`, the MCP
+  uninstall modal renders `McpActionDoc`. Previews come from `startup_plan` /
+  `startup_preview_from_item` (fixture) and `mcp_uninstall_plan`; the MCP modal re-plans when
+  its signature (`mcp_modal_sig_of`) changes. `Commands` is rendered as numbered human plan
+  steps, never a shell block (KI-78); `--stop`/no-`--no-stop` wording per KI-84; refusals show
+  the code + reason with no enabled action; fixture mode disables confirm. Store paths are
+  shortened with `pretty_any` (`<store>` / `~`).
+- **N5a modal fit fixes**: both modal bodies are wrapped in `v.scroll(..., max_h:
+  modal_body_cap(win_h, 190.0))` so the title row and the footer buttons stay inside the
+  window at 1280×880 and 1024×768 (KI-87); the row estimate (`startup_body_rows` /
+  `mcp_body_rows`, 20 px line box) drives a hint line when the body is cut off. The Startup
+  modal header takes kind/scope/state from the inventory item when the plan doc carries none
+  (a refused preview) — never an invented `unloaded` — and a refused note wraps to 3 lines
+  (KI-88). Scroll position resets when the preview re-plans (KI-90).
+- **QA / capture overrides** (only with `CURFEW_FIXTURES` + `CURFEW_STORE`):
+  `CURFEW_STARTUP_FIXTURES`, `CURFEW_MCP_FIXTURES`, `CURFEW_QA_TARGET`,
+  `CURFEW_QA_MODAL` (`startup-disable|startup-enable|startup-quarantine|startup-login-remove|mcp-uninstall`),
+  `CURFEW_QA_FROM`, `CURFEW_QA_INSTALL_QUARANTINE`, `CURFEW_QA_STOP`, `CURFEW_QA_MCP_HOME`.
+  `load.blood` seeds a TempDir QA home from `fixtures/mcp/config` with `/Users/owner`
+  rewritten to that home and `exists.txt` paths as empty placeholders
+  (`collect_mcp_fixture_home` + `mcp_configs_live_with_exists`), so captures never read the
+  host `/Applications` or `$HOME`. Fixture mode never applies (`do_*_apply` is reachable only
+  outside fixture mode).
+- **Capture matrix**: 9 views × {night, paper} × {1280×880, 1024×768} = 36 view captures, plus
+  11 modal captures = **47** files in `~/.hermes/profiles/builder/cache/scratch/n4/`;
+  `capture_n4.py` writes `provenance.json` (window id/bounds, env, corpus md5) per capture.
+
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
+- `~/.blood/bin/blood test` → **189 tests** (`picked=189 passed=189 failed=0 refused=0 skipped=0`)
+  at `b1dbb22` (N5a; 184 at N4, 176 at N3, 163 at N2, 152 at N1, 139 at N0, 111 after
+  burn-down A, 101 at `5b98265`). Startup/MCP additions by file: `startup_tests` (N0 fixture
+  golden/counts/verdict precedence/parsers/login items/redaction/filters/exit matrix/no
+  sfltool/live read-only `--store`), `startup_exec_tests` (N1 guards, dry-run, apply/rollback,
+  quarantine round trip, login-remove, exit matrix, no sfltool), `mcp_tests` (N2 fixture
+  golden/counts/adapters/parsers/redaction/grouping/attribution/status precedence/filters/
+  exit matrix/no write/no network), `mcp_exec_tests` (N3 adapters, dry-run, apply, shared
+  selection, guards, orphan, pid identity/SIGTERM, install boundary, restore, rollback,
+  secrets/store isolation, exit matrix/source safety), `startup_mcp_view_tests` + `palette_tests`
+  (N4 view filters/search, fixture preview, QA-home capture, 9-item palette), `action_golden_tests`
+  (N5a S7: 5 JSON goldens for startup disable/refused and MCP uninstall/refused/restore action docs).
 - `~/.blood/bin/blood test` → **111 tests** (`picked=111 passed=111 failed=0`) after burn-down A
   (`275a7f0`); 101 at `5b98265`. Added since: +2 `why_tests` (KI-35 shared-file holders,
   KI-36 case-insensitive/`.appex` matching), +1 `witness_tests` (KI-47 temp-store witness dir +
@@ -630,8 +904,11 @@ No root, no network, no notarization.
   Review, retention prune/cap, and a real spawn root → child → kill e2e.
 - Fixtures/goldens: `fixtures/corpus.json`, `corpus_incomplete.json`, `scan.golden.json`,
   `fixtures/why/` + `why_contract_*.golden`, `fixtures/all/corpus_hostile.json` +
-  `all_contract_*.golden`. `tests/golden_tests.blood` checks keys, evidence on every item,
-  round-trip stability and the byte-identical golden scan.
+  `all_contract_*.golden`, `fixtures/apps_contract.golden`, `fixtures/startup/` +
+  `fixtures/startup_contract.golden` (41 fixture items), `fixtures/mcp/` (config fixtures with
+  synthetic `FAKE-*` secrets + `exists.txt`) + `fixtures/mcp_contract.golden`, and the five
+  action-doc goldens `fixtures/{startup,mcp}_action_*.golden`. `tests/golden_tests.blood`
+  checks keys, evidence on every item, round-trip stability and the byte-identical golden scan.
 - Builds: `blood build curfew.main -o build/curfew` (CLI) and `blood build curfew.app.main
   -o build/curfew-ui` (app).
 - **Not run on the real machine:** a real (non-fixture) `curfew sweep --yes` / uninstall /
@@ -639,7 +916,11 @@ No root, no network, no notarization.
   (`--store`), with the real `~/Library/Application Support/Curfew/v2` confirmed absent
   afterward (`KI-25`, `KI-27`, M4a/M4b Evidence). A real scan may write
   `~/Library/Application Support/Curfew/scan-cache.json` (KI-13).
-- Known issues: `docs/known-issues.md` (KI-1..KI-56). Open items include the cold-scan host
+- Known issues: `docs/known-issues.md` (rows through **KI-92** at N5a; the ledger keeps every
+  id, including fixed and accepted rows). No real startup item, login item, MCP config or MCP
+  process was changed by any test or evidence run: startup/MCP mutation evidence is the
+  TempDir simulators (`SimStartupTools`, `SimMcpTools`) plus read-only live **dry-runs**
+  (N1/N3 Evidence) and one live read-only inventory run per collector (N0/N2). Open items include the cold-scan host
   timing (KI-6/KI-12), TCC permission-denied leaves lowering totals (KI-7), whole-root
   live-held disk grouping + fallback (KI-9 resolved, KI-66 resolved), shallow rescan cache (KI-13), UI polling/tick
   (KI-16 resolved; KI-53 open for the app focus-ring gap), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
@@ -656,9 +937,26 @@ No root, no network, no notarization.
 
 - User-level only: no root, no privileged helper, no launchd daemon install, no system app
   or package-manager uninstall, no running-app uninstall, no network, no model runtime, no
-  `--env` dump, no process actions beyond reaping a guard-approved orphan.
-- Never touches `~/.hermes/**`, the Curfew store (except its own journal/quarantine/cache/
-  witness files), `/System`, `/usr`, `.git`, app bundles other than an eligible uninstall,
-  the current session cwd subtree, `~/.ssh`, or write-held subtrees (read-only holders are advisory).
+  `--env` dump, no process actions beyond reaping a guard-approved orphan, and (N5a)
+  disable/enable/quarantine **user** LaunchAgents, remove login items via System Events, and
+  uninstall/restore MCP config entries with a SIGTERM of the selected harness's pids.
+- Never touches `~/.hermes/**` (runtime, cache), the Curfew store (except its own
+  journal/quarantine/`mcp-quarantine`/cache/witness files), `/System`, `/usr`, `.git`, app
+  bundles other than an eligible uninstall, the current session cwd subtree, `~/.ssh`, or
+  write-held subtrees (read-only holders are advisory). `/Library` startup jobs and Apple
+  system jobs are inspect-only (`Admin required` / `Protected`).
+- Startup/MCP boundaries: Background Items (BTM) are not enumerated — `sfltool` is never
+  invoked; DSH MCP config is read-only/manual (attribution from the observed parent only);
+  no harness or gateway is restarted after a config edit; config edits go through the guarded
+  adapters only (inline-flow YAML, multi-line TOML, `\uXXXX` JSON keys and relocated configs
+  refuse rather than guess — KI-80/KI-81); install-dir quarantine only for a user-local
+  versioned dir and never for project source, `/Applications`, system paths or the Hermes
+  runtime; project source (`~/Projects/**`, `~/Developer/**`) is never deleted.
+- Startup/MCP model fit: **rules-only** — no Jev, GLiDE, GLiNER, embeddings or LLM call in
+  inventory, verdicts, statuses, attribution, guards, uninstall, restore or safety checks, and
+  no runtime network. The recorded `wwjd` review (`docs/plans/2026-12-23-startup-mcp-visibility.md`)
+  found 6/6 + 6/6 head agreement and still 0.51 on a guard-approved MCP uninstall — model
+  output cannot authorize an action. The optional AI-alternatives advisor is Memory-plan
+  scope and is not built.
 - Out of scope (plan): quiet-mode stopping, menubar item, notarization/distribution,
   model-driven actions, witr's multi-OS/container/root scope.
