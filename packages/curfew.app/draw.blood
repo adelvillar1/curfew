@@ -253,6 +253,36 @@ fn pal_item(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, kbd: s
 fn palette_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("palette", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        // Text filter (KI-18): the keys are declared in the palette overlay's own scope, so
+        // the topmost overlay owns them (a full-viewport modal backdrop isolates unscoped
+        // window shortcuts). a–z / 0–9 / Space append to the query, Backspace drops the last
+        // scalar, plain Enter picks the first match. With an empty query the palette is the
+        // same 7-row list as before.
+        let pk = 0u64
+        while pk < 26u64 {
+            v.key(.Char { ch: (97u64 + pk).to_u32() }, ui.Mods {}, msg(.PaletteType, 97u64 + pk))
+            pk = pk + 1u64
+        }
+        let pd = 0u64
+        while pd < 10u64 {
+            v.key(.Char { ch: (48u64 + pd).to_u32() }, ui.Mods {}, msg(.PaletteType, 48u64 + pd))
+            pd = pd + 1u64
+        }
+        v.key(.Space, ui.Mods {}, msg(.PaletteType, 32u64))
+        v.key(.Backspace, ui.Mods {}, msg0(.PaletteErase))
+        v.key(.Enter, ui.Mods {}, msg0(.PaletteSubmit))
+        // A full-viewport modal backdrop isolates the unscoped window shortcuts (E1 defect:
+        // Esc and ⌘K were dead while the palette was open), so the palette re-declares the
+        // keys its footer advertises in its own scope: the topmost overlay's bindings win.
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, msg0(.PaletteOpen))
+        v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, msg(.Go, 0u64))
+        v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, msg(.Go, 1u64))
+        v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, msg(.Go, 2u64))
+        v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, msg(.Go, 3u64))
+        v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, msg(.Go, 4u64))
+        v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, msg(.Go, 5u64))
+        v.key(.Enter, ui.Mods { cmd: true }, msg(.Go, 6u64))
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
@@ -265,18 +295,34 @@ fn palette_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                     border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(8.0),
                 })
                 v.col("palbox", ui.Box { style: box_st, w: .Fixed(460.0), h: .Hug, gap: 2.0 }) { mut v =>
-                    v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+                    let q = s.palette_query.clone()
+                    let names = curfew.model.palette_names()
+                    let kbds = curfew.model.palette_kbds()
+                    let hits = curfew.model.palette_filter(q.clone(), names.clone(), kbds.clone())
+                    v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 4.0 } }) { mut v =>
                         v.text("t", "Jump to a view", sk.small_muted)
+                        v.space()
+                        if q.len() > 0u64 {
+                            v.text("c", "${hits.len()} of ${names.len()}", sk.tiny_muted)
+                        }
                     }
-                    pal_item(mut v, p, sk, "pi0", "Overview", "⌘1", s.view is .Overview, msg(.PalettePick, 0u64))
-                    pal_item(mut v, p, sk, "pi1", "Processes", "⌘2", s.view is .Processes, msg(.PalettePick, 1u64))
-                    pal_item(mut v, p, sk, "pi2", "Ports", "⌘3", s.view is .Ports, msg(.PalettePick, 2u64))
-                    pal_item(mut v, p, sk, "pi3", "Disk", "⌘4", s.view is .Disk, msg(.PalettePick, 3u64))
-                    pal_item(mut v, p, sk, "pi4", "Sessions", "⌘5", s.view is .Sessions, msg(.PalettePick, 4u64))
-                    pal_item(mut v, p, sk, "pi5", "Apps", "⌘6", s.view is .Apps, msg(.PalettePick, 5u64))
-                    pal_item(mut v, p, sk, "pi6", "Sweep · preview", "⌘⏎", s.view is .Sweep, msg(.PalettePick, 6u64))
+                    // Query line: the typed filter (with a caret bar) or the hint when empty.
+                    let qst = if q.len() == 0u64 { sk.small_muted } else { sk.mono }
+                    v.row("pquery", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+                        v.text("q", if q.len() == 0u64 { "Type to filter…".clone() } else { "${q}|".clone() }, qst)
+                    }
+                    hairline(mut v, "phr", p)
+                    if hits.len() == 0u64 {
+                        v.row("pnone", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+                            v.text("n", "No matches", sk.body_ink2)
+                        }
+                    }
+                    for j in 0..hits.len() {
+                        let i = hits[j]
+                        pal_item(mut v, p, sk, "pi${i}", names[i].clone(), kbds[i].clone(), view_index(s.view) == i, msg(.PalettePick, i))
+                    }
                     v.row("pf", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 4.0 } }) { mut v =>
-                        v.text("h", "Esc closes · ⌘R rescans · ⌘1–⌘6 switch views", sk.tiny_muted)
+                        v.text("h", "Type to filter · Enter picks first · Esc closes · ⌘R rescans", sk.tiny_muted)
                     }
                 }
                 v.spacer("r", .Fill, .Fixed { pt: 0.0 })
@@ -299,6 +345,9 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
     let last_ok = s.uninstall_result.outcomes.len() > 0u64 && s.uninstall_result.outcomes[0].ok
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("uninst", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        // Esc closes this overlay too: its full-viewport backdrop isolates the unscoped
+        // window shortcut (see palette_overlay).
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
@@ -403,6 +452,8 @@ fn restore_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     if q.id != s.restore_confirm { return }
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("restore", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        // Esc closes this overlay too (see palette_overlay).
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))

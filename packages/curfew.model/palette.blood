@@ -1,0 +1,94 @@
+/// Pure helpers for the ⌘K jump palette text filter (KI-18). No UI dependency so the
+/// matching rules are unit-tested in `tests/palette_tests.blood`; the app owns the
+/// destination list and passes its labels + shortcut keys in.
+namespace curfew.model
+
+/// Longest accepted query, in bytes (a query is a filter, never a stored value).
+pub fn palette_query_cap() -> u64 { 64u64 }
+
+/// Append one typed Unicode scalar to the query. Control scalars (C0, DEL) and a query
+/// already at the cap leave the query unchanged; invalid scalars are ignored.
+pub fn palette_type(q: str, ch: u32) -> str {
+    if ch < 32u32 || ch == 127u32 { return q.clone() }
+    if ch > 1114111u32 { return q.clone() }
+    if ch >= 55296u32 && ch <= 57343u32 { return q.clone() }
+    if q.len() >= palette_query_cap() { return q.clone() }
+    "${q}${std.text.from_scalar(ch)}".clone()
+}
+
+/// Drop the last UTF-8 scalar of the query (byte-safe: never splits a scalar; the
+/// surviving bytes stay valid UTF-8). Empty query stays empty.
+pub fn palette_backspace(q: str) -> str {
+    let n = q.len()
+    if n == 0u64 { return "".clone() }
+    let cut = n - 1u64
+    while cut > 0u64 && !q.is_char_boundary(cut) { cut = cut - 1u64 }
+    if cut == 0u64 { return "".clone() }
+    q[0u64..cut].clone()
+}
+
+/// ASCII case fold (A–Z → a–z); every other scalar is kept as is.
+pub fn fold_ascii(s: str) -> str {
+    let out = "".clone()
+    for c in s.chars() {
+        let cc: u32 = c
+        let f: u32 = if cc >= 65u32 && cc <= 90u32 { cc + 32u32 } else { cc }
+        std.text.push_scalar(mut out, f)
+    }
+    out
+}
+
+/// A destination matches when the folded query is a substring of its folded name, or
+/// of its shortcut key (`⌘4`, `⌘6`, `⌘⏎`). An empty query matches everything.
+pub fn palette_match(q: str, name: str, kbd: str) -> bool {
+    if q.len() == 0u64 { return true }
+    let qq = fold_ascii(q)
+    if fold_ascii(name).contains(qq.clone()) { return true }
+    fold_ascii(kbd).contains(qq)
+}
+
+/// Indices of the matching destinations, in the order they were given. Empty query
+/// returns every index, so the unfiltered palette is byte-identical to before.
+pub fn palette_filter(q: str, names: Vec<str>, kbds: Vec<str>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let n = names.len()
+    for i in 0..n {
+        let kbd = if i < kbds.len() { kbds[i].clone() } else { "".clone() }
+        if palette_match(q.clone(), names[i].clone(), kbd) { out.push(i) }
+    }
+    out
+}
+
+/// The first matching destination, if any (what Enter picks).
+pub fn palette_first(q: str, names: Vec<str>, kbds: Vec<str>) -> Option<u64> {
+    let hits = palette_filter(q, names, kbds)
+    if hits.len() == 0u64 { return .None }
+    .Some(hits[0])
+}
+
+/// The ⌘K destination list: the single source for the palette rows and the text filter.
+/// Index `i` selects view `i` (`curfew.app.view_of`), so the order is Overview, Processes,
+/// Ports, Disk, Sessions, Apps, Sweep. `Sweep · preview` is the ⌘⏎ row.
+pub fn palette_names() -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("Overview".clone())
+    out.push("Processes".clone())
+    out.push("Ports".clone())
+    out.push("Disk".clone())
+    out.push("Sessions".clone())
+    out.push("Apps".clone())
+    out.push("Sweep · preview".clone())
+    out
+}
+
+pub fn palette_kbds() -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("⌘1".clone())
+    out.push("⌘2".clone())
+    out.push("⌘3".clone())
+    out.push("⌘4".clone())
+    out.push("⌘5".clone())
+    out.push("⌘6".clone())
+    out.push("⌘⏎".clone())
+    out
+}

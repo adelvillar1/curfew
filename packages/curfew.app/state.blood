@@ -43,6 +43,9 @@ pub enum MsgKind {
     CloseOverlay
     PaletteOpen
     PalettePick
+    PaletteType
+    PaletteErase
+    PaletteSubmit
     PreviewSweep
     ConfirmApply
     ConfirmUninstall
@@ -71,6 +74,18 @@ pub fn view_index(k: ViewKind) -> u64 {
         .Apps => 5u64
         .Sweep => 6u64
     }
+}
+
+/// Move to palette destination `i` (clamped to 0..6), close the palette and clear the query.
+pub fn palette_go(mut s: State, i: u64) {
+    s.palette_open = false
+    s.palette_query = "".clone()
+    s.uninstall_open = false
+    let ix = if i > 6u64 { 6u64 } else { i }
+    let v = view_of(ix)
+    if v is .Disk { s.disk_drill = "".clone() }
+    if v is .Sweep { s.want_store_load = true }
+    s.view = v
 }
 
 pub fn view_title(k: ViewKind) -> str {
@@ -112,6 +127,7 @@ pub struct State {
     uninstall_open: bool = false
     selected_sess: u64 = 0
     palette_open: bool = false
+    palette_query: str = ""
     focus_ticks: u64 = 0
     refresh_ticks: u64 = 10
     focused: bool = true
@@ -278,6 +294,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go => {
             let v = view_of(msg.a)
             s.palette_open = false
+            s.palette_query = "".clone()
             s.uninstall_open = false
             if v is .Disk { s.disk_drill = "".clone() }
             if v is .Sweep { s.want_store_load = true }
@@ -291,6 +308,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.selected_child = 0u64
             s.view = .Disk
             s.palette_open = false
+            s.palette_query = "".clone()
         }
         .PickTree => { s.selected_tree = msg.a }
         .OpenTreeInProcesses => {
@@ -382,17 +400,34 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseOverlay => {
             s.uninstall_open = false
             s.palette_open = false
+            s.palette_query = "".clone()
             s.restore_confirm = "".clone()
         }
-        .PaletteOpen => { s.palette_open = !s.palette_open }
-        .PalettePick => {
-            s.palette_open = false
-            s.uninstall_open = false
-            let i = if msg.a > 6u64 { 6u64 } else { msg.a }
-            let v = view_of(i)
-            if v is .Disk { s.disk_drill = "".clone() }
-            if v is .Sweep { s.want_store_load = true }
-            s.view = v
+        .PaletteOpen => {
+            // Every open starts from an empty filter: the palette behaves exactly as before
+            // until the first key is typed.
+            s.palette_open = !s.palette_open
+            s.palette_query = "".clone()
+        }
+        .PalettePick => { palette_go(mut s, msg.a) }
+        .PaletteType => {
+            if s.palette_open {
+                s.palette_query = curfew.model.palette_type(s.palette_query.clone(), msg.a.to_u32())
+            }
+        }
+        .PaletteErase => {
+            if s.palette_open { s.palette_query = curfew.model.palette_backspace(s.palette_query.clone()) }
+        }
+        .PaletteSubmit => {
+            // Plain Enter picks the first destination that matches the typed filter; with no
+            // query that is Overview, exactly the first row the palette has always listed.
+            if s.palette_open {
+                let first = curfew.model.palette_first(s.palette_query.clone(), curfew.model.palette_names(), curfew.model.palette_kbds())
+                match first {
+                    .Some(i) => palette_go(mut s, i),
+                    .None => (),
+                }
+            }
         }
         .PreviewSweep => {
             // Request a preview of the exact plan for the current selection. Nothing is

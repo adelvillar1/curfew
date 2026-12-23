@@ -1,0 +1,117 @@
+/// KI-18: the ⌘K palette text filter — pure model helpers (typing, UTF-8 backspace,
+/// case-insensitive match, shortcut keys, no-match, first match) plus the 7-row list the
+/// app renders (curfew.model.palette_names/palette_kbds are the app's single source).
+namespace curfew.tests
+
+fn typed(q: str, s: str) -> str {
+    let out = q.clone()
+    for c in s.chars() { out = curfew.model.palette_type(out.clone(), c) }
+    out
+}
+
+test "palette: an empty query matches all 7 destinations in order" {
+    let names = curfew.model.palette_names()
+    let kbds = curfew.model.palette_kbds()
+    assert names.len() == 7u64
+    assert kbds.len() == 7u64
+    assert names[0] == "Overview"
+    assert names[1] == "Processes"
+    assert names[2] == "Ports"
+    assert names[3] == "Disk"
+    assert names[4] == "Sessions"
+    assert names[5] == "Apps"
+    assert names[6] == "Sweep · preview"
+    assert kbds[0] == "⌘1" && kbds[6] == "⌘⏎"
+    let hits = curfew.model.palette_filter("".clone(), names.clone(), kbds.clone())
+    assert hits.len() == 7u64
+    assert hits[0] == 0u64 && hits[6] == 6u64
+    // Default behavior is unchanged: with no query Enter picks the first row (Overview).
+    let first = curfew.model.palette_first("".clone(), names, kbds)
+    assert first is .Some { value: 0u64 }
+}
+
+test "palette: filter is case-insensitive substring of the destination name" {
+    let names = curfew.model.palette_names()
+    let kbds = curfew.model.palette_kbds()
+    let a = curfew.model.palette_filter("proc".clone(), names.clone(), kbds.clone())
+    assert a.len() == 1u64 && a[0] == 1u64
+    let b = curfew.model.palette_filter("PROC".clone(), names.clone(), kbds.clone())
+    assert b.len() == 1u64 && b[0] == 1u64
+    let c = curfew.model.palette_filter("se".clone(), names.clone(), kbds.clone())
+    assert c.len() == 2u64 && c[0] == 1u64 && c[1] == 4u64   // Processes, Sessions
+    let sw = curfew.model.palette_filter("SW".clone(), names.clone(), kbds.clone())
+    assert sw.len() == 1u64 && sw[0] == 6u64                 // Sweep · preview
+    let d = curfew.model.palette_filter("app".clone(), names.clone(), kbds.clone())
+    assert d.len() == 1u64 && d[0] == 5u64
+    let e = curfew.model.palette_filter("over".clone(), names.clone(), kbds.clone())
+    assert e.len() == 1u64 && e[0] == 0u64
+}
+
+test "palette: a shortcut key in the query matches its destination" {
+    let names = curfew.model.palette_names()
+    let kbds = curfew.model.palette_kbds()
+    // "4" is the Disk row (⌘4); "6" Apps (⌘6); ⏎ is Sweep (⌘⏎).
+    let d = curfew.model.palette_filter("4".clone(), names.clone(), kbds.clone())
+    assert d.len() == 1u64 && d[0] == 3u64
+    let a = curfew.model.palette_filter("6".clone(), names.clone(), kbds.clone())
+    assert a.len() == 1u64 && a[0] == 5u64
+    let s = curfew.model.palette_filter("⏎".clone(), names.clone(), kbds.clone())
+    assert s.len() == 1u64 && s[0] == 6u64
+    // A digit that names no shortcut row is still a shortcut match only when the kbd has it.
+    let none = curfew.model.palette_filter("9".clone(), names.clone(), kbds.clone())
+    assert none.len() == 0u64
+}
+
+test "palette: no match renders the empty state and Enter picks nothing" {
+    let names = curfew.model.palette_names()
+    let kbds = curfew.model.palette_kbds()
+    let hits = curfew.model.palette_filter("zzz".clone(), names.clone(), kbds.clone())
+    assert hits.len() == 0u64
+    assert curfew.model.palette_first("zzz".clone(), names, kbds) is .None
+}
+
+test "palette: typing appends scalars, ignores controls, and caps the query" {
+    assert typed("".clone(), "sk") == "sk"
+    assert typed("s".clone(), "weep") == "sweep"
+    assert curfew.model.palette_type("ab".clone(), 32u32) == "ab "
+    // C0 control scalars and DEL are ignored (they are not text).
+    assert curfew.model.palette_type("ab".clone(), 7u32) == "ab"
+    assert curfew.model.palette_type("ab".clone(), 127u32) == "ab"
+    assert curfew.model.palette_type("ab".clone(), 0u32) == "ab"
+    // Surrogates are refused; the query stays valid UTF-8.
+    assert curfew.model.palette_type("ab".clone(), 55296u32) == "ab"
+    let cap = curfew.model.palette_query_cap()
+    let full = typed("".clone(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert full.len() == cap
+    assert curfew.model.palette_type(full.clone(), 98u32) == full
+}
+
+test "palette: backspace deletes one UTF-8 scalar and never splits bytes" {
+    assert curfew.model.palette_backspace("".clone()) == ""
+    assert curfew.model.palette_backspace("a".clone()) == ""
+    assert curfew.model.palette_backspace("abc".clone()) == "ab"
+    // 2-byte scalar: "aé" -> "a" (é is one scalar, not two bytes left behind).
+    assert curfew.model.palette_backspace("aé".clone()) == "a"
+    let e2 = curfew.model.palette_type("".clone(), 233u32)
+    assert e2.len() == 2u64
+    assert curfew.model.palette_backspace(e2.clone()) == ""
+    // 3-byte scalar: "😀" is 4 bytes, "⌘" 3 bytes; one backspace each removes the whole scalar.
+    let cmd = curfew.model.palette_type("".clone(), 8984u32)
+    assert cmd == "⌘"
+    assert curfew.model.palette_backspace(cmd.clone()) == ""
+    let emoji = curfew.model.palette_type("x".clone(), 128512u32)
+    assert emoji.len() == 5u64
+    assert curfew.model.palette_backspace(emoji.clone()) == "x"
+    // Repeated backspace on a multi-scalar query walks back one scalar at a time.
+    let q = typed("".clone(), "swe⌘p")
+    assert curfew.model.palette_backspace(q.clone()) == "swe⌘"
+    assert curfew.model.palette_backspace(curfew.model.palette_backspace(q.clone())) == "swe"
+}
+
+test "palette: folding is ASCII-only and leaves other scalars intact" {
+    assert curfew.model.fold_ascii("AbC".clone()) == "abc"
+    assert curfew.model.fold_ascii("Sweep · Preview".clone()) == "sweep · preview"
+    assert curfew.model.fold_ascii("⌘1".clone()) == "⌘1"
+    assert curfew.model.fold_ascii("é".clone()) == "é"
+    assert curfew.model.palette_match("dıs".clone(), "Disk".clone(), "⌘4".clone()) == false
+}
