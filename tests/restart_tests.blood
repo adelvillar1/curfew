@@ -1,0 +1,905 @@
+/// Memory M3 restart tests: guard matrix (apps + services), preview/plan doc,
+/// dry-run writes no journal, journaled apply through an injected runner
+/// (graceful quit → verify gone → reopen → verify new pid, still-running
+/// refusal, Apple Events denial, no-new-pid, service kickstart new pid / idle /
+/// failure), PID-reuse identity, `--store` isolation and source safety (no
+/// SIGKILL, no sudo/root, no network, no model). Every action runs against the
+/// simulator layer below: no real osascript/open/kickstart and no real store is
+/// touched.
+namespace curfew.tests
+
+// ---- simulator state helpers (TempDir only) ----
+
+fn rst_sim_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+}
+
+fn rst_sim_write(path: str, text: str) needs { std.sys.Fs } {
+    let p = try { std.path.parent(path.clone())? } catch { std.NotFound { .. } => "".clone() }
+    if p.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(p.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn rst_sim_line(path: str, line: str) needs { std.sys.Fs } {
+    let cur = rst_sim_read(path.clone())
+    rst_sim_write(path.clone(), "${cur}${line}\n".clone())
+}
+
+fn rst_sim_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for l in rst_sim_read(path).lines() {
+        let t = l.trim()
+        if t.len() > 0u64 { out.push(t.clone()) }
+    }
+    out
+}
+
+fn rst_sim_flag(sim: str, name: str) -> bool needs { std.sys.Fs } {
+    curfew.exec.lexists("${sim}/${name}".clone())
+}
+
+fn rst_sim_ok(stdout: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: true, code: 0u64, stdout: stdout.clone(), stderr: "".clone() }
+}
+
+fn rst_sim_err(code: u64, stderr: str) -> curfew.exec.CmdOut {
+    curfew.exec.CmdOut { ok: false, code, stdout: "".clone(), stderr: stderr.clone() }
+}
+
+/// Replace `ps.txt` with `base` + `extra` (launchd, the test runner as @ME@).
+fn rst_sim_seed_ps(sim: str, extra: str) needs { std.sys.Fs } {
+    let base = "1 0 0 2048 24-00:00:00 10:00 S ?? 0 /sbin/launchd\n@ME@ 1 501 0 00:00 0:00.00 S ?? 0 test-runner\n"
+    rst_sim_write("${sim}/ps.txt".clone(), "${base}${extra}".clone())
+}
+
+fn rst_sim_next_pid(sim: str) -> u32 needs { std.sys.Fs } {
+    let p = "${sim}/next_pid.txt".clone()
+    let n = curfew.scan.num(rst_sim_read(p.clone()).trim().clone())
+    let v = if n < 9000u64 { 9000u64 } else { n }
+    rst_sim_write(p.clone(), "${v + 1u64}\n".clone())
+    v.to_u32()
+}
+
+fn rst_sim_drop_pid(sim: str, pid: u32) needs { std.sys.Fs } {
+    let out = "".clone()
+    for l in rst_sim_read("${sim}/ps.txt".clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 { continue }
+        let parts = t.split(" ")
+        if parts.len() > 0u64 && curfew.scan.num(parts[0].trim().clone()) == pid.to_u64() { continue }
+        out.push("${t}\n")
+    }
+    rst_sim_write("${sim}/ps.txt".clone(), out)
+}
+
+fn rst_sim_add_proc(sim: str, pid: u32, uid: u32, command: str) needs { std.sys.Fs } {
+    rst_sim_line("${sim}/ps.txt".clone(), "${pid} 1 ${uid} 80000 00:00 0:00.00 S ?? 0 ${command}".clone())
+}
+
+fn rst_sim_set_job(sim: str, label: str, pid_s: str) needs { std.sys.Fs } {
+    let out = "PID\tStatus\tLabel\n".clone()
+    for l in rst_sim_read("${sim}/launchctl_list.txt".clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 || t.starts_with("PID") { continue }
+        let parts = t.split("\t")
+        if parts.len() >= 3u64 && parts[2].trim() == label { continue }
+        out.push("${t}\n")
+    }
+    out.push("${pid_s}\t0\t${label}\n".clone())
+    rst_sim_write("${sim}/launchctl_list.txt".clone(), out)
+}
+
+fn rst_sim_ps_row(sim: str, pid: u32) -> (bool, str, u32) needs { std.sys.Fs } {
+    for l in rst_sim_lines("${sim}/ps.txt".clone()) {
+        let parts = l.split(" ")
+        if parts.len() < 5u64 { continue }
+        if curfew.scan.num(parts[0].trim().clone()) == pid.to_u64() {
+            let uid = curfew.scan.num32(parts[2].trim().clone())
+            // command = everything after the 9 ps columns
+            let pos = 0u64
+            for k in 0..9u64 {
+                loop {
+                    if pos >= l.len() { break }
+                    let b = l.byte(pos)
+                    if b != 32u8 && b != 9u8 { break }
+                    pos += 1u64
+                }
+                loop {
+                    if pos >= l.len() { break }
+                    let b = l.byte(pos)
+                    if b == 32u8 || b == 9u8 { break }
+                    pos += 1u64
+                }
+            }
+            while pos < l.len() && (l.byte(pos) == 32u8 || l.byte(pos) == 9u8) { pos += 1u64 }
+            return (true, l[pos..].clone(), uid)
+        }
+    }
+    (false, "".clone(), 0u32)
+}
+
+fn rst_sim_bundle_path(sim: str, bundle_id: str) -> str needs { std.sys.Fs } {
+    for m in curfew.exec.restart_fixture_meta(sim.clone()) {
+        if m.bundle_id == bundle_id { return m.path.clone() }
+    }
+    "".clone()
+}
+
+fn rst_sim_quit(sim: str, script: str) needs { std.sys.Fs } {
+    let marker = "tell application id \"".clone()
+    let at = try { std.text.find(script.clone(), marker.clone())? } catch { std.NotFound { .. } => return }
+    let rest = script[at + marker.len()..].clone()
+    let end = try { std.text.find(rest.clone(), "\"".clone())? } catch { std.NotFound { .. } => return }
+    let bid = rest[0u64..end].clone()
+    let bpath = rst_sim_bundle_path(sim.clone(), bid.clone())
+    if bpath.len() == 0u64 { return }
+    let keep = "".clone()
+    for l in rst_sim_read("${sim}/ps.txt".clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 { continue }
+        if t.contains("${bpath}/".clone()) { continue }
+        keep.push("${t}\n")
+    }
+    rst_sim_write("${sim}/ps.txt".clone(), keep)
+}
+
+fn rst_sim_kick(sim: str, domain: str) needs { std.sys.Fs } {
+    // domain = gui/<uid>/<label>
+    let parts = domain.split("/")
+    if parts.len() < 3u64 { return }
+    let label = parts[2].clone()
+    let old = 0u32
+    for l in rst_sim_read("${sim}/launchctl_list.txt".clone()).lines() {
+        let t = l.trim()
+        if t.len() == 0u64 || t.starts_with("PID") { continue }
+        let p = t.split("\t")
+        if p.len() >= 3u64 && p[2].trim() == label && p[0].trim() != "-" {
+            old = curfew.scan.num32(p[0].trim().clone())
+        }
+    }
+    if rst_sim_flag(sim.clone(), "kick_noop.txt".clone()) { return }
+    if old > 0u32 { rst_sim_drop_pid(sim.clone(), old) }
+    if rst_sim_flag(sim.clone(), "kick_idle.txt".clone()) {
+        rst_sim_set_job(sim.clone(), label.clone(), "-".clone())
+        return
+    }
+    let (found, cmd, uid) = rst_sim_ps_row(sim.clone(), old)
+    let new_pid = rst_sim_next_pid(sim.clone())
+    let c = if found { cmd.clone() } else { "/usr/local/bin/service-${label}".clone() }
+    let u = if found { uid } else { 501u32 }
+    rst_sim_add_proc(sim.clone(), new_pid, u, c.clone())
+    rst_sim_set_job(sim.clone(), label.clone(), "${new_pid}".clone())
+}
+
+fn rst_sim_plutil(sim: str, args: Vec<str>) -> curfew.exec.CmdOut needs { std.sys.Fs } {
+    if args.len() == 0u64 { return rst_sim_err(1u64, "sim plutil: no args".clone()) }
+    let path = args[args.len() - 1u64].clone()
+    for m in curfew.exec.restart_fixture_meta(sim.clone()) {
+        if path.starts_with(m.path.clone()) {
+            let json = "{\"CFBundleName\":\"${m.name}\",\"CFBundleIdentifier\":\"${m.bundle_id}\",\"CFBundleShortVersionString\":\"${m.version}\"}".clone()
+            return rst_sim_ok(json)
+        }
+    }
+    rst_sim_err(1u64, "sim plutil: no Info.plist at ${path}".clone())
+}
+
+priv layer SimRestartTools(sim: str): curfew.exec.RestartTools needs { std.sys.Fs, std.sys.Process } {
+    fn run(program: str, args: Vec<str>) -> curfew.exec.CmdOut {
+        let argtxt = std.text.join(args.clone(), " ".clone())
+        rst_sim_line("${sim}/calls.txt".clone(), "${program} ${argtxt}".clone())
+        if program == "/usr/bin/plutil" { return rst_sim_plutil(sim.clone(), args.clone()) }
+        if program == "/bin/ps" { return rst_sim_ok(rst_sim_read("${sim}/ps.txt".clone())) }
+        if program == "/bin/launchctl" {
+            if args.len() == 0u64 { return rst_sim_err(2u64, "sim launchctl: missing subcommand".clone()) }
+            if args[0] == "list" { return rst_sim_ok(rst_sim_read("${sim}/launchctl_list.txt".clone())) }
+            if args[0] == "kickstart" {
+                if rst_sim_flag(sim.clone(), "kick_deny.txt".clone()) {
+                    return rst_sim_err(1u64, "Could not kickstart service: 1: Operation not permitted".clone())
+                }
+                if rst_sim_flag(sim.clone(), "kick_fail.txt".clone()) { return rst_sim_err(37u64, "Kickstart failed: 3: No such process".clone()) }
+                if args.len() >= 3u64 { rst_sim_kick(sim.clone(), args[2].clone()) }
+                return rst_sim_ok("".clone())
+            }
+            return rst_sim_err(2u64, "sim launchctl: unsupported ${args[0]}".clone())
+        }
+        if program == "/usr/bin/osascript" {
+            let script = if args.len() >= 2u64 { args[1].clone() } else { "".clone() }
+            if rst_sim_flag(sim.clone(), "deny_ae.txt".clone()) {
+                return rst_sim_err(1u64, "execution error: Not authorized to send Apple events to Firefox. (-1743)".clone())
+            }
+            if rst_sim_flag(sim.clone(), "quit_fail.txt".clone()) { return rst_sim_err(1u64, "sim osascript: quit failed".clone()) }
+            if !rst_sim_flag(sim.clone(), "quit_hang.txt".clone()) { rst_sim_quit(sim.clone(), script.clone()) }
+            return rst_sim_ok("".clone())
+        }
+        if program == "/usr/bin/open" {
+            if rst_sim_flag(sim.clone(), "open_fail.txt".clone()) { return rst_sim_err(1u64, "sim open: failed".clone()) }
+            if rst_sim_flag(sim.clone(), "no_new_pid.txt".clone()) { return rst_sim_ok("".clone()) }
+            let path = if args.len() >= 2u64 { args[1].clone() } else { "".clone() }
+            if path.len() == 0u64 { return rst_sim_err(1u64, "sim open: no bundle".clone()) }
+            let name = curfew.memory.mem_bundle_name_of(path.clone())
+            let new_pid = rst_sim_next_pid(sim.clone())
+            rst_sim_add_proc(sim.clone(), new_pid, 501u32, "${path}/Contents/MacOS/${name}".clone())
+            return rst_sim_ok("".clone())
+        }
+        rst_sim_err(127u64, "sim: unsupported tool ${program}".clone())
+    }
+
+    fn snap() -> curfew.exec.RestartSnap {
+        rst_sim_line("${sim}/snaps.txt".clone(), "snap".clone())
+        let ps = rst_sim_read("${sim}/ps.txt".clone())
+        let lc = rst_sim_read("${sim}/launchctl_list.txt".clone())
+        if ps.trim().len() == 0u64 { return curfew.exec.RestartSnap { ok: false, err: "sim: ps snapshot missing".clone() } }
+        curfew.exec.restart_snap_from_text(ps.replace("@ME@".clone(), "${std.sys.Process.pid()}".clone()), lc, 0u64)
+    }
+
+    fn sleep_ms(ms: u64) {
+        rst_sim_line("${sim}/sleeps.txt".clone(), "${ms}".clone())
+    }
+}
+
+// ---- fixtures ----
+
+const RST_PS_BASE: str = "1 0 0 2048 24-00:00:00 10:00 S ?? 0 /sbin/launchd\n100 1 0 8192 10-00:00:00 0:05 S ?? 0 /usr/libexec/opendirectoryd\n500 1 501 4096 05:00 0:00 S ?? 0 /bin/zsh -l\n";
+
+const RST_PS_APPS: str = "2100 1 501 655360 26:10:00 12:01 S ?? 0 /Applications/Aurora.app/Contents/MacOS/aurora --no-first-run\n2101 2100 501 491520 05:00:00 3:20 S ?? 0 /Applications/Aurora.app/Contents/Frameworks/Aurora Helper.app/Contents/MacOS/Aurora Helper --type=renderer\n2300 1 501 358400 10:00 0:41 S ?? 0 /Applications/Beacon.app/Contents/MacOS/beacon\n2400 1 501 409600 12:00:00 1:00 S ?? 0 /Applications/Hermes Agent.app/Contents/MacOS/hermes gateway\n2600 1 501 30720 02:00:00 0:03 S ?? 0 /Applications/Tiny.app/Contents/MacOS/tiny --background\n3100 1 501 1100000 03:00:00 20:00 S ?? 0 /Users/owner/.local/bin/omp daemon\n3200 1 501 614400 01:45:00 0:12 S ?? 0 /usr/bin/node /Users/owner/Svc/server.js\n";
+
+const RST_LC_BASE: str = "PID\tStatus\tLabel\n2400\t0\tai.hermes.gateway\n3200\t0\tcom.example.beacon-agent\n3300\t0\tcom.example.tick\n-\t0\tcom.example.idle\n2100\t0\tapplication.com.example.aurora.111.222\n";
+
+const RST_APPS_META: str = "/Applications/Aurora.app\tAurora\tcom.example.aurora\t4.2.1\n/Applications/Beacon.app\tBeacon\tcom.example.beacon\t1.0.0\n/Applications/Hermes Agent.app\tHermes Agent\tcom.nousresearch.hermes-bundled\t0.9.0\n/Applications/Tiny.app\tTiny\t\t\n";
+
+struct RstEnv {
+    base: str = ""
+    sim: str = ""
+    store: curfew.exec.Store = curfew.exec.Store {}
+    meta: Vec<curfew.exec.RestartMeta> = []
+}
+
+fn rst_ctx_ok() -> curfew.model.ScanContext {
+    curfew.model.ScanContext {
+        home: "/Users/owner".clone(), caller_uid: 501u32, current_cwd: "".clone(),
+        temp_root: "/tmp".clone(), captured_at: 1797940800u64,
+    }
+}
+
+fn rst_setup(base: str, extra_ps: str) -> RstEnv needs { std.sys.Fs } {
+    let e = RstEnv {
+        base: base.clone(), sim: "${base}/sim".clone(),
+        store: curfew.exec.store_at("${base}/store".clone(), "${base}/home".clone()),
+    }
+    rst_sim_write("${e.sim}/ps.txt".clone(), "${RST_PS_BASE}${RST_PS_APPS}${extra_ps}".clone())
+    rst_sim_write("${e.sim}/launchctl_list.txt".clone(), RST_LC_BASE.clone())
+    rst_sim_write("${e.sim}/apps.txt".clone(), RST_APPS_META.clone())
+    rst_sim_write("${e.sim}/calls.txt".clone(), "".clone())
+    rst_sim_write("${e.sim}/next_pid.txt".clone(), "9100\n".clone())
+    let _ = try { std.sys.Fs.make_dir_all("${e.base}/home".clone())?; true } catch { std.sys.IoError { .. } => false }
+    e
+}
+
+fn rst_calls(e: RstEnv) -> Vec<str> needs { std.sys.Fs } {
+    rst_sim_lines("${e.sim}/calls.txt".clone())
+}
+
+fn rst_any_call(e: RstEnv, needle: str) -> bool needs { std.sys.Fs } {
+    for c in rst_calls(e.clone()) { if c.contains(needle.clone()) { return true } }
+    false
+}
+
+fn rst_plan_pure(snap: curfew.exec.RestartSnap, metas: Vec<curfew.exec.RestartMeta>, kind: str, target: str, uid: u32, my_pid: u32) -> curfew.exec.RestartActionDoc {
+    let ctx = rst_ctx_ok()
+    let store = curfew.exec.store_at("/nonexistent/store".clone(), "/tmp".clone())
+    curfew.exec.restart_plan_from_snap(ctx, store, uid, kind, target, snap, metas, my_pid)
+}
+
+fn rst_snap_ok() -> curfew.exec.RestartSnap {
+    curfew.exec.restart_snap_from_text("${RST_PS_BASE}${RST_PS_APPS}".clone(), RST_LC_BASE.clone(), 0u64)
+}
+
+fn rst_meta_fix() -> Vec<curfew.exec.RestartMeta> {
+    let out = Vec.new<curfew.exec.RestartMeta>()
+    out.push(curfew.exec.RestartMeta { path: "/Applications/Aurora.app".clone(), name: "Aurora".clone(), bundle_id: "com.example.aurora".clone(), version: "4.2.1".clone() })
+    out.push(curfew.exec.RestartMeta { path: "/Applications/Beacon.app".clone(), name: "Beacon".clone(), bundle_id: "com.example.beacon".clone(), version: "1.0.0".clone() })
+    out.push(curfew.exec.RestartMeta { path: "/Applications/Hermes Agent.app".clone(), name: "Hermes Agent".clone(), bundle_id: "com.nousresearch.hermes-bundled".clone(), version: "0.9.0".clone() })
+    out.push(curfew.exec.RestartMeta { path: "/Applications/Tiny.app".clone(), name: "Tiny".clone(), bundle_id: "".clone(), version: "".clone() })
+    out
+}
+
+fn rst_journal(e: RstEnv) -> Vec<curfew.exec.JournalRecord> needs { std.sys.Fs } {
+    curfew.exec.load_journal(e.store.clone()).records
+}
+
+fn rst_store_entries(e: RstEnv) -> u64 needs { std.sys.Fs } {
+    let p = "${e.base}/store/journal.jsonl".clone()
+    if !curfew.exec.lexists(p) { return 0u64 }
+    rst_sim_lines(p).len()
+}
+
+// ---- guard matrix ----
+
+test "restart guards: app self, ancestor, system, apple, uid 0, no-bundle-id, not-found, unknown" {
+    provide { std.sys.Host } {
+        let snap = rst_snap_ok()
+        let metas = rst_meta_fix()
+        // Eligible baseline: Aurora by name, by bundle id and by path all resolve to the same plan.
+        let by_name = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Aurora".clone(), 501u32, 0u32)
+        assert by_name.ok && !by_name.refused
+        assert by_name.app == "Aurora" && by_name.bundle_id == "com.example.aurora"
+        assert by_name.path == "/Applications/Aurora.app"
+        assert by_name.count == 2u64 && by_name.pids.len() == 2u64 && by_name.pids[0] == 2100u32 && by_name.pids[1] == 2101u32
+        assert by_name.rss == 655360u64 * 1024u64 + 491520u64 * 1024u64
+        assert by_name.oldest_secs == 26u64 * 3600u64 + 600u64
+        assert by_name.commands.len() == 2u64
+        assert by_name.commands[0].contains("/usr/bin/osascript -e 'tell application id \"com.example.aurora\" to quit'")
+        assert by_name.commands[1] == "/usr/bin/open -a /Applications/Aurora.app"
+        assert by_name.warning.contains("unsaved work")
+        assert !by_name.reversible && by_name.reversible_by.contains("not reversible")
+        assert curfew.exec.restart_action_exit_code(by_name.clone()) == 0u8
+        let by_id = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "app:com.example.aurora".clone(), 501u32, 0u32)
+        assert by_id.ok && by_id.bundle_id == "com.example.aurora" && by_id.count == 2u64
+        let by_path = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "/Applications/Aurora.app".clone(), 501u32, 0u32)
+        assert by_path.ok && by_path.bundle_id == "com.example.aurora"
+        // Hermes is allowed only when it is NOT an ancestor, and only with the explicit warning.
+        let herm = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Hermes Agent".clone(), 501u32, 0u32)
+        assert herm.ok && !herm.refused
+        let hwarn = false
+        for w in herm.warnings.clone() { if w.contains("Hermes Agent") && w.contains("ai.hermes.gateway") { hwarn = true } }
+        assert hwarn
+        // Hermes in Curfew's ancestor chain refuses. `my_pid` inside the app means this
+        // very process runs from the bundle → protected-curfew-self; an ancestor pid in
+        // ctx.curfew_ancestors → protected-ancestor; no app is restarted while it is
+        // Curfew's parent chain.
+        let herm_self = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Hermes Agent".clone(), 501u32, 2400u32)
+        assert herm_self.refused && herm_self.refusal == "refused:protected-curfew-self"
+        assert curfew.exec.restart_action_exit_code(herm_self) == 4u8
+        let ctx_anc = curfew.model.ScanContext {
+            home: "/Users/owner".clone(), caller_uid: 501u32, current_cwd: "".clone(),
+            temp_root: "/tmp".clone(), captured_at: 1797940800u64, curfew_ancestors: [2400u32],
+        }
+        let herm_ctx = curfew.exec.restart_plan_from_snap(ctx_anc, curfew.exec.store_at("/nope".clone(), "/tmp".clone()), 501u32, "app".clone(), "Hermes Agent".clone(), snap.clone(), metas.clone(), 0u32)
+        assert herm_ctx.refused && herm_ctx.refusal == "refused:protected-ancestor"
+        // my_pid inside the app bundle → protected-curfew-self.
+        let self_pid = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Aurora".clone(), 501u32, 2100u32)
+        assert self_pid.refused && self_pid.refusal == "refused:protected-curfew-self"
+        // uid 0 caller refuses before any snapshot use.
+        let root = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Aurora".clone(), 0u32, 0u32)
+        assert root.refused && root.refusal == "refused:root-not-allowed"
+        // Tiny has no bundle metadata → no bundle id → refuse (never invent one).
+        let tiny = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "Tiny".clone(), 501u32, 0u32)
+        assert tiny.refused && tiny.refusal == "refused:no-bundle-id" && curfew.exec.restart_action_exit_code(tiny) == 4u8
+        // Unknown / standalone / empty targets.
+        let none = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "No Such App".clone(), 501u32, 0u32)
+        assert none.refused && none.refusal == "refused:not-found" && curfew.exec.restart_action_exit_code(none) == 2u8
+        let omp = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "omp".clone(), 501u32, 0u32)
+        assert omp.refused && omp.refusal == "refused:not-found"
+        let empty = rst_plan_pure(snap.clone(), metas.clone(), "app".clone(), "  ".clone(), 501u32, 0u32)
+        assert empty.refused && empty.refusal == "refused:invalid-target"
+        let badkind = rst_plan_pure(snap.clone(), metas.clone(), "widget".clone(), "Aurora".clone(), 501u32, 0u32)
+        assert badkind.refused && badkind.refusal == "refused:invalid-target"
+        // Snapshot unavailable → exit 5.
+        let nosnap = rst_plan_pure(curfew.exec.RestartSnap { ok: false, err: "ps: no process rows captured".clone() }, metas.clone(), "app".clone(), "Aurora".clone(), 501u32, 0u32)
+        assert nosnap.refused && nosnap.refusal == "refused:snapshot-unavailable"
+        assert curfew.exec.restart_action_exit_code(nosnap) == 5u8
+
+        // Curfew self, /System, Apple UI apps and Apple bundle ids.
+        let extra = "4100 1 501 90000 01:00 0:01 S ?? 0 /Applications/Curfew.app/Contents/MacOS/Curfew\n4200 1 501 90000 01:00 0:01 S ?? 0 /System/Applications/Stocks.app/Contents/MacOS/Stocks\n4300 1 501 90000 01:00 0:01 S ?? 0 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n4400 1 501 90000 01:00 0:01 S ?? 0 /System/Library/CoreServices/Dock.app/Contents/MacOS/Dock\n4500 1 501 90000 01:00 0:01 S ?? 0 /Applications/Notes.app/Contents/MacOS/Notes\n4600 1 0 90000 01:00 0:01 S ?? 0 /Applications/RootApp.app/Contents/MacOS/rootapp\n";
+        let snap2 = curfew.exec.restart_snap_from_text("${RST_PS_BASE}${RST_PS_APPS}${extra}".clone(), RST_LC_BASE.clone(), 0u64)
+        let metas2 = rst_meta_fix()
+        metas2.push(curfew.exec.RestartMeta { path: "/Applications/Curfew.app".clone(), name: "Curfew".clone(), bundle_id: "dev.curfew.app".clone(), version: "2.0.0".clone() })
+        metas2.push(curfew.exec.RestartMeta { path: "/System/Applications/Stocks.app".clone(), name: "Stocks".clone(), bundle_id: "com.apple.stocks".clone(), version: "16.0".clone() })
+        metas2.push(curfew.exec.RestartMeta { path: "/System/Library/CoreServices/Finder.app".clone(), name: "Finder".clone(), bundle_id: "com.apple.finder".clone(), version: "1.0".clone() })
+        metas2.push(curfew.exec.RestartMeta { path: "/System/Library/CoreServices/Dock.app".clone(), name: "Dock".clone(), bundle_id: "com.apple.dock".clone(), version: "1.0".clone() })
+        metas2.push(curfew.exec.RestartMeta { path: "/Applications/Notes.app".clone(), name: "Notes".clone(), bundle_id: "com.apple.Notes".clone(), version: "4.0".clone() })
+        metas2.push(curfew.exec.RestartMeta { path: "/Applications/RootApp.app".clone(), name: "RootApp".clone(), bundle_id: "com.example.rootapp".clone(), version: "1.0".clone() })
+        let curfew_self = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "Curfew".clone(), 501u32, 0u32)
+        assert curfew_self.refused && curfew_self.refusal == "refused:protected-curfew-self"
+        let curfew_id = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "dev.curfew.app".clone(), 501u32, 0u32)
+        assert curfew_id.refused && curfew_id.refusal == "refused:protected-curfew-self"
+        let stocks = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "Stocks".clone(), 501u32, 0u32)
+        assert stocks.refused && stocks.refusal == "refused:protected-system"
+        let finder = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "Finder".clone(), 501u32, 0u32)
+        assert finder.refused && finder.refusal == "refused:protected-system"
+        let dock = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "Dock".clone(), 501u32, 0u32)
+        assert dock.refused && dock.refusal == "refused:protected-system"
+        let notes = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "Notes".clone(), 501u32, 0u32)
+        assert notes.refused && notes.refusal == "refused:protected-apple"
+        let rootapp = rst_plan_pure(snap2.clone(), metas2.clone(), "app".clone(), "RootApp".clone(), 501u32, 0u32)
+        assert rootapp.refused && rootapp.refusal == "refused:root-not-allowed"
+
+        // Two running apps sharing a name → refuse (never guess).
+        let dup = "5100 1 501 9000 01:00 0:01 S ?? 0 /Applications/One/Beacon.app/Contents/MacOS/beacon\n5200 1 501 9000 01:00 0:01 S ?? 0 /Applications/Two/Beacon.app/Contents/MacOS/beacon\n";
+        let snap3 = curfew.exec.restart_snap_from_text("${RST_PS_BASE}${dup}".clone(), RST_LC_BASE.clone(), 0u64)
+        let metas3 = Vec.new<curfew.exec.RestartMeta>()
+        metas3.push(curfew.exec.RestartMeta { path: "/Applications/One/Beacon.app".clone(), name: "Beacon".clone(), bundle_id: "com.example.beacon.one".clone(), version: "1".clone() })
+        metas3.push(curfew.exec.RestartMeta { path: "/Applications/Two/Beacon.app".clone(), name: "Beacon".clone(), bundle_id: "com.example.beacon.two".clone(), version: "1".clone() })
+        let multi = rst_plan_pure(snap3.clone(), metas3.clone(), "app".clone(), "Beacon".clone(), 501u32, 0u32)
+        assert multi.refused && multi.refusal == "refused:multiple-matches"
+        let one = rst_plan_pure(snap3.clone(), metas3.clone(), "app".clone(), "com.example.beacon.two".clone(), 501u32, 0u32)
+        assert one.ok && one.path == "/Applications/Two/Beacon.app"
+
+        // Static guards agree with the UI affordance helper.
+        assert curfew.exec.restart_app_ui_block("com.example.aurora".clone(), "Aurora".clone(), "/Applications/Aurora.app".clone(), false) == ""
+        assert curfew.exec.restart_app_ui_block("com.nousresearch.hermes-bundled".clone(), "Hermes Agent".clone(), "/Applications/Hermes Agent.app".clone(), false) == "refused:protected-hermes"
+        assert curfew.exec.restart_app_ui_block("com.example.aurora".clone(), "Aurora".clone(), "/Applications/Aurora.app".clone(), true) == "refused:protected-hermes"
+        assert curfew.exec.restart_app_ui_block("com.apple.finder".clone(), "Finder".clone(), "/System/Library/CoreServices/Finder.app".clone(), false) == "refused:protected-system"
+        assert curfew.exec.restart_app_ui_block("com.apple.Notes".clone(), "Notes".clone(), "/Applications/Notes.app".clone(), false) == "refused:protected-apple"
+        assert curfew.exec.restart_app_ui_block("dev.curfew.app".clone(), "Curfew".clone(), "/Applications/Curfew.app".clone(), false) == "refused:protected-curfew-self"
+        assert curfew.exec.restart_app_ui_block("".clone(), "Tiny".clone(), "/Applications/Tiny.app".clone(), false) == "refused:no-bundle-id"
+        // ... and the planner never offers an affordance the guards would refuse.
+        assert curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("/nope".clone(), "/tmp".clone()), 501u32, "app".clone(), "Tiny".clone(), curfew.exec.restart_snap_from_text("${RST_PS_BASE}${RST_PS_APPS}".clone(), RST_LC_BASE.clone(), 0u64), rst_meta_fix(), 0u32).refusal == curfew.exec.restart_app_ui_block("".clone(), "Tiny".clone(), "/Applications/Tiny.app".clone(), false)
+    }
+}
+
+test "restart guards: service hermes, curfew, apple, app-managed, not-found, not-running, identity mismatch, uid, non-user-domain" {
+    provide { std.sys.Host } {
+        let snap = rst_snap_ok()
+        let metas = rst_meta_fix()
+        let ok = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.example.beacon-agent".clone(), 501u32, 0u32)
+        assert ok.ok && !ok.refused
+        assert ok.label == "com.example.beacon-agent" && ok.domain == "gui/501/com.example.beacon-agent"
+        assert ok.pids.len() == 1u64 && ok.pids[0] == 3200u32
+        assert ok.count == 1u64 && ok.rss == 614400u64 * 1024u64
+        assert ok.path == "/usr/bin/node"
+        assert ok.commands.len() == 1u64 && ok.commands[0] == "/bin/launchctl kickstart -k gui/501/com.example.beacon-agent"
+        assert !ok.reversible
+        assert curfew.exec.restart_action_exit_code(ok.clone()) == 0u8
+        // service:<label> prefix and a clean label both work.
+        let pref = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "service:com.example.beacon-agent".clone(), 501u32, 0u32)
+        assert pref.ok && pref.label == "com.example.beacon-agent"
+        // Protected / refused rows.
+        let hermes = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "ai.hermes.gateway".clone(), 501u32, 0u32)
+        assert hermes.refused && hermes.refusal == "refused:protected-hermes" && curfew.exec.restart_action_exit_code(hermes) == 4u8
+        let hermes2 = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.nousresearch.hermes-bundled".clone(), 501u32, 0u32)
+        assert hermes2.refused && hermes2.refusal == "refused:protected-hermes"
+        let curfew_l = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "dev.curfew.app".clone(), 501u32, 0u32)
+        assert curfew_l.refused && curfew_l.refusal == "refused:protected-curfew-self"
+        let apple = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.apple.some-agent".clone(), 501u32, 0u32)
+        assert apple.refused && apple.refusal == "refused:protected-apple"
+        let appm = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "application.com.example.aurora.111.222".clone(), 501u32, 0u32)
+        assert appm.refused && appm.refusal == "refused:app-managed"
+        let bad = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "../evil".clone(), 501u32, 0u32)
+        assert bad.refused && bad.refusal == "refused:invalid-label"
+        let nf = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.example.nope".clone(), 501u32, 0u32)
+        assert nf.refused && nf.refusal == "refused:not-found" && curfew.exec.restart_action_exit_code(nf) == 2u8
+        let idle = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.example.idle".clone(), 501u32, 0u32)
+        assert idle.refused && idle.refusal == "refused:not-running"
+        let root = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.example.beacon-agent".clone(), 0u32, 0u32)
+        assert root.refused && root.refusal == "refused:root-not-allowed"
+        // launchd reports a pid that the process table does not have (stale/reused pid).
+        let lc_stale = "PID\tStatus\tLabel\n99999\t0\tcom.example.ghost\n"
+        let snap_stale = curfew.exec.restart_snap_from_text("${RST_PS_BASE}${RST_PS_APPS}".clone(), lc_stale.clone(), 0u64)
+        let ghost = rst_plan_pure(snap_stale.clone(), metas.clone(), "service".clone(), "com.example.ghost".clone(), 501u32, 0u32)
+        assert ghost.refused && ghost.refusal == "refused:identity-mismatch"
+        // Job pid runs as uid 0 → root-not-allowed; as another uid → not-user-domain.
+        let lc_uid = "PID\tStatus\tLabel\n7001\t0\tcom.example.rootjob\n7002\t0\tcom.example.otherjob\n"
+        let ps_uid = "${RST_PS_BASE}7001 1 0 8192 01:00 0:01 S ?? 0 /usr/local/bin/rootjob\n7002 1 502 8192 01:00 0:01 S ?? 0 /usr/local/bin/otherjob\n"
+        let snap_uid = curfew.exec.restart_snap_from_text(ps_uid, lc_uid.clone(), 0u64)
+        let rj = rst_plan_pure(snap_uid.clone(), metas.clone(), "service".clone(), "com.example.rootjob".clone(), 501u32, 0u32)
+        assert rj.refused && rj.refusal == "refused:root-not-allowed"
+        let oj = rst_plan_pure(snap_uid.clone(), metas.clone(), "service".clone(), "com.example.otherjob".clone(), 501u32, 0u32)
+        assert oj.refused && oj.refusal == "refused:not-user-domain"
+        // A launchd label whose pid is an app-bundle process → app-managed (restart the app instead).
+        let lc_app = "PID\tStatus\tLabel\n2300\t0\tcom.example.sneaky\n"
+        let snap_app = curfew.exec.restart_snap_from_text("${RST_PS_BASE}${RST_PS_APPS}".clone(), lc_app.clone(), 0u64)
+        let sneaky = rst_plan_pure(snap_app.clone(), metas.clone(), "service".clone(), "com.example.sneaky".clone(), 501u32, 0u32)
+        assert sneaky.refused && sneaky.refusal == "refused:app-managed"
+        // Curfew's own pid / an ancestor pid as the service pid refuses.
+        let selfs = rst_plan_pure(snap.clone(), metas.clone(), "service".clone(), "com.example.beacon-agent".clone(), 501u32, 3200u32)
+        assert selfs.refused && selfs.refusal == "refused:protected-curfew-self"
+        // UI affordance guard.
+        assert curfew.exec.restart_service_ui_block("com.example.beacon-agent".clone(), true, 3200u32) == ""
+        assert curfew.exec.restart_service_ui_block("ai.hermes.gateway".clone(), true, 2400u32) == "refused:protected-hermes"
+        assert curfew.exec.restart_service_ui_block("application.com.example.aurora.111.222".clone(), true, 2100u32) == "refused:app-managed"
+        assert curfew.exec.restart_service_ui_block("com.apple.foo".clone(), true, 1u32) == "refused:protected-apple"
+        assert curfew.exec.restart_service_ui_block("com.example.idle".clone(), true, 0u32) == "refused:not-running"
+        assert curfew.exec.restart_service_ui_block("com.example.nope".clone(), false, 0u32) == "refused:not-found"
+    }
+}
+
+// ---- fixture snapshot / metadata / dry-run journal ----
+
+test "restart fixture snapshot + meta: pure, deterministic, dry-run writes no journal" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-fixture")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let snap = curfew.exec.restart_fixture_snap("fixtures/memory".clone())
+        assert snap.ok && snap.procs.len() == 13u64 && snap.jobs.len() == 5u64
+        let metas = curfew.exec.restart_fixture_meta("fixtures/memory".clone())
+        assert metas.len() == 3u64
+        let aurora = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "app".clone(), "app:com.example.aurora".clone(), snap.clone(), metas.clone(), 0u32)
+        assert aurora.ok && !aurora.refused
+        assert aurora.app == "Aurora" && aurora.count == 2u64 && aurora.rss == (655360u64 + 491520u64) * 1024u64
+        assert aurora.pids.len() == 2u64
+        // Dry-run plan never creates the store directory or a journal file.
+        assert !curfew.exec.lexists("${td.path()}/store".clone())
+        // The fixture Hermes app is allowed by the planner (not an ancestor) with the warning...
+        let herm = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "app".clone(), "com.example.hermes-bundled".clone(), snap.clone(), metas.clone(), 0u32)
+        assert herm.refused && herm.refusal == "refused:not-found"
+        let herm2 = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "app".clone(), "Hermes Agent".clone(), snap.clone(), metas.clone(), 0u32)
+        assert herm2.ok && herm2.bundle_id == "com.nousresearch.hermes-bundled"
+        // ... while the UI affordance marks it protected (no restart button in Memory).
+        assert curfew.exec.restart_app_ui_block("com.nousresearch.hermes-bundled".clone(), "Hermes Agent".clone(), "/Applications/Hermes Agent.app".clone(), true) == "refused:protected-hermes"
+        // Service fixture rows: eligible (beacon-agent, tick), app-managed / hermes / idle refused.
+        let svc = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "service".clone(), "com.example.beacon-agent".clone(), snap.clone(), metas.clone(), 0u32)
+        assert svc.ok && svc.pids[0] == 3200u32 && svc.commands[0] == "/bin/launchctl kickstart -k gui/501/com.example.beacon-agent"
+        let tick = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "service".clone(), "com.example.tick".clone(), snap.clone(), metas.clone(), 0u32)
+        assert tick.ok && tick.pids[0] == 3300u32 && tick.commands[0] == "/bin/launchctl kickstart -k gui/501/com.example.tick"
+        let appjob = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "service".clone(), "application.com.example.aurora.111.222".clone(), snap.clone(), metas.clone(), 0u32)
+        assert appjob.refused && appjob.refusal == "refused:app-managed"
+        let hgw = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "service".clone(), "ai.hermes.gateway".clone(), snap.clone(), metas.clone(), 0u32)
+        assert hgw.refused && hgw.refusal == "refused:protected-hermes"
+        let idlejob = curfew.exec.restart_plan_from_snap(rst_ctx_ok(), curfew.exec.store_at("${td.path()}/store".clone(), "/tmp".clone()), 501u32, "service".clone(), "com.example.idle".clone(), snap.clone(), metas.clone(), 0u32)
+        assert idlejob.refused && idlejob.refusal == "refused:not-running"
+        assert !curfew.exec.lexists("${td.path()}/store".clone())
+        // Missing / empty fixture dir: no invented snapshot.
+        let empty = curfew.exec.restart_fixture_snap("${td.path()}/nothing".clone())
+        assert !empty.ok && empty.procs.len() == 0u64
+        assert curfew.exec.restart_fixture_meta("${td.path()}/nothing".clone()).len() == 0u64
+        let noplan = rst_plan_pure(empty, metas.clone(), "app".clone(), "Aurora".clone(), 501u32, 0u32)
+        assert noplan.refused && noplan.refusal == "refused:snapshot-unavailable"
+    }
+}
+
+// ---- apply through the injected runner ----
+
+test "restart apply app: graceful quit then relaunch, verified new pid, journal intent → outcome, --store isolated" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-apply-app")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = rst_setup(td.path(), "".clone())
+        // The bundle dir must exist for the live planner's path guard.
+        let _ = try { std.sys.Fs.make_dir_all("${e.base}/Applications/Aurora.app/Contents".clone())?; true } catch { std.sys.IoError { .. } => false }
+        // Point the sim ps at the TempDir bundle (never a real /Applications path).
+        let ps = rst_sim_read("${e.sim}/ps.txt".clone())
+        rst_sim_write("${e.sim}/ps.txt".clone(), ps.replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        rst_sim_write("${e.sim}/apps.txt".clone(), "${RST_APPS_META}".replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert doc.mode == "applied" && doc.ok && doc.verified
+            assert doc.result == "restarted:app"
+            assert doc.old_pids.len() == 2u64 && doc.new_pids.len() == 1u64
+            assert doc.new_pids[0] == 9100u32
+            assert doc.new_rss == 80000u64 * 1024u64
+            assert doc.journal_id == "restart:app:com.example.aurora"
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 0u8
+        }
+        // Commands: exactly one osascript quit and one open -a after the quit.
+        let calls = rst_calls(e.clone())
+        let quit_at = 0u64
+        let open_at = 0u64
+        for i in 0..calls.len() {
+            if calls[i].starts_with("/usr/bin/osascript -e tell application id \"com.example.aurora\" to quit") { quit_at = i + 1u64 }
+            if calls[i].starts_with("/usr/bin/open -a ${e.base}/Applications/Aurora.app") { open_at = i + 1u64 }
+        }
+        assert quit_at > 0u64 && open_at > 0u64 && quit_at < open_at
+        // Never any kill: no /bin/kill, no SIGKILL/SIGTERM tool call.
+        for c in calls.clone() {
+            assert !c.contains("/bin/kill") && !c.contains("SIGKILL") && !c.contains("kill -9")
+            assert !c.contains("sudo")
+        }
+        // Old pids are gone, one new pid is in the process table under the bundle.
+        let snap_after = curfew.exec.restart_fixture_snap(e.sim.clone())
+        let mut_gone = curfew.exec.rst_left(snap_after.clone(), [2100u32, 2101u32]) == 0u64
+        assert mut_gone
+        assert curfew.exec.rst_new_pid(snap_after.clone(), "${e.base}/Applications/Aurora.app".clone(), [2100u32, 2101u32]) == 9100u32
+        // Journal: intent then outcome, same entry id, outcome verified, plan json carries old/new pids.
+        let recs = rst_journal(e.clone())
+        assert recs.len() == 2u64
+        assert recs[0].kind == "intent" && recs[1].kind == "outcome"
+        assert recs[0].entry_id == "restart:app:com.example.aurora" && recs[1].entry_id == recs[0].entry_id
+        assert recs[0].action == "Restart" && recs[1].action == "Restart"
+        assert recs[0].seq + 1u64 == recs[1].seq
+        assert recs[1].verified && recs[1].result == "restarted:app"
+        assert recs[0].plan.contains("\"OldPIDs\":[2100,2101]")
+        assert recs[1].plan.contains("\"NewPIDs\":[9100]")
+        assert curfew.exec.journal_balanced(recs.clone())
+        assert curfew.exec.unresolved(recs.clone()).len() == 0u64
+        assert recs[0].ts > 0u64 && recs[1].ts >= recs[0].ts
+        // Only the TempDir store exists; the default store path is never referenced.
+        assert curfew.exec.journal_path(e.store.clone()) == "${e.base}/store/journal.jsonl"
+        assert rst_store_entries(e.clone()) == 2u64
+        // Bounded polling: sleeps were simulated, snapshots were polled a bounded number of times.
+        let sleeps = rst_sim_lines("${e.sim}/sleeps.txt".clone()).len()
+        assert sleeps > 0u64 && sleeps <= 2u64 + 50u64
+    }
+}
+
+test "restart apply app: still-running timeout refuses and leaves the app running (no kill)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-apply-hang")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = rst_setup(td.path(), "".clone())
+        let _ = try { std.sys.Fs.make_dir_all("${e.base}/Applications/Aurora.app/Contents".clone())?; true } catch { std.sys.IoError { .. } => false }
+        let ps = rst_sim_read("${e.sim}/ps.txt".clone())
+        rst_sim_write("${e.sim}/ps.txt".clone(), ps.replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        rst_sim_write("${e.sim}/apps.txt".clone(), "${RST_APPS_META}".replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        rst_sim_write("${e.sim}/quit_hang.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert doc.mode == "applied" && !doc.ok && !doc.verified
+            assert doc.refused && doc.refusal == "refused:still-running" && doc.result == "refused:still-running"
+            assert doc.reason.contains("no force-kill was attempted")
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 4u8
+            // open was never called: the reopen step runs only after every old pid exited.
+            assert !rst_any_call(e.clone(), "/usr/bin/open".clone())
+        }
+        // Both old pids are still running; nothing was killed.
+        let snap_after = curfew.exec.restart_fixture_snap(e.sim.clone())
+        assert curfew.exec.rst_left(snap_after.clone(), [2100u32, 2101u32]) == 2u64
+        assert !rst_any_call(e.clone(), "kill".clone())
+        // Journal: intent then refused outcome, verified=false.
+        let recs = rst_journal(e.clone())
+        assert recs.len() == 2u64 && recs[1].kind == "outcome" && !recs[1].verified
+        assert recs[1].result == "refused:still-running"
+        assert curfew.exec.journal_balanced(recs.clone())
+        // The 8 s quit wait is bounded: 8 s / 250 ms = 32 polls plus the reopen/rss sleeps are absent.
+        let sleeps = rst_sim_lines("${e.sim}/sleeps.txt".clone()).len()
+        assert sleeps == 32u64
+        // A second apply journals a NEW pair (no outcome without intent).
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc2 = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert doc2.refusal == "refused:still-running"
+        }
+        let recs2 = rst_journal(e.clone())
+        assert recs2.len() == 4u64 && curfew.exec.journal_balanced(recs2.clone())
+        assert curfew.exec.unresolved(recs2.clone()).len() == 0u64
+        assert recs2[2].entry_id == recs2[0].entry_id && recs2[2].seq == recs2[0].seq + 2u64 && recs2[3].seq == recs2[2].seq + 1u64
+    }
+}
+
+test "restart apply app: Apple Events denied, quit failure, open failure, no new pid — honest outcomes" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-apply-fail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = rst_setup(td.path(), "".clone())
+        let _ = try { std.sys.Fs.make_dir_all("${e.base}/Applications/Aurora.app/Contents".clone())?; true } catch { std.sys.IoError { .. } => false }
+        let ps = rst_sim_read("${e.sim}/ps.txt".clone())
+        rst_sim_write("${e.sim}/ps.txt".clone(), ps.replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        rst_sim_write("${e.sim}/apps.txt".clone(), "${RST_APPS_META}".replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        // 1. Apple Events denied → refused:apple-event-denied (exit 3), app untouched.
+        rst_sim_write("${e.sim}/deny_ae.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert doc.refused && doc.refusal == "refused:apple-event-denied" && !doc.verified && !doc.ok
+            assert doc.result == "refused:apple-event-denied"
+            assert doc.reason.contains("Automation")
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 3u8
+        }
+        assert !rst_any_call(e.clone(), "/usr/bin/open".clone())
+        assert curfew.exec.rst_left(curfew.exec.restart_fixture_snap(e.sim.clone()), [2100u32, 2101u32]) == 2u64
+        let _ = try { std.sys.Fs.remove("${e.sim}/deny_ae.txt".clone())?; true } catch { std.sys.IoError { .. } => false }
+        // 2. osascript fails → failed:quit (exit 1).
+        rst_sim_write("${e.sim}/quit_fail.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert !doc.refused && !doc.ok && !doc.verified && doc.result == "failed:quit(exit 1)"
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 1u8
+        }
+        let _ = try { std.sys.Fs.remove("${e.sim}/quit_fail.txt".clone())?; true } catch { std.sys.IoError { .. } => false }
+        // 3. open fails → failed:open (exit 1); the quit already happened, so the app is closed.
+        rst_sim_write("${e.sim}/open_fail.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert !doc.ok && !doc.verified && doc.result.starts_with("failed:open(exit 1)")
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 1u8
+        }
+        assert curfew.exec.rst_left(curfew.exec.restart_fixture_snap(e.sim.clone()), [2100u32, 2101u32]) == 0u64
+        let _ = try { std.sys.Fs.remove("${e.sim}/open_fail.txt".clone())?; true } catch { std.sys.IoError { .. } => false }
+        // 4. open succeeds but no new pid appears → failed:no-new-pid, never claimed as restarted.
+        // (The app was reopened by the fixture environment for a fresh attempt.)
+        let ps4 = rst_sim_read("${e.sim}/ps.txt".clone())
+        rst_sim_write("${e.sim}/ps.txt".clone(), "${ps4}2100 1 501 655360 26:10:00 12:01 S ?? 0 ${e.base}/Applications/Aurora.app/Contents/MacOS/aurora\n2101 2100 501 491520 05:00:00 3:20 S ?? 0 ${e.base}/Applications/Aurora.app/Contents/Frameworks/Aurora Helper.app/Contents/MacOS/Aurora Helper\n".clone())
+        rst_sim_write("${e.sim}/no_new_pid.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "com.example.aurora".clone())
+            assert !doc.ok && !doc.verified && doc.result == "failed:no-new-pid"
+            assert doc.new_pids.len() == 0u64
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 1u8
+        }
+        // Every attempt journaled intent → outcome with verified=false; balanced.
+        let recs = rst_journal(e.clone())
+        assert recs.len() == 8u64 && curfew.exec.journal_balanced(recs.clone())
+        let outcomes = 0u64
+        for r in recs.clone() { if r.kind == "outcome" { outcomes += 1u64; assert !r.verified } }
+        assert outcomes == 4u64
+    }
+}
+
+test "restart apply service: kickstart verified new pid, idle job, failure modes, journal" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-apply-svc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let e = rst_setup(td.path(), "".clone())
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e.store.clone(), 501u32, "service".clone(), "com.example.beacon-agent".clone())
+            assert doc.mode == "applied" && doc.ok && doc.verified
+            assert doc.result == "restarted:service"
+            assert doc.old_pids.len() == 1u64 && doc.old_pids[0] == 3200u32
+            assert doc.new_pids.len() == 1u64 && doc.new_pids[0] == 9100u32
+            assert doc.new_rss == 80000u64 * 1024u64
+            assert doc.journal_id == "restart:service:com.example.beacon-agent"
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 0u8
+        }
+        assert rst_any_call(e.clone(), "/bin/launchctl kickstart -k gui/501/com.example.beacon-agent".clone())
+        assert !rst_any_call(e.clone(), "sudo".clone())
+        let snap_after = curfew.exec.restart_fixture_snap(e.sim.clone())
+        assert curfew.exec.rst_left(snap_after.clone(), [3200u32]) == 0u64
+        // The restarted service is still a standalone (non-bundle) process (no new bundle pid).
+        assert curfew.exec.rst_new_pid(snap_after.clone(), "/Applications/Aurora.app".clone(), [2100u32, 2101u32, 3200u32]) == 0u32
+        let (has_row, row_pid) = curfew.exec.rst_row_pid(snap_after.clone(), "com.example.beacon-agent".clone())
+        assert has_row && row_pid == 9100u32
+        let recs = rst_journal(e.clone())
+        assert recs.len() == 2u64 && recs[0].kind == "intent" && recs[1].kind == "outcome"
+        assert recs[1].verified && recs[1].result == "restarted:service"
+        assert recs[0].entry_id == "restart:service:com.example.beacon-agent"
+        assert recs[1].plan.contains("\"NewPIDs\":[9100]")
+        assert curfew.exec.journal_balanced(recs.clone())
+
+        // An on-demand job that stops after kickstart: recorded as loaded idle, not running.
+        let e2 = rst_setup("${td.path()}/idle".clone(), "".clone())
+        rst_sim_write("${e2.sim}/kick_idle.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e2.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e2.store.clone(), 501u32, "service".clone(), "com.example.beacon-agent".clone())
+            assert doc.ok && doc.verified && doc.result == "restarted:service-idle"
+            assert doc.new_pids.len() == 0u64
+            let idle_note = false
+            for n in doc.notes.clone() { if n.contains("loaded with no running pid") { idle_note = true } }
+            assert idle_note
+        }
+        // kickstart does nothing → timeout → refused:still-running (no signal sent by Curfew).
+        let e3 = rst_setup("${td.path()}/noop".clone(), "".clone())
+        rst_sim_write("${e3.sim}/kick_noop.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e3.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e3.store.clone(), 501u32, "service".clone(), "com.example.beacon-agent".clone())
+            assert !doc.ok && !doc.verified && doc.refused && doc.refusal == "refused:still-running"
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 4u8
+            let recs = rst_journal(e3.clone())
+            assert recs.len() == 2u64 && recs[1].result == "refused:still-running" && !recs[1].verified
+        }
+        // kickstart denied (permission) → refused:permission-denied (exit 3).
+        let e4 = rst_setup("${td.path()}/deny".clone(), "".clone())
+        rst_sim_write("${e4.sim}/kick_deny.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e4.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e4.store.clone(), 501u32, "service".clone(), "com.example.beacon-agent".clone())
+            assert doc.refused && doc.refusal == "refused:permission-denied" && !doc.verified
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 3u8
+        }
+        // kickstart fails (other exit) → failed:kickstart(exit 37) (exit 1).
+        let e5 = rst_setup("${td.path()}/fail".clone(), "".clone())
+        rst_sim_write("${e5.sim}/kick_fail.txt".clone(), "1\n".clone())
+        provide { SimRestartTools(e5.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e5.store.clone(), 501u32, "service".clone(), "com.example.beacon-agent".clone())
+            assert !doc.ok && !doc.verified && doc.result == "failed:kickstart(exit 37)"
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 1u8
+        }
+        // Guard refusal at apply time journals nothing at all.
+        let e6 = rst_setup("${td.path()}/refuse".clone(), "".clone())
+        provide { SimRestartTools(e6.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e6.store.clone(), 501u32, "service".clone(), "ai.hermes.gateway".clone())
+            assert doc.refused && doc.refusal == "refused:protected-hermes"
+            assert !rst_any_call(e6.clone(), "kickstart".clone())
+        }
+        assert rst_store_entries(e6.clone()) == 0u64
+        assert !curfew.exec.lexists("${e6.base}/store/journal.jsonl".clone())
+    }
+}
+
+test "restart apply: PID reuse is never accepted as a new pid; dry-run journal isolation; unreadable journal stops mutation" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-pidreuse")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        // Identity helper: a process that was already running before is never a "new" pid.
+        let snap = curfew.exec.restart_snap_from_text("${RST_PS_BASE}2100 1 501 655360 26:10:00 12:01 S ?? 0 /Applications/Aurora.app/Contents/MacOS/aurora\n2101 2100 501 491520 05:00:00 3:20 S ?? 0 /Applications/Aurora.app/Contents/Frameworks/Aurora Helper.app/Contents/MacOS/Aurora Helper\n".clone(), "".clone(), 0u64)
+        assert curfew.exec.rst_new_pid(snap.clone(), "/Applications/Aurora.app".clone(), [2100u32, 2101u32]) == 0u32
+        assert curfew.exec.rst_new_pid(snap.clone(), "/Applications/Aurora.app".clone(), [2100u32]) == 2101u32
+        assert curfew.exec.rst_left(snap.clone(), [2100u32]) == 1u64
+        assert curfew.exec.rst_new_rss(snap.clone(), "/Applications/Aurora.app".clone(), [2100u32]) == 491520u64 * 1024u64
+
+        // Dry-run writes no journal and runs no mutating command.
+        let e = rst_setup("${td.path()}/dry".clone(), "".clone())
+        let _ = try { std.sys.Fs.make_dir_all("${e.base}/Applications/Aurora.app/Contents".clone())?; true } catch { std.sys.IoError { .. } => false }
+        let ps = rst_sim_read("${e.sim}/ps.txt".clone())
+        rst_sim_write("${e.sim}/ps.txt".clone(), ps.replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        rst_sim_write("${e.sim}/apps.txt".clone(), "${RST_APPS_META}".replace("/Applications/".clone(), "${e.base}/Applications/".clone()))
+        provide { SimRestartTools(e.sim.clone()) } {
+            let doc = curfew.exec.restart_plan(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "Aurora".clone())
+            assert doc.ok && doc.mode == "dry-run" && !doc.refused
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 0u8
+        }
+        assert !curfew.exec.lexists("${e.base}/store/journal.jsonl".clone())
+        assert !rst_any_call(e.clone(), "/usr/bin/osascript".clone())
+        assert !rst_any_call(e.clone(), "/usr/bin/open".clone())
+        // Live planner path guard: the bundle dir must exist on disk.
+        provide { SimRestartTools(e.sim.clone()) } {
+            let ghost = curfew.exec.restart_plan(rst_ctx_ok(), e.store.clone(), 501u32, "app".clone(), "Beacon".clone())
+            assert ghost.refused && ghost.refusal == "refused:bundle-missing"
+            assert curfew.exec.restart_action_exit_code(ghost) == 4u8
+        }
+        assert !rst_any_call(e.clone(), "/usr/bin/osascript".clone())
+
+        // A launchd pid that was reused by another (non-bundle) process: the service
+        // planner refuses on uid/domain, and rst_row_pid stays bound to the label row.
+        // Unreadable journal stops mutation before any command runs.
+        let e2 = rst_setup("${td.path()}/badjournal".clone(), "".clone())
+        let _ = try { std.sys.Fs.make_dir_all("${e2.base}/Applications/Aurora.app/Contents".clone())?; true } catch { std.sys.IoError { .. } => false }
+        let ps2 = rst_sim_read("${e2.sim}/ps.txt".clone())
+        rst_sim_write("${e2.sim}/ps.txt".clone(), ps2.replace("/Applications/".clone(), "${e2.base}/Applications/".clone()))
+        rst_sim_write("${e2.sim}/apps.txt".clone(), "${RST_APPS_META}".replace("/Applications/".clone(), "${e2.base}/Applications/".clone()))
+        let _ = try { std.sys.Fs.make_dir_all("${e2.base}/store".clone())?; true } catch { std.sys.IoError { .. } => false }
+        rst_sim_write("${e2.base}/store/journal.jsonl".clone(), "{not json\n".clone())
+        provide { SimRestartTools(e2.sim.clone()) } {
+            let doc = curfew.exec.restart_apply(rst_ctx_ok(), e2.store.clone(), 501u32, "app".clone(), "Aurora".clone())
+            assert !doc.ok && !doc.verified && doc.result.contains("journal")
+            assert curfew.exec.restart_action_exit_code(doc.clone()) == 5u8
+        }
+        assert !rst_any_call(e2.clone(), "/usr/bin/osascript".clone())
+        assert !rst_any_call(e2.clone(), "/usr/bin/open".clone())
+        // The unreadable journal is untouched (no record appended to it).
+        assert rst_sim_read("${e2.base}/store/journal.jsonl".clone()) == "{not json\n"
+    }
+}
+
+test "restart: source safety — graceful only, no SIGKILL/kill/sudo/root/network/model; CLI help lists restart" {
+    provide { std.sys.Host } {
+        let mod = rst_sim_read("packages/curfew.exec/restart.blood".clone())
+        assert mod.contains("pub fn restart_plan")
+        assert mod.contains("pub fn restart_apply")
+        assert mod.contains("kickstart -k")
+        // Absolute tool paths only; no shell string execution; no root escalation; no kill.
+        assert mod.contains("\"/usr/bin/osascript\"")
+        assert mod.contains("\"/usr/bin/open\"")
+        assert mod.contains("\"/bin/launchctl\"")
+        assert mod.contains("\"/bin/ps\"")
+        assert !mod.contains("/usr/bin/sudo") && !mod.contains("sudo launchctl") && !mod.contains("\"sudo\"")
+        assert !mod.contains("/bin/kill") && !mod.contains("kill -9") && !mod.contains("pkill")
+        assert !mod.contains("killall") && !mod.contains("\"kill\"") && !mod.contains("force_kill")
+        assert !mod.contains("SIGTERM")
+        assert !mod.contains("run_argvs")
+        assert !mod.contains("run_batch")
+        assert !mod.contains("std.sys.run_status")
+        assert !mod.contains("http://") && !mod.contains("https://")
+        assert !mod.contains("openai") && !mod.contains("OPENCODE") && !mod.contains("completions")
+        assert !mod.contains("curfew.advise")
+        // The no-force-kill body of the module: SIGKILL appears only as a refusal prose.
+        assert mod.contains("no SIGKILL and no force-kill fallback")
+        assert mod.contains("no SIGKILL is sent by Curfew")
+        assert mod.contains("the app stays; no force-kill") || mod.contains("no force-kill was attempted")
+        // The no-force-kill constants/notes are present and the module never sleeps unbounded.
+        assert mod.contains("RST_QUIT_WAIT_SECS") && mod.contains("RST_OPEN_WAIT_SECS")
+        // CLI: usage lists both restart forms, dispatch and dry-run default.
+        let main = rst_sim_read("packages/curfew.cli/main.blood".clone())
+        assert main.contains("curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]")
+        assert main.contains("curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]")
+        assert main.contains("if args.verb == \"restart\"")
+        assert main.contains("curfew.exec.restart_plan(") && main.contains("curfew.exec.restart_apply(")
+        assert main.contains("let apply = args.yes && !args.dry_run")
+        assert main.contains("choose one of --dry-run or --yes")
+        // Renderer: pure assembly from the doc.
+        let rend = rst_sim_read("packages/curfew.cli/restart.blood".clone())
+        assert rend.contains("pub fn render_restart_action")
+        assert rend.contains("dry-run: no journal written")
+        let bad = ["sudo".clone(), "/bin/kill".clone(), "SIGKILL".clone(), "http".clone(), "run_tool".clone(), "std.sys.Process".clone()]
+        for t in bad { assert !rend.contains(t.clone()) }
+        // App wiring: Memory view buttons send messages; the modal calls the exec doc.
+        let views = rst_sim_read("packages/curfew.app/views4.blood".clone())
+        assert views.contains("btn(mut v, \"a_restart\", p, rlabel.clone(), true, rblock == \"\", msg(.RestartAskApp, sel))")
+        assert views.contains("\"Restart app…\"")
+        assert views.contains("\"Restart service…\"")
+        assert views.contains("modals.blood + load.blood")
+        assert views.contains("RestartAskApp") && views.contains("RestartAskProc")
+        let vbad = ["osascript".clone(), "SIGKILL".clone(), "SIGTERM".clone(), "/bin/kill".clone(), "write_text".clone(), "write_atomic".clone(), "std.sys.Process".clone(), "std.sys.Fs".clone(), "curfew.exec.restart_plan".clone(), "curfew.exec.restart_apply".clone(), "LiveRestartTools".clone(), "restart_fixture_snap".clone(), "want_restart_apply".clone()]
+        for t in vbad { assert !views.contains(t.clone()) }
+        // The foot note names the planned launchctl step in prose only; no such call exists here.
+        assert views.contains("launchctl kickstart -k gui/<uid>/<label>") || views.contains("`launchctl kickstart -k gui/<uid>/<label>`")
+        let modals = rst_sim_read("packages/curfew.app/modals.blood".clone())
+        assert modals.contains("pub fn restart_modal_overlay")
+        assert modals.contains("curfew.exec.RestartActionDoc")
+        assert modals.contains("no force-kill")
+        assert modals.contains("RestartConfirm")
+        assert curfew.exec.rst_is_hermes("com.nousresearch.hermes-bundled".clone(), "Hermes Agent".clone(), "/Applications/Hermes Agent.app".clone())
+        assert !curfew.exec.rst_is_hermes("com.example.aurora".clone(), "Aurora".clone(), "/Applications/Aurora.app".clone())
+    }
+}

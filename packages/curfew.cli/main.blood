@@ -28,6 +28,8 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew mcp uninstall <server> [--from harness]... [--all] [--stop] [--quarantine-install]\n")
     err("                            [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew mcp restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -1107,6 +1109,70 @@ fn run_mcp_action(args: Args) -> u8 needs {
     4u8
 }
 
+/// `curfew restart app <bundle|name|path>` / `curfew restart service <label>`
+/// [--dry-run|--yes] [--json] [--store DIR] (Memory M3). Dry-run is the default
+/// and writes no journal; `--yes` applies (preview -> journal intent -> act ->
+/// verify -> journal outcome). Graceful only: no SIGKILL, no root, no Hermes
+/// gateway, no service outside gui/<uid>. Exit codes 0-6.
+fn run_restart(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.rest.len() != 2u64 {
+        err("curfew restart: expected `curfew restart <app|service> <target> [--dry-run|--yes] [--json] [--store DIR]`\n")
+        usage()
+        return 4u8
+    }
+    if args.use_fixtures || args.fresh || args.pids.len() > 0u64 || args.ports.len() > 0u64
+        || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64
+        || args.exact || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" || args.startup_filter != "" || args.top != ""
+        || args.all || args.stop || args.quarantine_install || args.froms.len() > 0u64 {
+        err("curfew restart: inventory/selection flags do not apply (usage: curfew restart <app|service> <target> [--dry-run|--yes] [--json] [--store DIR])\n")
+        return 4u8
+    }
+    if args.dry_run && args.yes {
+        err("curfew restart: choose one of --dry-run or --yes (dry-run is the default)\n")
+        return 4u8
+    }
+    let sub = args.rest[0].clone()
+    let target = args.rest[1].clone()
+    if sub != "app" && sub != "service" {
+        err("curfew restart: unknown kind '${sub}' (expected app|service)\n")
+        usage()
+        return 4u8
+    }
+    if target.trim().len() == 0u64 {
+        err("curfew restart: target must not be empty\n")
+        return 4u8
+    }
+    let home = std.sys.Env.var("HOME") ?? "/Users/unknown".clone()
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    let uid = curfew.exec.startup_live_uid()
+    let ctx = curfew.model.ScanContext {
+        home: home.clone(), caller_uid: uid, current_cwd: "".clone(), temp_root: "/tmp".clone(),
+        captured_at: curfew.exec.now_secs(),
+    }
+    let apply = args.yes && !args.dry_run
+    let doc = provide { curfew.exec.LiveRestartTools } {
+        if apply {
+            curfew.exec.restart_apply(ctx.clone(), store.clone(), uid, sub.clone(), target.clone())
+        } else {
+            curfew.exec.restart_plan(ctx.clone(), store.clone(), uid, sub.clone(), target.clone())
+        }
+    }
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_restart_action(doc.clone()) { say("${l}\n") }
+    }
+    curfew.exec.restart_action_exit_code(doc)
+}
+
 /// `curfew mcp [--json] [--running|--review|--idle] [--fixtures DIR] [--store DIR]`:
 /// read-only MCP inventory (Startup/MCP plan, N2 — no actions). Exit codes:
 /// 0 clean, 1 review items (Broken/Orphaned/Disabled) or collector errors,
@@ -1236,6 +1302,9 @@ pub fn main() -> u8 needs {
     }
     if args.verb == "mcp" {
         return run_mcp(args)
+    }
+    if args.verb == "restart" {
+        return run_restart(args)
     }
     let is_scan = args.verb == "scan"
     let is_sweep = args.verb == "sweep"

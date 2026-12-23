@@ -1,0 +1,78 @@
+/// Text rendering for `curfew restart app|service` (Memory M3). Pure assembly:
+/// every value comes from the `curfew.exec.RestartActionDoc`; nothing is
+/// invented and no command is run here.
+namespace curfew.cli
+
+fn rst_verb(doc: curfew.exec.RestartActionDoc) -> str {
+    if doc.kind == "service" { "service".clone() } else { "app".clone() }
+}
+
+fn rst_pids(pids: Vec<u32>) -> str {
+    if pids.len() == 0u64 { return "-".clone() }
+    let out = Vec.new<str>()
+    for p in pids { out.push("${p}".clone()) }
+    std.text.join(out, ",".clone())
+}
+
+fn rst_subject(doc: curfew.exec.RestartActionDoc) -> str {
+    if doc.kind == "service" {
+        if doc.label.len() > 0u64 { return doc.label.clone() }
+        return doc.target.clone()
+    }
+    if doc.app.len() > 0u64 { return doc.app.clone() }
+    doc.target.clone()
+}
+
+/// Human output for one restart preview or applied outcome.
+pub fn render_restart_action(doc: curfew.exec.RestartActionDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let verb = rst_verb(doc.clone())
+    let subject = rst_subject(doc.clone())
+    if doc.refused {
+        out.push("restart ${verb}: ${subject} — ${doc.refusal}".clone())
+        if doc.reason.len() > 0u64 { out.push("  reason: ${doc.reason}".clone()) }
+    } else if doc.mode == "dry-run" {
+        out.push("restart ${verb}: ${subject} — dry-run (plan only)".clone())
+    } else {
+        out.push("restart ${verb}: ${subject} — applied: ${doc.result} (verified=${doc.verified}, ok=${doc.ok})".clone())
+    }
+    if doc.kind == "app" {
+        if doc.app.len() > 0u64 { out.push("  app: ${doc.app}".clone()) }
+        if doc.bundle_id.len() > 0u64 { out.push("  bundle id: ${doc.bundle_id}".clone()) }
+        if doc.path.len() > 0u64 { out.push("  path: ${doc.path}".clone()) }
+        if doc.version.len() > 0u64 { out.push("  version: ${doc.version}".clone()) }
+    } else {
+        if doc.label.len() > 0u64 { out.push("  label: ${doc.label}".clone()) }
+        if doc.domain.len() > 0u64 { out.push("  domain: ${doc.domain}".clone()) }
+        if doc.path.len() > 0u64 { out.push("  program: ${doc.path}".clone()) }
+    }
+    if doc.count > 0u64 {
+        out.push("  processes: ${doc.count} · pids ${rst_pids(doc.pids.clone())} · summed rss ${curfew.exec.fmt_bytes(doc.rss)} · oldest ${doc.oldest_secs}s".clone())
+    }
+    if doc.refused {
+        out.push("  result: nothing was changed".clone())
+    } else {
+        if doc.commands.len() > 0u64 {
+            out.push("  commands:".clone())
+            for c in doc.commands.clone() { out.push("    ${c}".clone()) }
+        } else {
+            out.push("  commands: none".clone())
+        }
+        let rev = if doc.reversible { "yes" } else { "no" }
+        if doc.reversible_by.len() > 0u64 { out.push("  reversible: ${rev} — ${doc.reversible_by}".clone()) }
+        else { out.push("  reversible: ${rev}".clone()) }
+    }
+    for w in doc.warnings.clone() { out.push("  warning: ${w}".clone()) }
+    for n in doc.notes.clone() { out.push("  note: ${n}".clone()) }
+    if doc.old_pids.len() > 0u64 { out.push("  old pids: ${rst_pids(doc.old_pids.clone())}".clone()) }
+    if doc.new_pids.len() > 0u64 { out.push("  new pids: ${rst_pids(doc.new_pids.clone())}".clone()) }
+    if doc.new_rss > 0u64 { out.push("  new rss: ${curfew.exec.fmt_bytes(doc.new_rss)}".clone()) }
+    if doc.journal_id.len() > 0u64 { out.push("  journal id: ${doc.journal_id}".clone()) }
+    for e in doc.errors.clone() { out.push("  error: ${e}".clone()) }
+    if doc.mode == "dry-run" && !doc.refused {
+        out.push("dry-run: no journal written (${doc.journal}); no app quit, no service kickstart, no file changed".clone())
+    } else if doc.mode == "applied" && doc.journal_id.len() > 0u64 && doc.result != "journal-intent-failed" && doc.result != "journal-outcome-failed" {
+        out.push("journal: ${doc.journal}".clone())
+    }
+    out
+}

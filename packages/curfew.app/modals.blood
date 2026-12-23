@@ -523,3 +523,204 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
         }
     })
 }
+
+// ---------------------------------------------------------------- M3 restart modal
+
+fn restart_modal_title(s: State) -> str {
+    if s.restart_ask_kind == "service" {
+        let lbl = if s.restart_ask_label.len() > 0u64 { s.restart_ask_label.clone() } else { s.restart_ask_target.clone() }
+        return "Restart ${lbl}?".clone()
+    }
+    let nm = if s.restart_ask_name.len() > 0u64 { s.restart_ask_name.clone() } else { s.restart_ask_target.clone() }
+    "Restart ${nm}?".clone()
+}
+
+fn restart_modal_meta(s: State, d: curfew.exec.RestartActionDoc) -> str {
+    if s.restart_ask_kind == "service" {
+        let label = if d.label.len() > 0u64 { d.label.clone() } else { s.restart_ask_label.clone() }
+        let domain = if d.domain.len() > 0u64 { d.domain.clone() } else { "gui/<uid>/${label}".clone() }
+        if d.count > 0u64 { return "launchd user service · ${domain} · pid ${d.pids[0]} · ${fmt_bytes(d.rss)} · oldest ${d.oldest_secs}s".clone() }
+        return "launchd user service · ${domain}".clone()
+    }
+    if d.app.len() > 0u64 && d.count > 0u64 {
+        return "app · ${d.bundle_id} · ${numer(d.count, "process")} · ${fmt_bytes(d.rss)} · oldest ${d.oldest_secs}s".clone()
+    }
+    if d.bundle_id.len() > 0u64 { return "app · ${d.bundle_id}".clone() }
+    "${s.restart_ask_target} · planning the preview…".clone()
+}
+
+fn restart_guard_text() -> str {
+    "guard: running target only · not Curfew self · not an ancestor · not /System · not Apple UI · uid 0 refused · Hermes protected · graceful only, no force-kill · journal intent → act → verify → outcome".clone()
+}
+
+fn restart_confirm_label(s: State, busy: bool, done: bool) -> str {
+    if done { return "Close".clone() }
+    if busy { return "Restarting…".clone() }
+    if s.memory_from_fixture { return "Preview only".clone() }
+    if s.restart_ask_kind == "service" { return "Restart service".clone() }
+    "Restart ${s.restart_ask_name}".clone()
+}
+
+fn restart_pids_txt(pids: Vec<u32>) -> str {
+    if pids.len() == 0u64 { return "-".clone() }
+    let out = Vec.new<str>()
+    for p in pids { out.push("${p}".clone()) }
+    std.text.join(out, ",".clone())
+}
+
+fn restart_outcome_text(d: curfew.exec.RestartActionDoc, p: Pal, sk: Skins, chars: u64, mut v: ui.View<Msg>) {
+    let col: ui.Color = if d.ok { p.sage } else if d.refused { p.amber } else { p.rust }
+    let word = if d.ok { "Done" } else if d.refused { "Refused" } else { "Failed" }
+    let line = "${word} · ${d.result} · verified=${d.verified} · journal ${d.journal_id}".clone()
+    v.text("ro", ellip(line, chars), st(mut v, 11.5, ui.FACE_SEMIBOLD, col))
+    if d.old_pids.len() > 0u64 || d.new_pids.len() > 0u64 {
+        let topen = if d.old_pids.len() > 0u64 { restart_pids_txt(d.old_pids.clone()) } else { "-".clone() }
+        let tnew = if d.new_pids.len() > 0u64 { restart_pids_txt(d.new_pids.clone()) } else { "-".clone() }
+        let rss_part = if d.new_rss > 0u64 { " · new rss ${fmt_bytes(d.new_rss)}" } else { "" }.clone()
+        v.text("rpids", ellip_mid("pids ${topen} → ${tnew}${rss_part}", chars), sk.mono_tiny)
+    }
+    for w in d.warnings.clone() { v.text("rw", ellip("warning: ${w}", chars), sk.tiny_muted) }
+    for e in d.errors.clone() { v.text("re", ellip("error: ${e}", chars), sk.tiny_muted) }
+    let capn = if d.notes.len() > 3u64 { 3u64 } else { d.notes.len() }
+    for i in 0..capn { v.text("rn${i}", ellip("note: ${d.notes[i]}", chars), sk.tiny_muted) }
+    if d.notes.len() > capn {
+        let nn = numer(d.notes.len() - capn, "more note".clone())
+        v.text("rnmore", "… and ${nn}", sk.tiny_muted)
+    }
+}
+
+fn restart_body_rows(s: State, d: curfew.exec.RestartActionDoc, chars: u64) -> u64 {
+    if s.restart_ask_block.len() > 0u64 { return wrap_rows("Protected — ${restart_block_word(s.restart_ask_block.clone())}: ${restart_block_reason(s.restart_ask_block.clone())}", chars, 99u64) + 2u64 }
+    let planning = s.restart_planning || (d.action == "" && !s.restart_busy && !s.restart_done)
+    if planning { return 1u64 }
+    if d.refused { return wrap_rows("Refused — ${d.refusal}: ${d.reason}", chars, 99u64) + 2u64 }
+    let rows = 3u64 + wrap_rows(d.warning.clone(), chars, 99u64) + 1u64
+    let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
+    rows = rows + capc
+    let capw = if d.warnings.len() > 4u64 { 4u64 } else { d.warnings.len() }
+    for i in 0..capw { rows = rows + wrap_rows("warning: ${d.warnings[i]}", chars, 2u64) }
+    let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+    for i in 0..capn { rows = rows + wrap_rows("note: ${d.notes[i]}", chars, 3u64) }
+    rows = rows + wrap_rows("Not reversible — ${d.reversible_by}", chars, 2u64)
+    rows = rows + wrap_rows(restart_guard_text(), chars, 2u64)
+    if s.memory_from_fixture { rows = rows + 1u64 }
+    if s.restart_done { rows = rows + 8u64 }
+    rows
+}
+
+/// M3 restart preview modal: the exact `curfew.exec.RestartActionDoc` (bundle id,
+/// path, pids, count, summed RSS, oldest age, commands, warnings, guard, refusal,
+/// outcome). Protected targets (Hermes / Curfew / system / no bundle id) render
+/// the block and offer no enabled action. Fixture previews never confirm.
+pub fn restart_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("restart_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("rbd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("rcenter", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("rtop", .Fixed { pt: 0.0 }, .Fill)
+            v.row("rmid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("rl", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(16.0),
+                })
+                let chars = 82u64
+                let d = s.restart_action_doc.clone()
+                let blocked = s.restart_ask_block.len() > 0u64
+                let planning = !blocked && (s.restart_planning || (d.action == "" && !s.restart_busy && !s.restart_done))
+                // Confirm only for an allowed, unrefused plan; never in fixture mode.
+                let can_confirm = !blocked && !planning && d.ok && !d.refused && d.action != ""
+                    && d.commands.len() > 0u64 && !s.restart_busy && !s.restart_done && !s.memory_from_fixture
+                let chrome = 190.0
+                let body_cap = modal_body_cap(s.win_h, chrome)
+                let body_rows = restart_body_rows(s.clone(), d.clone(), chars)
+                let scroll_hint = modal_scroll_hint(body_rows, modal_rows_fit(s.win_h, chrome))
+                v.col("rbox", ui.Box { style: box_st, w: .Fixed(600.0), h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("rhead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.col("rht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("t", restart_modal_title(s.clone()), sk.h2)
+                            v.text("m", ellip(restart_modal_meta(s.clone(), d.clone()), chars), sk.mono_tiny)
+                        }
+                        btn(mut v, "rclose", p, "×", false, true, msg0(.CloseOverlay))
+                    }
+                    hairline(mut v, "rhr", p)
+                    v.scroll("rbody", ui.Box { w: .Fill, h: .Hug, max_h: body_cap, gap: 6.0 }) { mut v =>
+                        if blocked {
+                            let code = s.restart_ask_block.clone()
+                            info_box(mut v, p, "rprot", "Protected — ${restart_block_word(code.clone())}: ${restart_block_reason(code.clone())}", chars, true)
+                            v.text("rprot2", "No restart action is offered for this target: Curfew never restarts Hermes, itself, system apps or system services. Nothing is changed.", sk.tiny_muted)
+                        } else if planning {
+                            v.text("rplan", "Planning the exact preview through the restart planner…", sk.small_muted)
+                        } else if d.refused {
+                            info_box(mut v, p, "rref", "Refused — ${d.refusal}: ${d.reason}", chars, true)
+                            v.text("rref2", "Nothing is changed; the refusal comes from the exec guard before any command runs.", sk.tiny_muted)
+                            let capn = if d.notes.len() > 3u64 { 3u64 } else { d.notes.len() }
+                            for i in 0..capn { wrap_emit(mut v, "rrn${i}", "· ${d.notes[i]}", chars, 2u64, sk.tiny_muted) }
+                        } else {
+                            if s.restart_ask_kind == "app" {
+                                v.text("rpath", ellip_mid("path: ${pretty_rel(d.path.clone(), s.ctx.home.clone())} · version ${d.version}", chars), sk.mono_tiny)
+                            } else {
+                                v.text("rprog", ellip_mid("program: ${pretty_rel(d.path.clone(), s.ctx.home.clone())}", chars), sk.mono_tiny)
+                            }
+                            let nproc = numer(d.count, "process".clone())
+                            v.text("rpids2", ellip_mid("pids ${restart_pids_txt(d.pids.clone())} · ${nproc} · ${fmt_bytes(d.rss)} summed RSS · oldest ${d.oldest_secs}s", chars), sk.mono_tiny)
+                            info_box(mut v, p, "rwarn", d.warning.clone(), chars, true)
+                            let capw = if d.warnings.len() > 4u64 { 4u64 } else { d.warnings.len() }
+                            for i in 0..capw {
+                                if d.warnings[i] == d.warning { continue }
+                                wrap_emit(mut v, "rwn${i}", "warning: ${d.warnings[i]}", chars, 2u64, st(mut v, 10.8, ui.FACE_REGULAR, p.amber))
+                            }
+                            v.text("rcmdh", "Commands (planned — this preview is the contract; no force-kill exists):", sk.tiny_muted)
+                            let capc = if d.commands.len() > 4u64 { 4u64 } else { d.commands.len() }
+                            for i in 0..capc {
+                                v.text("rcmd${i}", ellip_mid("${i + 1u64}. ${d.commands[i]}", chars), sk.mono_tiny)
+                            }
+                            if d.commands.len() > capc {
+                                let cm = numer(d.commands.len() - capc, "more command".clone())
+                                v.text("rcmdmore", "… and ${cm}", sk.tiny_muted)
+                            }
+                            wrap_emit(mut v, "rrev", "Not reversible — ${d.reversible_by}", chars, 2u64, st(mut v, 10.8, ui.FACE_SEMIBOLD, p.amber))
+                            wrap_emit(mut v, "rguard", restart_guard_text(), chars, 2u64, sk.mono_tiny)
+                            let capn = if d.notes.len() > 4u64 { 4u64 } else { d.notes.len() }
+                            for i in 0..capn { wrap_emit(mut v, "rn${i}", "note: ${d.notes[i]}", chars, 3u64, sk.tiny_muted) }
+                            if d.notes.len() > capn {
+                                let nm2 = numer(d.notes.len() - capn, "more note".clone())
+                                v.text("rnmore", "… and ${nm2}", sk.tiny_muted)
+                            }
+                            if s.memory_from_fixture {
+                                v.text("rfx", "Preview only — QA fixture data: the apply step is disabled (no osascript, open or launchctl call).", sk.tiny_muted)
+                            }
+                            if s.restart_done { restart_outcome_text(d.clone(), p, sk, chars, mut v) }
+                        }
+                    }
+                    if scroll_hint.len() > 0u64 { v.text("rhint", ellip(scroll_hint, chars), sk.tiny_muted) }
+                    hairline(mut v, "rhr2", p)
+                    v.row("racts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        let note = if blocked { "Protected — no action is offered; nothing is changed.".clone() }
+                            else if planning { "Planning…".clone() }
+                            else if d.refused { "Refused by the guard — nothing is changed.".clone() }
+                            else if s.restart_done { "Journaled; see the outcome above.".clone() }
+                            else if s.restart_busy { "Restarting the previewed target…".clone() }
+                            else if s.memory_from_fixture { "Preview only — fixture data.".clone() }
+                            else { "Confirm runs only this previewed plan (preview → journal intent → act → verify → outcome).".clone() }
+                        v.text("rnote", ellip(note, 66u64), sk.tiny_muted)
+                        v.space()
+                        if blocked || d.refused {
+                            btn(mut v, "rcancel2", p, "Close", false, true, msg0(.CloseOverlay))
+                        } else if s.restart_done {
+                            btn(mut v, "rconfirm", p, "Close", true, true, msg0(.CloseOverlay))
+                        } else {
+                            btn(mut v, "rconfirm", p, restart_confirm_label(s.clone(), s.restart_busy, s.restart_done), true, can_confirm, msg0(.RestartConfirm))
+                            btn(mut v, "rcancel", p, "Cancel", false, true, msg0(.CloseOverlay))
+                        }
+                    }
+                }
+                v.spacer("rr", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("rbot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}

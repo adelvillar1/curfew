@@ -261,6 +261,61 @@ pub fn do_startup_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.s
     s.want_views_load = true
 }
 
+/// M3 restart preview: plan the exact restart for the modal's target. Fixture
+/// mode plans from the deterministic fixture snapshot (`<dir>/ps.txt`,
+/// `launchctl_list.txt`, `apps.txt`) with no subprocess and no host path stat;
+/// live mode uses the bounded `LiveRestartTools` layer. Guard refusals come
+/// from `curfew.exec` and are shown as-is.
+pub fn do_restart_plan(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    s.want_restart_plan = false
+    if s.restart_ask_block.len() > 0u64 {
+        s.restart_action_doc = curfew.exec.RestartActionDoc {}
+        s.restart_planning = false
+        s.restart_done = false
+        return
+    }
+    let kind = s.restart_ask_kind.clone()
+    let target = s.restart_ask_target.clone()
+    if s.memory_from_fixture {
+        let dir = s.memory_fixture_dir.clone()
+        let snap = curfew.exec.restart_fixture_snap(dir.clone())
+        let metas = curfew.exec.restart_fixture_meta(dir.clone())
+        s.restart_action_doc = curfew.exec.restart_plan_from_snap(s.ctx.clone(), s.store.clone(), 501u32, kind, target, snap, metas, 0u32)
+    } else {
+        let uid = curfew.exec.startup_live_uid()
+        s.restart_action_doc = provide { curfew.exec.LiveRestartTools } {
+            curfew.exec.restart_plan(s.ctx.clone(), s.store.clone(), uid, kind, target)
+        }
+    }
+    s.restart_planning = false
+    s.restart_done = false
+}
+
+/// Apply the previewed restart (live mode only; fixture mode never gets here).
+/// Journal intent → act → verify → outcome all happen inside `curfew.exec`.
+pub fn do_restart_apply(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    s.want_restart_apply = false
+    if s.memory_from_fixture || s.restart_ask_block.len() > 0u64 || s.restart_action_doc.refused
+        || !s.restart_action_doc.ok || s.restart_action_doc.commands.len() == 0u64 {
+        s.restart_busy = false
+        s.restart_planning = false
+        return
+    }
+    let kind = s.restart_ask_kind.clone()
+    let target = s.restart_ask_target.clone()
+    let uid = curfew.exec.startup_live_uid()
+    let d = provide { curfew.exec.LiveRestartTools } {
+        curfew.exec.restart_apply(s.ctx.clone(), s.store.clone(), uid, kind, target)
+    }
+    log("curfew: restart ${d.kind} ${d.target} -> ${d.result} verified=${d.verified}\n")
+    s.restart_action_doc = d
+    s.restart_busy = false
+    s.restart_done = true
+    s.restart_planning = false
+    s.want_store_load = true
+    s.want_memory_load = true
+}
+
 /// Compute the exact N3 MCP uninstall preview for the modal's current selection.
 pub fn do_mcp_plan(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     s.want_mcp_plan = false
@@ -320,6 +375,9 @@ pub fn load_memory(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     }
     s.memory_doc = curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, records)
     s.memory_loaded = true
+    // QA/capture row selection (CURFEW_QA_MEM_APP / _PROC; digits only, ignored live).
+    if s.qa_mode && s.qa_mem_app != "" { s.selected_mem_app = curfew.scan.num(s.qa_mem_app.clone()) }
+    if s.qa_mode && s.qa_mem_proc != "" { s.selected_mem_proc = curfew.scan.num(s.qa_mem_proc.clone()) }
     if s.selected_mem_app >= s.memory_doc.apps.len() { s.selected_mem_app = 0u64 }
     if s.selected_mem_proc >= s.memory_doc.processes.len() { s.selected_mem_proc = 0u64 }
 }

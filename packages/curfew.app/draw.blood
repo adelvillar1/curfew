@@ -87,7 +87,7 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
     // Local search on Startup/MCP: typing filters the inventory (the palette and the
     // modal overlays own their keys in their own scopes, so they are isolated).
-    if (s.view is .Startup || s.view is .MCP) && !s.palette_open && !s.startup_modal_open && !s.mcp_modal_open && !s.uninstall_open && s.restore_confirm == "" {
+    if (s.view is .Startup || s.view is .MCP) && !s.palette_open && !s.startup_modal_open && !s.mcp_modal_open && !s.restart_modal_open && !s.uninstall_open && s.restore_confirm == "" {
         let c0 = 0u64
         while c0 < 26u64 {
             v.key(.Char { ch: (97u64 + c0).to_u32() }, ui.Mods {}, msg(.SearchType, 97u64 + c0))
@@ -124,6 +124,7 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
         if s.restore_confirm.len() > 0u64 { restore_overlay(mut v, s, p, sk) }
         if s.startup_modal_open { startup_modal_overlay(mut v, s, p, sk) }
         if s.mcp_modal_open { mcp_modal_overlay(mut v, s, p, sk) }
+        if s.restart_modal_open { restart_modal_overlay(mut v, s, p, sk) }
     }
 }
 

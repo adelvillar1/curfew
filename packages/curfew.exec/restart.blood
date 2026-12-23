@@ -1,0 +1,998 @@
+/// Memory M3: restart actions for one running app or one running user launchd
+/// service. Preview -> journal intent -> act -> verify -> journal outcome.
+/// Graceful only: `osascript` quit + `open -a` for apps, `launchctl kickstart -k`
+/// for `gui/<uid>/<label>` services. No SIGKILL, no force-kill escalation, no
+/// root, no sudo, no network, no model, no Hermes gateway restart.
+///
+/// Every external command and every process-table read goes through the
+/// `RestartTools` service so tests inject a deterministic simulator instead of
+/// touching a real app or service. Guards are fail-closed and name their reason.
+namespace curfew.exec
+
+// ---- constants (code-owned thresholds, documented in the plan) ----
+
+pub const RST_QUIT_WAIT_SECS: u64 = 8u64
+pub const RST_OPEN_WAIT_SECS: u64 = 10u64
+pub const RST_KICK_WAIT_SECS: u64 = 8u64
+pub const RST_POLL_MS: u64 = 250u64
+pub const RST_RSS_SAMPLE_MS: u64 = 3000u64
+pub const RST_META_CAP: u64 = 32u64
+pub const RST_OSASCRIPT: str = "/usr/bin/osascript"
+pub const RST_OPEN: str = "/usr/bin/open"
+pub const RST_LAUNCHCTL: str = "/bin/launchctl"
+pub const RST_PS: str = "/bin/ps"
+pub const RST_PLUTIL: str = "/usr/bin/plutil"
+pub const RST_PS_FIELDS: str = "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command="
+
+// ---- snapshot (what the tools layer observed) ----
+
+pub struct RestartProc {
+    pid: u32 = 0
+    ppid: u32 = 0
+    uid: u32 = 0
+    rss: u64 = 0
+    age_secs: u64 = 0
+    exe: str = ""
+    command: str = ""
+}
+
+pub struct RestartJob {
+    label: str = ""
+    pid: u32 = 0
+}
+
+pub struct RestartSnap {
+    ok: bool = false
+    err: str = ""
+    procs: Vec<RestartProc> = []
+    jobs: Vec<RestartJob> = []
+}
+
+/// App bundle metadata (from `plutil` on `<bundle>/Contents/Info.plist`, or from
+/// the fixture `apps.txt`). Missing metadata falls back to the bundle path name.
+pub struct RestartMeta {
+    path: str = ""
+    name: str = ""
+    bundle_id: str = ""
+    version: str = ""
+}
+
+/// One command runner + observation source for restart actions. Live layer:
+/// bounded absolute-path spawns and a `/bin/ps` + `/bin/launchctl list` read.
+/// Tests provide a simulator layer (no real osascript / open / kickstart).
+pub shareable service RestartTools {
+    fn run(program: str, args: Vec<str>) -> CmdOut
+    fn snap() -> RestartSnap
+    fn sleep_ms(ms: u64)
+}
+
+pub layer LiveRestartTools: RestartTools needs { std.sys.Process, std.sys.Clock } {
+    fn run(program: str, args: Vec<str>) -> CmdOut {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, 5000000000u64)
+        let out = try { std.sys.Process.run_status(cmd)? } catch {
+            std.sys.IoError { .. } => std.sys.Output {
+                status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+                timed_out: false, elapsed_ms: 0,
+            }
+        }
+        let ok = false
+        let code = 254u64
+        match out.status {
+            std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+            std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+            std.sys.Exit.Unknown => { code = 254u64 }
+        }
+        let se = out.stderr.clone()
+        if out.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+        CmdOut { ok, code, stdout: out.stdout.clone(), stderr: se }
+    }
+
+    fn snap() -> RestartSnap {
+        let psc = std.sys.command(RST_PS.clone())
+        for a in ["-axo".clone(), RST_PS_FIELDS.clone(), "-ww".clone()] { std.sys.arg(mut psc, a) }
+        std.sys.timeout(mut psc, 5000000000u64)
+        let pso = try { std.sys.Process.run_status(psc)? } catch {
+            std.sys.IoError { .. } => return RestartSnap { ok: false, err: "ps spawn failed".clone() }
+        }
+        if pso.timed_out { return RestartSnap { ok: false, err: "ps timed out".clone() } }
+        let lcc = std.sys.command(RST_LAUNCHCTL.clone())
+        std.sys.arg(mut lcc, "list".clone())
+        std.sys.timeout(mut lcc, 5000000000u64)
+        let lco = try { std.sys.Process.run_status(lcc)? } catch {
+            std.sys.IoError { .. } => std.sys.Output {
+                status: std.sys.Exit.Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0,
+            }
+        }
+        let lc_text = if lco.timed_out { "".clone() } else { lco.stdout.clone() }
+        let snap = restart_snap_from_text(pso.stdout.clone(), lc_text, 0u64)
+        if pso.status is std.sys.Exit.Code { } else {
+            return RestartSnap { ok: false, err: "ps did not exit with a status".clone() }
+        }
+        snap
+    }
+
+    fn sleep_ms(ms: u64) {
+        if ms == 0u64 { return }
+        std.time.sleep(std.time.millis(ms.to_i64()))
+    }
+}
+
+// ---- pure parsers / snapshot helpers ----
+
+/// Build a snapshot from `ps -axo pid=,ppid=,uid=,rss=,etime=,command= -ww` text
+/// and `/bin/launchctl list` text. Shared by the live layer, the QA fixture
+/// reader and the tests.
+pub fn restart_snap_from_text(ps_text: str, launchctl_text: str, now: u64) -> RestartSnap {
+    let out = RestartSnap {}
+    if ps_text.trim().len() == 0u64 {
+        out.err = "ps: no process rows captured".clone()
+        return out
+    }
+    let parsed = curfew.scan.parse_ps(ps_text, now)
+    if parsed.procs.len() == 0u64 {
+        out.err = "ps: no process rows parsed".clone()
+        return out
+    }
+    for p in parsed.procs {
+        out.procs.push(RestartProc {
+            pid: p.pid, ppid: p.ppid, uid: p.uid, rss: p.rss_bytes, age_secs: p.age_secs,
+            exe: p.exe.clone(), command: p.command.clone(),
+        })
+    }
+    for j in curfew.scan.parse_launchctl_list(launchctl_text) {
+        out.jobs.push(RestartJob { label: j.label.clone(), pid: j.pid })
+    }
+    out.ok = true
+    out
+}
+
+fn rst_read_fixture(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let path = "${dir}/${name}".clone()
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+}
+
+/// Deterministic QA fixture snapshot: `<dir>/ps.txt` + `<dir>/launchctl_list.txt`.
+/// No subprocess, no host facts, nothing written.
+pub fn restart_fixture_snap(dir: str) -> RestartSnap needs { std.sys.Fs } {
+    if dir.len() == 0u64 { return RestartSnap { ok: false, err: "no restart fixture dir".clone() } }
+    let ps = rst_read_fixture(dir.clone(), "ps.txt".clone())
+    let lc = rst_read_fixture(dir.clone(), "launchctl_list.txt".clone())
+    restart_snap_from_text(ps, lc, 0u64)
+}
+
+/// Deterministic QA fixture metadata: `<dir>/apps.txt` (`path<TAB>name<TAB>id<TAB>version`).
+pub fn restart_fixture_meta(dir: str) -> Vec<RestartMeta> needs { std.sys.Fs } {
+    let out = Vec.new<RestartMeta>()
+    for line in rst_read_fixture(dir.clone(), "apps.txt".clone()).lines() {
+        let l = line.trim().clone()
+        if l.len() == 0u64 || l.starts_with("#") { continue }
+        let parts = l.split("\t")
+        if parts.len() < 2u64 { continue }
+        let path = parts[0].trim().clone()
+        let name = parts[1].trim().clone()
+        let bid = if parts.len() >= 3u64 { parts[2].trim().clone() } else { "".clone() }
+        let ver = if parts.len() >= 4u64 { parts[3].trim().clone() } else { "".clone() }
+        out.push(RestartMeta { path: path.clone(), name: name.clone(), bundle_id: bid.clone(), version: ver.clone() })
+    }
+    out
+}
+
+/// App bundle a process belongs to (outermost `*.app` whose `Contents` holds the
+/// executable or the command line); "" = standalone process.
+pub fn rst_proc_bundle(p: RestartProc) -> str {
+    let r = curfew.memory.mem_bundle_root(p.exe.clone())
+    if r.len() > 0u64 { return r }
+    curfew.memory.mem_bundle_root(p.command.clone())
+}
+
+fn rst_lower(s: str) -> str {
+    let out = "".clone()
+    for i in 0..s.len() { out.push(std.text.from_scalar(ascii_lower(s.byte(i)).to_u32())) }
+    out
+}
+
+fn rst_strip_prefix(s: str, prefix: str) -> str {
+    if prefix.len() > 0u64 && s.len() > prefix.len() && s.starts_with(prefix.clone()) {
+        return s[prefix.len()..].clone()
+    }
+    s.clone()
+}
+
+fn rst_sort_pids(v: Vec<u32>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for x in v.clone() { out.push(x) }
+    out.sort_by(|a: u32, b: u32| -> std.Ordering { a.cmp(b) })
+    out
+}
+
+fn rst_ancestors(snap: RestartSnap, my_pid: u32, extra: Vec<u32>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    loop (cur: u32 = my_pid, depth: u64 = 0u64) {
+        if depth >= 64u64 { break }
+        if cur == 0u32 || out.contains(cur) { break }
+        out.push(cur)
+        let pp = 0u32
+        for p in snap.procs.clone() { if p.pid == cur { pp = p.ppid } }
+        if pp == 0u32 || pp == cur { break }
+        continue(pp, depth + 1u64)
+    }
+    for a in extra { if !out.contains(a) { out.push(a) } }
+    out
+}
+
+fn rst_left(snap: RestartSnap, old_pids: Vec<u32>) -> u64 {
+    let n = 0u64
+    for p in snap.procs.clone() { if old_pids.contains(p.pid) { n += 1u64 } }
+    n
+}
+
+/// Newest bundle process that was not running before the restart (smallest pid
+/// among the matches, so the result is deterministic).
+fn rst_new_pid(snap: RestartSnap, path: str, old_pids: Vec<u32>) -> u32 {
+    let best = 0u32
+    for p in snap.procs.clone() {
+        if p.pid == 0u32 || old_pids.contains(p.pid) { continue }
+        if rst_proc_bundle(p.clone()) != path { continue }
+        if best == 0u32 || p.pid < best { best = p.pid }
+    }
+    best
+}
+
+fn rst_new_rss(snap: RestartSnap, path: str, old_pids: Vec<u32>) -> u64 {
+    let sum = 0u64
+    for p in snap.procs.clone() {
+        if p.pid == 0u32 || old_pids.contains(p.pid) { continue }
+        if rst_proc_bundle(p.clone()) == path { sum += p.rss }
+    }
+    sum
+}
+
+fn rst_row_pid(snap: RestartSnap, label: str) -> (bool, u32) {
+    for j in snap.jobs.clone() {
+        if j.label == label { return (true, j.pid) }
+    }
+    (false, 0u32)
+}
+
+fn rst_proc_by_pid(snap: RestartSnap, pid: u32) -> Option<RestartProc> {
+    for p in snap.procs.clone() {
+        if p.pid == pid { return .Some(p.clone()) }
+    }
+    .None
+}
+
+// ---- document shape (JSON contract for CLI --json and the preview modal) ----
+
+@derive(std.Json)
+pub struct RestartActionDoc {
+    @std.Json(rename: "Action")
+    action: str = "Restart"
+    @std.Json(rename: "Mode")
+    mode: str = "dry-run"
+    @std.Json(rename: "Target")
+    target: str = ""
+    @std.Json(rename: "Kind")
+    kind: str = ""
+    @std.Json(rename: "App")
+    app: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "Path")
+    path: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "Label")
+    label: str = ""
+    @std.Json(rename: "Domain")
+    domain: str = ""
+    @std.Json(rename: "PIDs")
+    pids: Vec<u32> = []
+    @std.Json(rename: "Count")
+    count: u64 = 0
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+    @std.Json(rename: "OldestSecs")
+    oldest_secs: u64 = 0
+    @std.Json(rename: "Commands")
+    commands: Vec<str> = []
+    @std.Json(rename: "Warning")
+    warning: str = ""
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str> = []
+    @std.Json(rename: "Notes")
+    notes: Vec<str> = []
+    @std.Json(rename: "Reversible")
+    reversible: bool = false
+    @std.Json(rename: "ReversibleBy")
+    reversible_by: str = ""
+    @std.Json(rename: "Refused")
+    refused: bool = false
+    @std.Json(rename: "Refusal")
+    refusal: str = ""
+    @std.Json(rename: "Reason")
+    reason: str = ""
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Verified")
+    verified: bool = false
+    @std.Json(rename: "Result")
+    result: str = ""
+    @std.Json(rename: "OldPIDs")
+    old_pids: Vec<u32> = []
+    @std.Json(rename: "NewPIDs")
+    new_pids: Vec<u32> = []
+    @std.Json(rename: "NewRss")
+    new_rss: u64 = 0
+    @std.Json(rename: "QID")
+    qid: str = ""
+    @std.Json(rename: "JournalID")
+    journal_id: str = ""
+    @std.Json(rename: "Journal")
+    journal: str = ""
+    @std.Json(rename: "Errors")
+    errors: Vec<str> = []
+}
+
+// ---- identity helpers (shared by the guards and the UI affordance) ----
+
+pub fn rst_is_curfew(bundle_id: str, name: str, path: str) -> bool {
+    if bundle_id == "dev.curfew.app" { return true }
+    if name == "Curfew" { return true }
+    path.ends_with("/Curfew.app".clone()) || path.contains("/Curfew.app/".clone())
+}
+
+pub fn rst_is_hermes(bundle_id: str, name: str, path: str) -> bool {
+    if bundle_id.starts_with("com.nousresearch.hermes".clone()) { return true }
+    if name == "Hermes" || name == "Hermes Agent" { return true }
+    path.contains("Hermes Agent.app".clone())
+}
+
+fn rst_is_apple_ui(name: str) -> bool {
+    name == "Finder" || name == "Dock" || name == "WindowServer" || name == "SystemUIServer"
+        || name == "Control Center" || name == "Notification Center" || name == "loginwindow"
+}
+
+/// Static, context-free app guard (no pid/ancestor knowledge): the same rules
+/// the planner applies, exposed for the UI affordance. No hermes rule here —
+/// Hermes is refused by the UI affordance and by the planner when it is an
+/// ancestor (allowed with an explicit warning otherwise, per plan §3).
+pub fn restart_app_static_block(bundle_id: str, name: str, path: str) -> str {
+    if rst_is_curfew(bundle_id.clone(), name.clone(), path.clone()) { return "refused:protected-curfew-self" }
+    if path.len() == 0u64 { return "refused:bundle-missing" }
+    if path.starts_with("/System/Applications".clone()) || path.starts_with("/System/Library".clone()) {
+        return "refused:protected-system"
+    }
+    if bundle_id.starts_with("com.apple.".clone()) || rst_is_apple_ui(name.clone()) { return "refused:protected-apple" }
+    if bundle_id.len() == 0u64 { return "refused:no-bundle-id" }
+    if !valid_label(bundle_id.clone()) { return "refused:invalid-bundle-id" }
+    ""
+}
+
+/// UI affordance guard for an app row: the static block plus "Hermes is marked
+/// protected in the Memory view and is never restarted from Curfew". Returns
+/// "" when the view may offer `Restart <App>…`.
+pub fn restart_app_ui_block(bundle_id: str, name: str, path: str, protected_row: bool) -> str {
+    if protected_row || rst_is_hermes(bundle_id.clone(), name.clone(), path.clone()) {
+        return "refused:protected-hermes"
+    }
+    restart_app_static_block(bundle_id, name, path)
+}
+
+/// UI affordance guard for a launchd user service label.
+pub fn restart_service_ui_block(label: str, loaded: bool, pid: u32) -> str {
+    let b = rst_service_label_block(label.clone())
+    if b.len() > 0u64 { return b }
+    if !loaded { return "refused:not-found" }
+    if pid == 0u32 { return "refused:not-running" }
+    ""
+}
+
+fn rst_service_label_block(label: str) -> str {
+    if !valid_label(label.clone()) { return "refused:invalid-label" }
+    if label.starts_with("ai.hermes.".clone()) || label.starts_with("com.nousresearch.hermes".clone())
+        || label.starts_with("application.com.nousresearch.hermes".clone()) {
+        return "refused:protected-hermes"
+    }
+    if label.starts_with("dev.curfew.".clone()) { return "refused:protected-curfew-self" }
+    if label.starts_with("com.apple.".clone()) { return "refused:protected-apple" }
+    if label.starts_with("application.".clone()) { return "refused:app-managed" }
+    ""
+}
+
+// ---- app aggregation + target resolution ----
+
+struct RstAppAgg {
+    path: str = ""
+    name: str = ""
+    bundle_id: str = ""
+    version: str = ""
+    pids: Vec<u32> = []
+    procs: u64 = 0
+    rss: u64 = 0
+    oldest_secs: u64 = 0
+    uid0: bool = false
+}
+
+fn rst_find_meta(metas: Vec<RestartMeta>, path: str) -> Option<RestartMeta> {
+    for m in metas.clone() {
+        if m.path == path { return .Some(m.clone()) }
+    }
+    .None
+}
+
+fn rst_app_aggs(snap: RestartSnap, metas: Vec<RestartMeta>) -> Vec<RstAppAgg> {
+    let aggs = Vec.new<RstAppAgg>()
+    for p in snap.procs.clone() {
+        let bpath = rst_proc_bundle(p.clone())
+        if bpath.len() == 0u64 { continue }
+        let idx = 0u64
+        let found = false
+        for i in 0..aggs.len() {
+            if aggs[i].path == bpath {
+                idx = i
+                found = true
+                break
+            }
+        }
+        let base = if found {
+            aggs[idx].clone()
+        } else {
+            let m = match rst_find_meta(metas.clone(), bpath.clone()) {
+                .Some(v) => v.clone(),
+                .None => RestartMeta { path: bpath.clone() },
+            }
+            let nm = if m.name.len() > 0u64 { m.name.clone() } else { curfew.memory.mem_bundle_name_of(bpath.clone()) }
+            RstAppAgg {
+                path: bpath.clone(), name: nm.clone(), bundle_id: m.bundle_id.clone(),
+                version: m.version.clone(), pids: Vec.new<u32>(), procs: 0u64, rss: 0u64,
+                oldest_secs: 0u64, uid0: false,
+            }
+        }
+        let next = base.clone()
+        next.pids.push(p.pid)
+        next.procs = next.procs + 1u64
+        next.rss = next.rss + p.rss
+        if p.age_secs > next.oldest_secs { next.oldest_secs = p.age_secs }
+        if p.uid == 0u32 { next.uid0 = true }
+        if found {
+            aggs[idx] = next.clone()
+        } else {
+            aggs.push(next.clone())
+        }
+    }
+    aggs
+}
+
+fn rst_app_matches(a: RstAppAgg, want: str) -> bool {
+    if want.len() == 0u64 { return false }
+    if a.path == want { return true }
+    if a.bundle_id.len() > 0u64 && a.bundle_id == want { return true }
+    let lw = rst_lower(want.clone())
+    let lname = rst_lower(a.name.clone())
+    if lname == lw { return true }
+    if lname.len() > 0u64 && lw == "${lname}.app".clone() { return true }
+    let lpath = rst_lower(a.path.clone())
+    lpath == lw || (lw.len() > 0u64 && lpath == "/applications/${lw}.app".clone())
+}
+
+fn rst_meta_of_snap(snap: RestartSnap, want_in: str) -> Vec<RestartMeta> needs { RestartTools } {
+    let want = rst_lower(rst_strip_prefix(want_in, "app:".clone()))
+    let like_id = want.contains(".".clone()) && !want.contains("/".clone())
+    let paths = Vec.new<str>()
+    let rss = Vec.new<u64>()
+    for p in snap.procs.clone() {
+        let b = rst_proc_bundle(p.clone())
+        if b.len() == 0u64 { continue }
+        let idx = 0u64
+        let found = false
+        for i in 0..paths.len() {
+            if paths[i] == b { idx = i; found = true; break }
+        }
+        if found {
+            rss[idx] = rss[idx] + p.rss
+        } else {
+            paths.push(b.clone())
+            rss.push(p.rss)
+        }
+    }
+    // Candidate bundles: a path target, a name target (bundle dir name) or — for a
+    // bundle-id-looking target — every running bundle. Bounded by RST_META_CAP,
+    // largest summed RSS first, so a hot app is never dropped by the cap.
+    let cand = Vec.new<str>()
+    let cand_rss = Vec.new<u64>()
+    for i in 0..paths.len() {
+        let base = rst_lower(curfew.memory.mem_bundle_name_of(paths[i].clone()))
+        let lp = rst_lower(paths[i].clone())
+        let hit = like_id || lp == want || base == want || "${base}.app".clone() == want.clone()
+            || lp == "/applications/${want}.app".clone()
+        if hit {
+            cand.push(paths[i].clone())
+            cand_rss.push(rss[i])
+        }
+    }
+    let order = Vec.new<u64>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= cand.len() || n >= RST_META_CAP { break }
+        let best = 0u64
+        let have = false
+        for i in 0..cand.len() {
+            if taken.contains(i) { continue }
+            if !have { best = i; have = true }
+            else if cand_rss[i] > cand_rss[best] { best = i }
+        }
+        if !have { break }
+        taken.push(best)
+        order.push(best)
+        continue(n + 1u64)
+    }
+    let out = Vec.new<RestartMeta>()
+    for k in 0..order.len() {
+        let path = cand[order[k]].clone()
+        let o = RestartTools.run(RST_PLUTIL.clone(), [
+            "-convert".clone(), "json".clone(), "-o".clone(), "-".clone(),
+            "${path}/Contents/Info.plist".clone(),
+        ])
+        let (nm, bid, ver) = curfew.memory.mem_info_fields(o.stdout.clone())
+        out.push(RestartMeta { path: path.clone(), name: nm.clone(), bundle_id: bid.clone(), version: ver.clone() })
+    }
+    out
+}
+
+// ---- refusal / plan construction ----
+
+fn rst_refuse(doc_in: RestartActionDoc, refusal: str, reason: str) -> RestartActionDoc {
+    let doc = doc_in.clone()
+    doc.refused = true
+    doc.ok = false
+    doc.verified = false
+    doc.refusal = refusal.clone()
+    doc.reason = reason.clone()
+    doc
+}
+
+fn rst_unsaved_warning(name: str) -> str {
+    "restarting ${name} closes it gracefully: its windows, tabs and unsaved work are lost; only the app bundle is restarted (no force-kill, no data recovery)".clone()
+}
+
+const RST_GRACEFUL_WARNING: str = "graceful quit only: no SIGKILL and no force-kill fallback — if the app does not exit within 8 s the restart is refused and the app is left running";
+const RST_REVERSE_NOTE: str = "a restart is not reversible: the old process and its unsaved state are gone; no restore journal entry exists";
+const RST_APP_NOTES: str = "plan: osascript Apple Events quit → wait up to 8 s for every old PID to exit → open -a <bundle> → wait up to 10 s for a new PID under the bundle → verify → journal outcome";
+
+/// Build the preview/plan document from an observed snapshot. Pure: no
+/// subprocess, no filesystem, no clock. `my_pid` is Curfew's own pid (0 = the
+/// caller cannot observe itself, as in QA fixture previews).
+pub fn restart_plan_from_snap(ctx: curfew.model.ScanContext, store: Store, uid: u32, kind: str, target: str, snap: RestartSnap, metas: Vec<RestartMeta>, my_pid: u32) -> RestartActionDoc {
+    let doc = RestartActionDoc {
+        action: "Restart".clone(), mode: "dry-run".clone(), kind: kind.clone(), target: target.clone(),
+        journal: journal_path(store),
+    }
+    if kind != "app" && kind != "service" {
+        return rst_refuse(doc, "refused:invalid-target".clone(), "kind must be app or service".clone())
+    }
+    if uid == 0u32 {
+        return rst_refuse(doc, "refused:root-not-allowed".clone(), "refusing to act as uid 0 (Curfew never uses root)".clone())
+    }
+    if target.trim().len() == 0u64 {
+        return rst_refuse(doc, "refused:invalid-target".clone(), "target must not be empty".clone())
+    }
+    if !snap.ok {
+        let why = if snap.err.len() > 0u64 { snap.err.clone() } else { "snapshot unavailable".clone() }
+        return rst_refuse(doc, "refused:snapshot-unavailable".clone(), why.clone())
+    }
+    if kind == "app" { return rst_app_plan(ctx, uid, target.clone(), snap, metas, my_pid, doc) }
+    rst_service_plan(ctx, uid, target.clone(), snap, my_pid, doc)
+}
+
+fn rst_app_plan(ctx: curfew.model.ScanContext, uid: u32, target: str, snap: RestartSnap, metas: Vec<RestartMeta>, my_pid: u32, doc_in: RestartActionDoc) -> RestartActionDoc {
+    let doc = doc_in.clone()
+    let want = rst_strip_prefix(target.clone(), "app:".clone())
+    let aggs = rst_app_aggs(snap.clone(), metas.clone())
+    let hits = Vec.new<u64>()
+    for i in 0..aggs.len() {
+        if rst_app_matches(aggs[i].clone(), want.clone()) { hits.push(i) }
+    }
+    if hits.len() == 0u64 {
+        return rst_refuse(doc, "refused:not-found".clone(), "no running app matches '${target}' (bundle id, bundle path or name) in the current process table".clone())
+    }
+    if hits.len() > 1u64 {
+        let names = Vec.new<str>()
+        for h in hits.clone() {
+            if names.len() >= 4u64 { break }
+            names.push("${aggs[h].name} (${aggs[h].path})".clone())
+        }
+        let txt = std.text.join(names.clone(), ", ".clone())
+        return rst_refuse(doc, "refused:multiple-matches".clone(), "${hits.len()} running apps match '${target}': ${txt} — pass the bundle id or bundle path".clone())
+    }
+    let a = aggs[hits[0]].clone()
+    doc.app = a.name.clone()
+    doc.bundle_id = a.bundle_id.clone()
+    doc.path = a.path.clone()
+    doc.version = a.version.clone()
+    doc.pids = rst_sort_pids(a.pids.clone())
+    doc.count = a.procs
+    doc.rss = a.rss
+    doc.oldest_secs = a.oldest_secs
+
+    // Static identity guards (same rules the UI affordance uses).
+    let blk = restart_app_static_block(a.bundle_id.clone(), a.name.clone(), a.path.clone())
+    if blk == "refused:protected-curfew-self" {
+        return rst_refuse(doc, blk.clone(), "Curfew never restarts its own app".clone())
+    }
+    if my_pid > 0u32 && a.pids.contains(my_pid) {
+        return rst_refuse(doc, "refused:protected-curfew-self".clone(), "pid ${my_pid} is this Curfew process".clone())
+    }
+    let anc = rst_ancestors(snap.clone(), my_pid, ctx.curfew_ancestors.clone())
+    for p in a.pids.clone() {
+        if anc.contains(p) {
+            return rst_refuse(doc, "refused:protected-ancestor".clone(), "pid ${p} is in Curfew's ancestor chain (restarting it would kill this process)".clone())
+        }
+    }
+    if a.uid0 {
+        return rst_refuse(doc, "refused:root-not-allowed".clone(), "the app has a process running as uid 0".clone())
+    }
+    if blk.len() > 0u64 {
+        let why = if blk == "refused:protected-system" {
+            "apps under /System are Apple system apps and are never restarted".clone()
+        } else if blk == "refused:protected-apple" {
+            "Apple system apps (Finder, Dock, WindowServer, SystemUIServer, Control Center, com.apple.*) are never restarted".clone()
+        } else if blk == "refused:no-bundle-id" {
+            "the bundle has no readable CFBundleIdentifier (plutil failed) — `tell application id` cannot address it; restart it manually".clone()
+        } else if blk == "refused:invalid-bundle-id" {
+            "CFBundleIdentifier '${a.bundle_id}' is not a safe bundle id".clone()
+        } else {
+            "refused by the app guard (${blk})".clone()
+        }
+        return rst_refuse(doc, blk.clone(), why)
+    }
+
+    // Hermes: allowed only here (not Curfew, not an ancestor) and only with the
+    // explicit warning that the Hermes conversations/gateway app ends.
+    let hermes = rst_is_hermes(a.bundle_id.clone(), a.name.clone(), a.path.clone())
+    if hermes {
+        push_unique_str(mut doc.warnings, "Hermes Agent: quitting ends the Hermes conversations and gateway renderer inside this app; the Hermes gateway service (ai.hermes.gateway) is never restarted by Curfew".clone())
+    }
+
+    let script = "tell application id \"${a.bundle_id}\" to quit".clone()
+    let quit_cmd = "${RST_OSASCRIPT} -e ${shell_quote(script.clone())}".clone()
+    let open_cmd = "${RST_OPEN} -a ${shell_quote(a.path.clone())}".clone()
+    doc.commands = Vec.new<str>()
+    doc.commands.push(quit_cmd.clone())
+    doc.commands.push(open_cmd.clone())
+    doc.warning = rst_unsaved_warning(a.name.clone())
+    let w0 = doc.warning.clone()
+    push_unique_str(mut doc.warnings, w0)
+    push_unique_str(mut doc.warnings, RST_GRACEFUL_WARNING.clone())
+    doc.reversible = false
+    doc.reversible_by = RST_REVERSE_NOTE.clone()
+    doc.notes = Vec.new<str>()
+    doc.notes.push(RST_APP_NOTES.clone())
+    doc.notes.push("pids: ${doc.pids.len()} process(es) under ${a.path}; summed RSS counts shared pages per process".clone())
+    doc.notes.push("guard: running app only · not Curfew self · not an ancestor of Curfew · not /System · not Apple UI apps · uid 0 refused".clone())
+    doc.notes.push("the reopen step runs only after every old PID has exited; a still-running app is refused, never killed".clone())
+    doc.notes.push("verification: the new PID must differ from the old set and its executable must be under the bundle path".clone())
+    let _ = uid
+    doc.ok = true
+    doc
+}
+
+fn rst_service_plan(ctx: curfew.model.ScanContext, uid: u32, target: str, snap: RestartSnap, my_pid: u32, doc_in: RestartActionDoc) -> RestartActionDoc {
+    let doc = doc_in.clone()
+    let label = rst_strip_prefix(target.clone(), "service:".clone())
+    doc.label = label.clone()
+    doc.domain = "gui/${uid}/${label}".clone()
+    let blk = rst_service_label_block(label.clone())
+    if blk.len() > 0u64 {
+        let why = if blk == "refused:invalid-label" {
+            "launchd label '${label}' is not a safe label".clone()
+        } else if blk == "refused:protected-hermes" {
+            "Hermes labels (ai.hermes.*, com.nousresearch.hermes*) are protected: the gateway is never restarted by Curfew".clone()
+        } else if blk == "refused:protected-curfew-self" {
+            "Curfew's own launchd labels (dev.curfew.*) are never restarted".clone()
+        } else if blk == "refused:protected-apple" {
+            "Apple system labels (com.apple.*) are never restarted".clone()
+        } else {
+            "app-managed launchd job (application.*): restart the app instead of kickstarting its helper job".clone()
+        }
+        return rst_refuse(doc, blk.clone(), why)
+    }
+    let (loaded, job_pid) = rst_row_pid(snap.clone(), label.clone())
+    if !loaded {
+        return rst_refuse(doc, "refused:not-found".clone(), "label '${label}' is not in the user login domain (`launchctl list`); only running gui/${uid} user services can be restarted".clone())
+    }
+    if job_pid == 0u32 {
+        return rst_refuse(doc, "refused:not-running".clone(), "label '${label}' is loaded but has no running pid (`-` in launchctl list)".clone())
+    }
+    match rst_proc_by_pid(snap.clone(), job_pid) {
+        .Some(p) => {
+            doc.path = if p.exe.len() > 0u64 { p.exe.clone() } else { curfew.model.first_token(p.command.clone()) }
+            doc.pids = [job_pid]
+            doc.count = 1u64
+            doc.rss = p.rss
+            doc.oldest_secs = p.age_secs
+            if p.uid == 0u32 {
+                return rst_refuse(doc, "refused:root-not-allowed".clone(), "pid ${job_pid} runs as uid 0; Curfew never acts on root processes".clone())
+            }
+            if p.uid != uid {
+                return rst_refuse(doc, "refused:not-user-domain".clone(), "pid ${job_pid} runs as uid ${p.uid}, not the calling user (${uid}); only gui/${uid} user services can be restarted".clone())
+            }
+            let bnd = rst_proc_bundle(p.clone())
+            if bnd.len() > 0u64 {
+                return rst_refuse(doc, "refused:app-managed".clone(), "pid ${job_pid} belongs to the app bundle ${bnd} — restart the app instead".clone())
+            }
+            if my_pid > 0u32 && job_pid == my_pid {
+                return rst_refuse(doc, "refused:protected-curfew-self".clone(), "pid ${job_pid} is this Curfew process".clone())
+            }
+            let anc = rst_ancestors(snap.clone(), my_pid, ctx.curfew_ancestors.clone())
+            if anc.contains(job_pid) {
+                return rst_refuse(doc, "refused:protected-ancestor".clone(), "pid ${job_pid} is in Curfew's ancestor chain (restarting it would kill this process)".clone())
+            }
+        }
+        .None => {
+            return rst_refuse(doc, "refused:identity-mismatch".clone(), "launchd reports pid ${job_pid} for '${label}' but the process table has no such row (stale or reused pid)".clone())
+        }
+    }
+    doc.commands = Vec.new<str>()
+    doc.commands.push("${RST_LAUNCHCTL} kickstart -k ${doc.domain}".clone())
+    doc.warning = "restarting ${label} kills its running process (pid ${job_pid}) and starts the job again — in-flight work and open connections drop".clone()
+    let w0 = doc.warning.clone()
+    push_unique_str(mut doc.warnings, w0)
+    push_unique_str(mut doc.warnings, "graceful launchd stop+start only (kickstart -k): no SIGKILL is sent by Curfew, no root is used, no /Library/LaunchDaemons job is touched".clone())
+    doc.reversible = false
+    doc.reversible_by = RST_REVERSE_NOTE.clone()
+    doc.notes = Vec.new<str>()
+    doc.notes.push("plan: launchctl kickstart -k gui/${uid}/${label} → wait up to 8 s for a new pid or a loaded idle job → verify → journal outcome".clone())
+    doc.notes.push("guards: running gui/${uid} user service only · not Hermes · not Curfew · not Apple (com.apple.*) · not app-managed (application.*) · uid 0 refused · no system domain".clone())
+    doc.notes.push("verification: the new pid must differ from the old pid ${job_pid}; an on-demand job that stops after kickstart is recorded as loaded (no pid), never as running".clone())
+    doc.ok = true
+    doc
+}
+
+// ---- plan (live tools) ----
+
+pub fn restart_plan(ctx: curfew.model.ScanContext, store: Store, uid: u32, kind: str, target: str) -> RestartActionDoc needs { RestartTools, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let snap = RestartTools.snap()
+    let metas = if kind == "app" && snap.ok { rst_meta_of_snap(snap.clone(), target.clone()) } else { Vec.new<RestartMeta>() }
+    let d = restart_plan_from_snap(ctx, store, uid, kind.clone(), target, snap, metas, std.sys.Process.pid())
+    // Live guard: the bundle directory must exist on disk (`open -a` needs it).
+    // The pure planner cannot stat, and QA fixture previews never stat host paths.
+    if kind == "app" && d.ok && !d.refused && d.path.len() > 0u64 && !fs_exists_plain(d.path.clone()) {
+        return rst_refuse(d, "refused:bundle-missing".clone(), "bundle path is not present on disk: ${d.path}".clone())
+    }
+    d
+}
+
+// ---- apply (journal intent -> act -> verify -> journal outcome) ----
+
+fn rst_append_intent(store: Store, seq: u64, entry_id: str, action: str, plan_json: str) -> AppendRes needs { std.sys.Fs, std.sys.Clock } {
+    append_record(store, JournalRecord {
+        seq, ts: now_secs(), kind: "intent".clone(), entry_id: entry_id.clone(), action: action.clone(),
+        plan: plan_json.clone(), result: "".clone(), verified: false,
+    })
+}
+
+fn rst_append_outcome(doc_in: RestartActionDoc, store: Store, seq: u64, entry_id: str, action: str, result: str, verified: bool) -> RestartActionDoc needs { std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    doc.result = result.clone()
+    doc.verified = verified
+    let ar = append_record(store.clone(), JournalRecord {
+        seq: seq + 1u64, ts: now_secs(), kind: "outcome".clone(), entry_id: entry_id.clone(),
+        action: action.clone(), plan: std.json.encode(doc.clone()), result: result.clone(), verified,
+    })
+    if !ar.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-outcome-failed".clone()
+        doc.errors.push("journal outcome failed: ${ar.err}".clone())
+    }
+    doc
+}
+
+fn rst_exec_app(doc_in: RestartActionDoc, store: Store, seq: u64, entry_id: str) -> RestartActionDoc needs { RestartTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let old = doc.pids.clone()
+    let script = "tell application id \"${doc.bundle_id}\" to quit".clone()
+    let q = RestartTools.run(RST_OSASCRIPT.clone(), ["-e".clone(), script.clone()])
+    if !q.ok {
+        let se = curfew.model.sanitize_max(q.stderr.trim().clone(), 200u64)
+        if is_permission_denied(q.stderr.clone()) {
+            doc.ok = false
+            doc.refused = true
+            doc.refusal = "refused:apple-event-denied".clone()
+            doc.reason = "the Automation (Apple Events) permission for quitting ${doc.app} was denied: ${se}".clone()
+            return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "refused:apple-event-denied".clone(), false)
+        }
+        doc.ok = false
+        doc.errors.push("osascript quit failed (exit ${q.code}): ${se}".clone())
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:quit(exit ${q.code})".clone(), false)
+    }
+    // Wait (bounded, 8 s) for every old PID to exit. Graceful only: no kill.
+    let gone = false
+    let waited = 0u64
+    let limit = RST_QUIT_WAIT_SECS * 1000u64
+    loop {
+        let s = RestartTools.snap()
+        if rst_left(s.clone(), old.clone()) == 0u64 { gone = true; break }
+        if waited >= limit { break }
+        RestartTools.sleep_ms(RST_POLL_MS)
+        waited += RST_POLL_MS
+    }
+    if !gone {
+        doc.ok = false
+        doc.refused = true
+        doc.refusal = "refused:still-running".clone()
+        doc.reason = "the app did not exit within ${RST_QUIT_WAIT_SECS} s (quit dialog, modal save prompt or slow shutdown) — the app is left running; no force-kill was attempted".clone()
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "refused:still-running".clone(), false)
+    }
+    let op = RestartTools.run(RST_OPEN.clone(), ["-a".clone(), doc.path.clone()])
+    if !op.ok {
+        doc.ok = false
+        doc.errors.push("open -a failed (exit ${op.code}): ${curfew.model.sanitize_max(op.stderr.trim().clone(), 200u64)}".clone())
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:open(exit ${op.code})".clone(), false)
+    }
+    // Wait (bounded, 10 s) for a new PID under the bundle path that is not in the old set.
+    let new_pid = 0u32
+    let waited2 = 0u64
+    let limit2 = RST_OPEN_WAIT_SECS * 1000u64
+    loop {
+        let s = RestartTools.snap()
+        let p = rst_new_pid(s.clone(), doc.path.clone(), old.clone())
+        if p > 0u32 { new_pid = p; break }
+        if waited2 >= limit2 { break }
+        RestartTools.sleep_ms(RST_POLL_MS)
+        waited2 += RST_POLL_MS
+    }
+    if new_pid == 0u32 {
+        doc.ok = false
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:no-new-pid".clone(), false)
+    }
+    doc.new_pids = [new_pid]
+    // Best-effort post-start RSS sample after ~3 s (bounded; failure noted, not fatal).
+    RestartTools.sleep_ms(RST_RSS_SAMPLE_MS)
+    let s4 = RestartTools.snap()
+    if s4.ok {
+        doc.new_rss = rst_new_rss(s4.clone(), doc.path.clone(), old.clone())
+        if doc.new_rss == 0u64 {
+            push_unique_str(mut doc.notes, "post-start RSS sample unavailable: no new bundle process in the snapshot taken after the restart".clone())
+        }
+    } else {
+        push_unique_str(mut doc.notes, "post-start RSS sample unavailable: ${curfew.model.sanitize_max(s4.err.clone(), 120u64)}".clone())
+    }
+    doc.ok = true
+    rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "restarted:app".clone(), true)
+}
+
+fn rst_exec_service(doc_in: RestartActionDoc, store: Store, seq: u64, entry_id: str, uid: u32) -> RestartActionDoc needs { RestartTools, std.sys.Fs, std.sys.Clock } {
+    let doc = doc_in.clone()
+    let label = doc.label.clone()
+    let old_pid = if doc.pids.len() > 0u64 { doc.pids[0] } else { 0u32 }
+    let k = RestartTools.run(RST_LAUNCHCTL.clone(), ["kickstart".clone(), "-k".clone(), doc.domain.clone()])
+    if !k.ok {
+        let se = curfew.model.sanitize_max(k.stderr.trim().clone(), 200u64)
+        if is_permission_denied(k.stderr.clone()) {
+            doc.ok = false
+            doc.refused = true
+            doc.refusal = "refused:permission-denied".clone()
+            doc.reason = "launchctl kickstart denied: ${se}".clone()
+            return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "refused:permission-denied".clone(), false)
+        }
+        doc.ok = false
+        doc.errors.push("launchctl kickstart failed (exit ${k.code}): ${se}".clone())
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:kickstart(exit ${k.code})".clone(), false)
+    }
+    // Bounded poll (8 s): a new pid, or a loaded idle job with the old pid gone.
+    let state = "".clone() // "new" | "idle" | "gone"
+    let new_pid = 0u32
+    let waited = 0u64
+    let limit = RST_KICK_WAIT_SECS * 1000u64
+    loop {
+        let s = RestartTools.snap()
+        let (has_row, row_pid) = rst_row_pid(s.clone(), label.clone())
+        let old_alive = rst_left(s.clone(), [old_pid]) > 0u64
+        if has_row && row_pid > 0u32 && row_pid != old_pid {
+            new_pid = row_pid
+            state = "new".clone()
+            break
+        }
+        if has_row && row_pid == 0u32 && row_pid != old_pid && !old_alive {
+            state = "idle".clone()
+            break
+        }
+        if !has_row && !old_alive {
+            state = "gone".clone()
+            break
+        }
+        if waited >= limit { break }
+        RestartTools.sleep_ms(RST_POLL_MS)
+        waited += RST_POLL_MS
+    }
+    let _ = uid
+    if state == "new" {
+        doc.new_pids = [new_pid]
+        let s5 = RestartTools.snap()
+        match rst_proc_by_pid(s5.clone(), new_pid) {
+            .Some(p) => {
+                doc.new_rss = p.rss
+                if p.uid != uid {
+                    push_unique_str(mut doc.notes, "the new process pid ${new_pid} reports uid ${p.uid} (expected ${uid}) — launchd restarted the job in the user domain".clone())
+                }
+            }
+            .None => {
+                push_unique_str(mut doc.notes, "launchd reports the new pid ${new_pid}; the process table had no row for it in the same snapshot (RSS not sampled)".clone())
+            }
+        }
+        doc.ok = true
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "restarted:service".clone(), true)
+    }
+    if state == "idle" {
+        push_unique_str(mut doc.notes, "the job is loaded with no running pid after kickstart (on-demand / KeepAlive idle) — the old pid ${old_pid} is gone; recorded as loaded, not running".clone())
+        doc.ok = true
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "restarted:service-idle".clone(), true)
+    }
+    if state == "gone" {
+        doc.ok = false
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:job-gone".clone(), false)
+    }
+    doc.ok = false
+    let s6 = RestartTools.snap()
+    if rst_left(s6.clone(), [old_pid]) > 0u64 {
+        doc.refused = true
+        doc.refusal = "refused:still-running".clone()
+        doc.reason = "the service kept running pid ${old_pid} for ${RST_KICK_WAIT_SECS} s after kickstart -k — no signal was sent by Curfew".clone()
+        return rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "refused:still-running".clone(), false)
+    }
+    rst_append_outcome(doc, store, seq, entry_id, "Restart".clone(), "failed:no-new-pid".clone(), false)
+}
+
+pub fn restart_apply(ctx: curfew.model.ScanContext, store: Store, uid: u32, kind: str, target: str) -> RestartActionDoc needs { RestartTools, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let plan = restart_plan(ctx.clone(), store.clone(), uid, kind.clone(), target.clone())
+    let doc = plan
+    doc.mode = "applied".clone()
+    if doc.refused || !doc.ok { return doc }
+    let jl = load_journal(store.clone())
+    if !jl.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-unreadable".clone()
+        doc.errors.push(jl.err.clone())
+        return doc
+    }
+    let seq = next_seq(jl.records.clone())
+    let entry_id = if kind == "app" { "restart:app:${doc.bundle_id}".clone() } else { "restart:service:${doc.label}".clone() }
+    doc.journal_id = entry_id.clone()
+    doc.old_pids = doc.pids.clone()
+    let plan_json = std.json.encode(doc.clone())
+    let ir = rst_append_intent(store.clone(), seq, entry_id.clone(), "Restart".clone(), plan_json.clone())
+    if !ir.ok {
+        doc.ok = false
+        doc.verified = false
+        doc.result = "journal-intent-failed".clone()
+        doc.errors.push("journal intent failed: ${ir.err}".clone())
+        return doc
+    }
+    if kind == "app" { return rst_exec_app(doc, store, seq, entry_id) }
+    rst_exec_service(doc, store, seq, entry_id, uid)
+}
+
+// ---- exit codes (0-6, matching the rest of the CLI) ----
+
+pub fn restart_action_exit_code(doc: RestartActionDoc) -> u8 {
+    if doc.refusal.len() > 0u64 {
+        if doc.refusal == "refused:not-found" { return 2u8 }
+        if doc.refusal == "refused:apple-event-denied" || doc.refusal == "refused:permission-denied" { return 3u8 }
+        if doc.refusal == "refused:snapshot-unavailable" { return 5u8 }
+        return 4u8
+    }
+    if doc.mode == "dry-run" { return 0u8 }
+    if doc.result == "journal-unreadable" || doc.result == "journal-intent-failed" || doc.result == "journal-outcome-failed" { return 5u8 }
+    if doc.ok && doc.verified { return 0u8 }
+    if doc.result.starts_with("refused:".clone()) { return 4u8 }
+    if doc.result.starts_with("failed:".clone()) { return 1u8 }
+    if doc.ok { return 0u8 }
+    1u8
+}

@@ -1,9 +1,12 @@
-/// M2 Memory view: read-only memory pressure, metrics, memory atlas, top apps,
+/// M2/M3 Memory view: memory pressure, metrics, memory atlas, top apps,
 /// selected-app inspector, top processes and witness history state, matching the
 /// approved memory mockup (night/paper tokens). Fixture or live `curfew memory`
-/// model only. No restart button, no AI advisor, no mutation of any kind — those
-/// are M3 (restart actions) and M4 (AI alternatives); this file never imports the
-/// exec package, never signals, never writes.
+/// model only. M3 adds restart affordances: a `Restart <App>…` button in the
+/// inspector and per-row `Restart app…` / `Restart service…` buttons in Top
+/// processes, each opening the preview modal. Every action is a message; the
+/// guards are `curfew.exec.restart_*_ui_block` (pure) and the modal/apply live in
+/// modals.blood + load.blood. This file never runs a process, never signals,
+/// never writes and never calls a model/network.
 namespace curfew.app
 
 // ---------------------------------------------------------------- helpers
@@ -196,7 +199,7 @@ pub fn view_memory(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wi
         v.spacer("g6", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
         v.text("capnote", ellip(note, mem_chars(cw, 40.0)), sk.tiny_muted)
     }
-    foot_note(mut v, sk, "Summed RSS counts shared pages per process — app totals are not physical memory. Read-only view: no restart, no service kickstart, no AI call and no write exist in this build. Witness history comes from `curfew witness` memory samples; no history is fabricated.")
+    foot_note(mut v, sk, "Summed RSS counts shared pages per process — app totals are not physical memory. Restart opens a preview: apply runs only after Confirm, journals intent and outcome, quits an app gracefully and reopens it (never a force-kill) or runs `launchctl kickstart -k gui/<uid>/<label>` for a running user service. Hermes stays protected; standalone processes are inspect-only; no AI call exists in this build.")
 }
 
 // ---------------------------------------------------------------- memory atlas
@@ -409,7 +412,7 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
                 chip(mut v, "st", 11.0, p, curfew.memory.mem_view_app_state_word(a.flags.clone()), mem_app_state_color(p, a.flags.clone()))
             }
             if a.protected {
-                info_box(mut v, p, "prot", "Protected runtime (Hermes / Curfew) — shown for review; restart guards refuse it. No action exists in this build.", chars, true)
+                info_box(mut v, p, "prot", "Protected runtime (Hermes / Curfew) — shown for review; Curfew never restarts it and offers no restart action for it.", chars, true)
             }
             let pct = curfew.memory.mem_view_tenths_str(curfew.memory.mem_view_pct_tenths(a.rss, doc.total_ram))
             kv_row(mut v, "k1", p, "Total RSS", "${mem_mb(a.rss)} MB · ${pct}% of RAM", kv_c)
@@ -419,11 +422,18 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
             kv_row(mut v, "k4", p, "Largest", largest, kv_c)
             kv_row(mut v, "k5", p, "Restart path", curfew.memory.mem_view_restart_path(a.restart_kind.clone(), a.restart_target.clone()), kv_c)
             kv_wrap(mut v, "k6", p, sk, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c, 3u64)
+            let rblock = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
+            let rlabel = "Restart ${ellip(a.name.clone(), 12u64)}…".clone()
             v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let has_pid = a.largest_pid > 0u32 || a.pids.len() > 0u64
                 btn(mut v, "a_proc", p, "Inspect in Processes", false, has_pid, msg0(.MemAppInProcesses))
+                btn(mut v, "a_restart", p, rlabel.clone(), true, rblock == "", msg(.RestartAskApp, sel))
             }
-            v.text("ronly", "Read-only inspector · restart actions and AI alternatives are not in this build.", sk.tiny_muted)
+            if rblock.len() > 0u64 {
+                v.text("rblk", ellip("No restart: ${restart_block_word(rblock.clone())} — ${restart_block_reason(rblock.clone())}", chars), sk.tiny_muted)
+            } else {
+                v.text("rnote2", "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm.", sk.tiny_muted)
+            }
             sec_label(mut v, sk, p, "Processes")
             let idxs = curfew.memory.mem_view_app_proc_indices(doc.clone(), a.clone())
             v.row("ph", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -470,7 +480,6 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
     let sel = selected_index(s.selected_mem_proc, n)
     let proc_c = mem_chars(cw, 590.0)
     let src_c = 19u64
-    let rp_c = 24u64
     let note_chars = mem_chars(cw, 40.0)
     v.col("mprocs", ui.Box { style: pan, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("phead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 8.0 } }) { mut v =>
@@ -487,7 +496,7 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
             v.text_box("c3", "RSS", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
             v.text_box("c4", "Age", .Fill, .Hug, st_right(mut v, 10.5, ui.FACE_REGULAR, p.faint))
             v.text("c5", "Flags", sk.tiny_muted)
-            v.text("c6", "Restart path", sk.tiny_muted)
+            v.text("c6", "Restart", sk.tiny_muted)
         }
         hairline(mut v, "phr2", p)
         if n == 0u64 {
@@ -504,15 +513,28 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
             let pkind = curfew.memory.mem_view_proc_state_kind(pr.flags.clone(), pr.protected)
             let pword = curfew.memory.mem_view_proc_state_word(pr.flags.clone(), pr.protected, pr.app.clone())
             let pcol = mem_proc_state_color(p, pkind.clone())
+            // Restart affordance: app-owned → Restart app…; a shown launchd user
+            // service → Restart service…; standalone → Inspect only. The exec UI
+            // guards decide whether the button is enabled and name the block.
+            let app_i = mem_app_index_by_bundle(doc.clone(), pr.app_bundle_id.clone())
+            let svc_label = if pr.app.len() == 0u64 && app_i is .None { mem_service_label_for_pid(doc.clone(), pr.pid) } else { "".clone() }
+            let rkind = if app_i is .Some(_) { "app".clone() } else if svc_label.len() > 0u64 { "service".clone() } else { "none".clone() }
+            let rblock = match app_i {
+                .Some(ai) => if rkind == "app" {
+                    curfew.exec.restart_app_ui_block(doc.apps[ai].bundle_id.clone(), doc.apps[ai].name.clone(), doc.apps[ai].path.clone(), doc.apps[ai].protected)
+                } else { "".clone() },
+                .None => if rkind == "service" { curfew.exec.restart_service_ui_block(svc_label.clone(), true, pr.pid) } else { "".clone() },
+            }
+            let src_txt = if pr.app.len() > 0u64 { pr.app.clone() } else if svc_label.len() > 0u64 { "launchd · ${svc_label}" } else { "standalone process".clone() }
             v.grid("prow${i}", ui.Box { style: rst, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 6.0 } }, cols) { mut v =>
                 v.on_click(msg(.PickMemProc, i))
                 v.text_box("c0", "${pr.pid}", .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                     v.text("nm", ellip(pr.name.clone(), proc_c), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
-                    let tiny = if pr.app_bundle_id.len() > 0u64 { pr.app_bundle_id.clone() } else { "standalone process".clone() }
+                    let tiny = if pr.app_bundle_id.len() > 0u64 { pr.app_bundle_id.clone() } else if svc_label.len() > 0u64 { svc_label.clone() } else { "standalone process".clone() }
                     v.text("sb", ellip_mid(tiny, proc_c), sk.mono_tiny)
                 }
-                v.text("c2", ellip(curfew.memory.mem_view_proc_source(pr.clone()), src_c), sk.small_muted)
+                v.text("c2", ellip(src_txt.clone(), src_c), sk.small_muted)
                 v.text_box("c3", fmt_bytes(pr.rss), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.text_box("c4", fmt_age(pr.age_secs), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.col("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
@@ -522,7 +544,17 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
                         chip(mut v, "fl", 10.5, p, pword, pcol)
                     }
                 }
-                v.text("c6", ellip(curfew.memory.mem_view_restart_path(pr.restart_kind.clone(), pr.restart_target.clone()), rp_c), sk.mono_tiny)
+                v.col("c6", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    if rkind == "app" {
+                        btn(mut v, "rst", p, "Restart app…", false, rblock == "", msg(.RestartAskProc, i))
+                        if rblock != "" { v.text("rb", restart_block_word(rblock.clone()), sk.mono_tiny) }
+                    } else if rkind == "service" {
+                        btn(mut v, "rst", p, "Restart service…", false, rblock == "", msg(.RestartAskProc, i))
+                        if rblock != "" { v.text("rb", restart_block_word(rblock.clone()), sk.mono_tiny) }
+                    } else {
+                        v.text("only", "Inspect only", sk.mono_tiny)
+                    }
+                }
             }
             hairline(mut v, "phr_${i}", p)
         }
@@ -531,7 +563,7 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
                 v.text("m", "Showing the top ${shown_p} of ${n} processes by RSS · full list in `curfew memory --json`.", sk.tiny_muted)
             }
         }
-        let note = "Processes that belong to an app share the app's restart path. The Restart path column is metadata only — this build has no restart button. Standalone processes show `none (inspect only)`. Summed RSS counts shared pages per process."
+        let note = "Processes that belong to an app restart with the app. A shown launchd user service restarts via launchctl kickstart -k gui/<uid>/<label>. Standalone processes stay inspect-only (Inspect in Processes, curfew why). Hermes and Curfew rows are never restarted. Summed RSS counts shared pages per process."
         v.col("pnote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
             let lines = wrap_lines(note.clone(), note_chars)
             for j in 0..lines.len() { v.text("l${j}", lines[j].clone(), sk.tiny_muted) }

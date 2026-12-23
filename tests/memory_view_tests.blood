@@ -234,32 +234,40 @@ test "memory view: missing fixture dir yields the empty/error snapshot (no inven
     }
 }
 
-test "memory view: source safety — no restart/advice/mutation/network in the Memory path" {
+test "memory view: source safety — restart affordances are pure buttons; no mutation/network/AI in the Memory path" {
     provide { std.sys.Host } {
         let views = mv2_read("packages/curfew.app/views4.blood".clone())?
         // Must be the real Memory view module.
         assert views.contains("pub fn view_memory")
         assert views.contains("mem_view_atlas")
-        assert views.contains("Read-only inspector")
-        // No action wiring, no exec/advisor/cli dependency, no subprocess, no FS write, no network.
+        // M3: the restart affordances are pure buttons/messages; the exec UI guards are
+        // read-only pure functions and the modal/apply live in modals.blood + load.blood.
+        assert views.contains("a_restart")
+        assert views.contains("RestartAskApp") && views.contains("RestartAskProc")
+        assert views.contains("\"Restart app…\"") && views.contains("\"Restart service…\"")
+        assert views.contains("curfew.exec.restart_app_ui_block") && views.contains("curfew.exec.restart_service_ui_block")
+        assert views.contains("Inspect only")
+        // No advisor/AI, no subprocess, no FS write, no network, no planner/apply/journal in the view.
         let forbidden = [
-            "curfew.exec".clone(), "curfew.advise".clone(), "curfew.cli".clone(),
+            "curfew.advise".clone(), "curfew.cli".clone(),
             "std.sys.Process".clone(), "std.sys.Fs".clone(), "run_tool".clone(), "Process.run".clone(),
-            "osascript".clone(), "launchctl".clone(), "kickstart -k".clone(), "kill".clone(),
-            "SIGTERM".clone(), "SIGKILL".clone(), "/bin/kill".clone(),
+            "osascript".clone(), "kill -9".clone(),
+            "SIGTERM".clone(), "SIGKILL".clone(), "/bin/kill".clone(), "pkill".clone(),
             "write_text".clone(), "write_atomic".clone(), "append_line".clone(), "Fs.write".clone(), "create_dir".clone(),
             "http://".clone(), "https://".clone(), "openai".clone(), "OPENCODE".clone(), "completions".clone(),
-            "ConfirmRestart".clone(), "Restart app".clone(), "Restart service".clone(), "Regenerate".clone(),
-            "AI suggestion".clone(), "Better-citizen".clone(), "restart_modal".clone(), "want_restart".clone(),
-            "curfew.witness.".clone(), "journal".clone(), "quarantine".clone(),
+            "ConfirmRestart".clone(), "Regenerate".clone(),
+            "AI suggestion".clone(), "Better-citizen".clone(), "restart_modal_overlay".clone(), "want_restart".clone(),
+            "restart_plan".clone(), "restart_apply".clone(), "RestartConfirm".clone(),
+            "curfew.witness.".clone(), "quarantine".clone(),
         ]
         for tok in forbidden {
             assert !views.contains(tok.clone())
         }
-        // Only the two Inspect-in-Processes buttons exist; no restart/advisor button label.
+        // The two Inspect-in-Processes buttons and the restart affordances exist; no apply call.
         assert views.contains("btn(mut v, \"a_proc\", p, \"Inspect in Processes\"")
         assert views.contains("btn(mut v, \"p_inspect\", p, \"Inspect in Processes\"")
-        assert !views.contains("Restart app")
+        assert views.contains("btn(mut v, \"a_restart\"")
+        assert !views.contains("open_restart_ask") && !views.contains("do_restart")
 
         // Loader: read-only fixture/live path; no write, no journal, no witness run, no tool call.
         let load = mv2_read("packages/curfew.app/load.blood".clone())?

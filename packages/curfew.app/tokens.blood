@@ -243,3 +243,40 @@ pub fn base_name(path: str) -> str {
     }
     path[cut..path.len()].clone()
 }
+
+/// Short display word for a restart refusal from the exec guards (M3). The code
+/// itself stays in the modal/inspector; the table cell gets the short word.
+pub fn restart_block_word(code: str) -> str {
+    if code == "refused:protected-hermes" { return "Protected".clone() }
+    if code == "refused:protected-curfew-self" { return "Curfew".clone() }
+    if code == "refused:protected-system" { return "System".clone() }
+    if code == "refused:protected-apple" { return "Apple".clone() }
+    if code == "refused:protected-ancestor" { return "Ancestor".clone() }
+    if code == "refused:no-bundle-id" { return "No bundle id".clone() }
+    if code == "refused:app-managed" { return "App job".clone() }
+    if code == "refused:not-running" { return "Not running".clone() }
+    if code == "refused:not-found" { return "Not found".clone() }
+    if code == "refused:bundle-missing" { return "Bundle gone".clone() }
+    if code == "refused:root-not-allowed" { return "Root".clone() }
+    if code == "refused:invalid-label" || code == "refused:invalid-bundle-id" { return "Invalid".clone() }
+    if code.len() == 0u64 { return "".clone() }
+    "Refused".clone()
+}
+
+/// Longer, human reason for a restart refusal code (same source of truth as the
+/// exec guard; the modal shows the exec doc's own reason line when it has one).
+pub fn restart_block_reason(code: str) -> str {
+    if code == "refused:protected-hermes" { return "Hermes runtime is protected — Curfew never restarts the Hermes app or its gateway service".clone() }
+    if code == "refused:protected-curfew-self" { return "Curfew never restarts itself".clone() }
+    if code == "refused:protected-system" { return "Apple system apps under /System are never restarted".clone() }
+    if code == "refused:protected-apple" { return "Finder, Dock, WindowServer, SystemUIServer, Control Center and com.apple.* apps are never restarted".clone() }
+    if code == "refused:protected-ancestor" { return "the target is in Curfew's ancestor chain".clone() }
+    if code == "refused:no-bundle-id" { return "no readable CFBundleIdentifier (plutil failed) — restart it manually".clone() }
+    if code == "refused:app-managed" { return "app-managed launchd job (application.*) — restart the app instead".clone() }
+    if code == "refused:not-running" { return "the job is loaded but has no running pid".clone() }
+    if code == "refused:not-found" { return "no matching running app or label in the user login domain".clone() }
+    if code == "refused:bundle-missing" { return "the bundle path is not on disk".clone() }
+    if code == "refused:root-not-allowed" { return "root (uid 0) is never used".clone() }
+    if code == "refused:invalid-label" || code == "refused:invalid-bundle-id" { return "the target is not a safe label/bundle id".clone() }
+    "".clone()
+}

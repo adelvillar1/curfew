@@ -74,6 +74,9 @@ pub enum MsgKind {
     PickMemProc
     MemAppInProcesses
     MemProcInProcesses
+    RestartAskApp
+    RestartAskProc
+    RestartConfirm
 }
 
 /// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
@@ -298,6 +301,24 @@ pub struct State {
     memory_history: str = ""
     selected_mem_app: u64 = 0
     selected_mem_proc: u64 = 0
+    // M3: restart preview modal (app or user launchd service). The plan doc comes
+    // from curfew.exec (live tools or the QA fixture snapshot); apply runs in main
+    // only after Confirm and never in fixture mode.
+    restart_modal_open: bool = false
+    restart_ask_kind: str = ""
+    restart_ask_target: str = ""
+    restart_ask_name: str = ""
+    restart_ask_label: str = ""
+    restart_ask_block: str = ""
+    restart_action_doc: curfew.exec.RestartActionDoc = curfew.exec.RestartActionDoc {}
+    restart_planning: bool = false
+    restart_busy: bool = false
+    restart_done: bool = false
+    want_restart_plan: bool = false
+    want_restart_apply: bool = false
+    qa_restart: str = ""
+    qa_mem_app: str = ""
+    qa_mem_proc: str = ""
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -455,6 +476,83 @@ pub fn mcp_modal_req(s: State) -> curfew.exec.McpUninstallReq {
 pub fn mcp_modal_sig_of(s: State) -> str {
     let fs = std.text.join(s.mcp_modal_from.clone(), ",")
     "${s.mcp_modal_server}|${fs}|${s.mcp_modal_all}|${s.mcp_modal_install}|${s.mcp_modal_stop}".clone()
+}
+
+// ---- M3 restart affordance helpers (pure; the guards live in curfew.exec) ----
+
+/// Index of the Memory app row with this bundle id, if it is in the shown list.
+pub fn mem_app_index_by_bundle(doc: curfew.memory.MemoryDoc, bundle_id: str) -> Option<u64> {
+    if bundle_id.len() == 0u64 { return .None }
+    for i in 0..doc.apps.len() {
+        if doc.apps[i].bundle_id == bundle_id { return .Some(i) }
+    }
+    .None
+}
+
+/// launchd user-service label of a process row (a shown service row with the
+/// same pid), or "" when the process is not a shown user service.
+pub fn mem_service_label_for_pid(doc: curfew.memory.MemoryDoc, pid: u32) -> str {
+    if pid == 0u32 { return "".clone() }
+    for i in 0..doc.services.len() {
+        if doc.services[i].pid == pid { return doc.services[i].label.clone() }
+    }
+    "".clone()
+}
+
+/// Open the restart preview modal for `kind`/`target`. `block` is the exec UI
+/// guard code: a non-empty block opens the modal in its protected/refused state
+/// with no plan and no enabled action (Hermes, Curfew, system, no bundle id).
+pub fn open_restart_ask(mut s: State, kind: str, target: str, name: str, label: str, block: str) {
+    s.restart_modal_open = true
+    s.restart_ask_kind = kind.clone()
+    s.restart_ask_target = target.clone()
+    s.restart_ask_name = name.clone()
+    s.restart_ask_label = label.clone()
+    s.restart_ask_block = block.clone()
+    s.restart_action_doc = curfew.exec.RestartActionDoc {}
+    s.restart_done = false
+    s.restart_busy = false
+    if block.len() > 0u64 {
+        s.restart_planning = false
+        s.want_restart_plan = false
+    } else {
+        s.restart_planning = true
+        s.want_restart_plan = true
+    }
+}
+
+/// Open the app restart modal for a Memory app row (button in the inspector).
+pub fn restart_ask_app_row(mut s: State, i: u64) {
+    if !s.memory_loaded || i >= s.memory_doc.apps.len() { return }
+    let a = s.memory_doc.apps[i].clone()
+    let block = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
+    open_restart_ask(mut s, "app".clone(), "app:${a.bundle_id}".clone(), a.name.clone(), "".clone(), block)
+}
+
+/// Open the restart modal for a Memory process row: Restart app when the process
+/// belongs to an app bundle, Restart service when its pid is a shown launchd
+/// user service, otherwise nothing (standalone processes stay inspect-only).
+pub fn restart_ask_proc_row(mut s: State, i: u64) {
+    if !s.memory_loaded || i >= s.memory_doc.processes.len() { return }
+    let p = s.memory_doc.processes[i].clone()
+    let doc = s.memory_doc.clone()
+    // App-owned first (an app row wins over its app-managed launchd job).
+    match mem_app_index_by_bundle(doc.clone(), p.app_bundle_id.clone()) {
+        .Some(ai) => {
+            let a = doc.apps[ai].clone()
+            let block = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
+            if a.bundle_id.len() > 0u64 {
+                open_restart_ask(mut s, "app".clone(), "app:${a.bundle_id}".clone(), a.name.clone(), "".clone(), block)
+                return
+            }
+        }
+        .None => (),
+    }
+    let label = mem_service_label_for_pid(doc.clone(), p.pid)
+    if label.len() > 0u64 {
+        let block = curfew.exec.restart_service_ui_block(label.clone(), true, p.pid)
+        open_restart_ask(mut s, "service".clone(), "service:${label}".clone(), "".clone(), label.clone(), block)
+    }
 }
 
 pub fn app_note_for(notes: Vec<AppNote>, name: str) -> Option<AppNote> {
@@ -635,7 +733,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CloseOverlay => {
-            let had_overlay = s.uninstall_open || s.palette_open || s.startup_modal_open || s.mcp_modal_open || s.restore_confirm != ""
+            let had_overlay = s.uninstall_open || s.palette_open || s.startup_modal_open || s.mcp_modal_open || s.restart_modal_open || s.restore_confirm != ""
             s.uninstall_open = false
             s.palette_open = false
             s.palette_query = "".clone()
@@ -647,6 +745,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.mcp_busy && !s.mcp_planning {
                 s.mcp_modal_open = false
                 s.want_mcp_plan = false
+            }
+            if !s.restart_busy && !s.restart_planning {
+                s.restart_modal_open = false
+                s.want_restart_plan = false
             }
             if !had_overlay {
                 if s.view is .Startup { s.startup_query = "".clone(); s.selected_startup = 0u64 }
@@ -750,7 +852,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PickMcp => { s.selected_mcp = msg.a }
         .SearchType => {
             // Local search on Startup/MCP only; ignored while a modal/palette owns the keyboard.
-            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open && s.restore_confirm == "" {
+            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open && !s.restart_modal_open && s.restore_confirm == "" {
                 if s.view is .Startup {
                     s.startup_query = curfew.model.palette_type(s.startup_query.clone(), msg.a.to_u32())
                     s.selected_startup = 0u64
@@ -761,7 +863,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .SearchErase => {
-            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open {
+            if !s.palette_open && !s.uninstall_open && !s.startup_modal_open && !s.mcp_modal_open && !s.restart_modal_open {
                 if s.view is .Startup { s.startup_query = curfew.model.palette_backspace(s.startup_query.clone()); s.selected_startup = 0u64 }
                 else if s.view is .MCP { s.mcp_query = curfew.model.palette_backspace(s.mcp_query.clone()); s.selected_mcp = 0u64 }
             }
@@ -971,6 +1073,30 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.proc_session = "".clone()
                 s.view = .Processes
                 s.palette_open = false
+            }
+        }
+        .RestartAskApp => {
+            // Memory inspector "Restart <App>…": opens the preview modal. Protected /
+            // ineligible rows open the modal in its refused state with no action.
+            if !s.restart_planning && !s.restart_busy {
+                restart_ask_app_row(mut s, msg.a)
+            }
+        }
+        .RestartAskProc => {
+            // Top-processes "Restart app…/Restart service…" affordance.
+            if !s.restart_planning && !s.restart_busy {
+                restart_ask_proc_row(mut s, msg.a)
+            }
+        }
+        .RestartConfirm => {
+            // Two-step guard: only the previewed, non-refused plan, never in fixture
+            // mode, never while planning/busy/done, and never for a blocked target.
+            if s.restart_modal_open && s.restart_ask_block == "" && s.restart_action_doc.ok
+                && !s.restart_action_doc.refused && s.restart_action_doc.commands.len() > 0u64
+                && !s.restart_planning && !s.restart_busy && !s.restart_done && !s.memory_from_fixture {
+                s.restart_busy = true
+                s.want_restart_apply = true
+                s.restart_planning = false
             }
         }
         .RevealMcpConfigs => {

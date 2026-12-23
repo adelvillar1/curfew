@@ -4,5 +4,6 @@ Package {
     deps: [
         Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
         Dep { name: "curfew.scan", source: .Path { path: "../curfew.scan" } }
+        Dep { name: "curfew.memory", source: .Path { path: "../curfew.memory" } }
     ]
 }
