@@ -291,9 +291,12 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
     let idx = app_index_by_name(s.report, s.uninstall_app.clone())
     if idx >= s.report.apps.len() || s.report.apps[idx].name != s.uninstall_app { return }
     let a = s.report.apps[idx]
-    let total = app_total_bytes(a)
     let plan_n = s.uninstall_plan.entries.len()
+    // Honest total: when the planner has an entry, the total is exactly what it will move
+    // (bundle + certain residue); name-only residue is listed as possible, never counted.
+    let total = if plan_n == 1u64 { s.uninstall_plan.entries[0].bytes } else { app_total_bytes(a) }
     let can_confirm = s.uninstall_refused == "" && plan_n == 1u64 && !s.uninstall_busy && !s.uninstall_done
+    let last_ok = s.uninstall_result.outcomes.len() > 0u64 && s.uninstall_result.outcomes[0].ok
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("uninst", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
@@ -362,8 +365,10 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
                         let note = "No uninstall plan for this app.".clone()
                         if s.uninstall_refused.len() > 0u64 {
                             note = "Refused by the planner — ${ellip(s.uninstall_refused.clone(), 40u64)}".clone()
-                        } else if s.uninstall_done {
+                        } else if s.uninstall_done && last_ok {
                             note = "Restorable from the Sweep view.".clone()
+                        } else if s.uninstall_done {
+                            note = "Nothing was moved.".clone()
                         } else if s.uninstall_busy {
                             note = "Moving to quarantine…".clone()
                         } else if plan_n == 1u64 {
@@ -378,8 +383,8 @@ fn uninstall_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Diges
                             if s.uninstall_busy { label = "Moving…".clone() }
                             else if s.uninstall_refused.len() > 0u64 { label = "Refused".clone() }
                             btn(mut v, "uconfirm", p, label, true, can_confirm, msg0(.ConfirmUninstall))
+                            btn(mut v, "ucancel", p, "Cancel", false, true, msg0(.CloseOverlay))
                         }
-                        btn(mut v, "ucancel", p, "Cancel", false, true, msg0(.CloseOverlay))
                     }
                 }
                 v.spacer("r", .Fill, .Fixed { pt: 0.0 })

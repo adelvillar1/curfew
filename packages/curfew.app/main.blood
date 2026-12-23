@@ -219,7 +219,11 @@ fn do_restore(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, 
             s.restore_result = "${r.result} · ${r.restored_paths.len()} path(s)".clone()
         }
     } else {
-        s.restore_result = "${r.code}: ${r.result}".clone()
+        if r.result.starts_with("${r.code}:") {
+            s.restore_result = r.result.clone()
+        } else {
+            s.restore_result = "${r.code}: ${r.result}".clone()
+        }
     }
     log("curfew: restore ${qid} -> ${s.restore_code} ${s.restore_result}\n")
     for p in r.restored_paths.clone() { log("  restored: ${p}\n") }
