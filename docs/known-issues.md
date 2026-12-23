@@ -2,9 +2,9 @@
 
 ## Burn-down status (2026-12-23)
 
-Totals: **66 KIs — 31 fixed, 4 verified/resolved, 24 accepted/documented, 7 open.** The rows below are the historical ledger; this summary is the current disposition.
+Totals: **66 KIs — 32 fixed, 4 verified/resolved, 24 accepted/documented, 6 open.** The rows below are the historical ledger; this summary is the current disposition.
 
-### Open (7)
+### Open (6)
 
 | KI | Sev | What remains | Why still open |
 | --- | --- | --- | --- |
@@ -13,12 +13,11 @@ Totals: **66 KIs — 31 fixed, 4 verified/resolved, 24 accepted/documented, 7 op
 | KI-19 | Low | Narrow-context ellipsis (drill tiles/list rules/frame names) | Display-only byte-budget ellipsis; readable totals/inspectors |
 | KI-32 | Low | Remaining truncation family (`Last action` ~24 chars, preview ids/paths, journal path lines); Sweep header fixed in M6b | Display-only; full text in inspector/modal |
 | KI-53 | Low | `NO_COLOR` not read; no Tab focus traversal/visible focus ring; auto-refresh is 3 s tick ×10 then doubling to ~120 s (not "every 3 s with backoff") | Spec §6.7 gaps; low product impact |
-| KI-65 | Low | `FUNCTIONAL-SPECIFICATIONS.md` still describes whole-root `live-held` (`file_holders` non-empty protection, KI-9 limitation) after burn-down C | Not edited in burn-down C (no contract edits) |
 | KI-66 | Low | Whole-root fallback remains when a root has >16 write-held paths (Firefox cache 1.216 GB stayed Keep), path == root, or write intent has no existing scoped path | Deliberate safe fallback for unbounded carve rows; can be grouped/raised later |
 
-### Fixed (31)
+### Fixed (32)
 
-KI-1, KI-2, KI-3, KI-5, KI-9, KI-10, KI-15, KI-17, KI-20, KI-21, KI-30, KI-34, KI-35, KI-36, KI-39, KI-42, KI-44, KI-45, KI-46, KI-47, KI-48, KI-50, KI-51, KI-52, KI-54, KI-57, KI-58, KI-59, KI-60, KI-61, KI-64.
+KI-1, KI-2, KI-3, KI-5, KI-9, KI-10, KI-15, KI-17, KI-20, KI-21, KI-30, KI-34, KI-35, KI-36, KI-39, KI-42, KI-44, KI-45, KI-46, KI-47, KI-48, KI-50, KI-51, KI-52, KI-54, KI-57, KI-58, KI-59, KI-60, KI-61, KI-64, KI-65.
 
 ### Verified / resolved by investigation (4)
 
@@ -141,6 +140,7 @@ KI-23 (own no-follow delete; tests), KI-24 (restore conflict/recovery semantics;
 | KI-18 update (B1) | 2026-12-23 | Low | `fmt_hm`/`fmt_day` UTC is documented as deliberate (`std.time` UTC only; no localtime_r binding added — local time stays deferred). Disk `held open by` line not added because held disk items are `disk.protected:live-held` → Keep → excluded from Digest rows, so no selectable row carries holders (Processes inspector lists holders). Remaining KI-18 gaps: SVG icons absent, ⌘K palette no text filter, byte-budget truncation, no headless UI tests. | `TECHNICAL-DOCUMENTATION.md` §8; `packages/curfew.app/*` | doc read; code read |
 | KI-25 update (burn-down B2) | 2026-12-23 | Low | **Verified on the real Mac:** `./build/curfew sweep --dry-run` → exit 0, full plan printed (Reclaim rows from `disk.temp_precedence`), footer `dry-run: no journal written (.../v2/journal.jsonl)`, no journal written. Real scan/cache side effect stands (KI-13); no real `--yes` sweep was run. | `packages/curfew.cli/main.blood` | live dry-run run 2026-12-23 |
 | KI-63 update (burn-down B2) | 2026-12-23 | Low | **Measured:** app launch→window-visible (winall 25 ms poll, QA fixture corpus, scan 0 ms) = **327.6 / 315.8 / 295.2 ms** (median 315.8 ms). Includes process start and is not a pure from-snapshot paint; spec §8 `first paint <300 ms from snapshot` is therefore approximated, not isolated. No code change. | `packages/curfew.app/main.blood`, spec §8 | `~/.hermes/cache/scratch/firstpaint.py` output |
+| KI-65 update (burn-down D) | 2026-12-23 | Low | **Resolved:** FUNCTIONAL-SPECIFICATIONS.md updated to write-intent + subtree-carve live-held semantics (`lsof -F pcfan`, held_paths, safe-delete, read-only advisory), real before/after numbers, KI-9 resolved, KI-66 fallback, KI-51 inspector copy; docs stale references removed (burn-down D). | `FUNCTIONAL-SPECIFICATIONS.md` | doc diff; `grep` for stale phrases |
 | KI-9 update (burn-down C) | 2026-12-23 | Medium | **Fixed in `a660a70`, `185c5d2`, `01a1230`:** write-intent lsof (`pcfan`, modes `r`/`w`/`u`/blank/missing), read-only advisory, subtree carve rows + `held_paths` through item/plan/apply + safe delete preserving held paths; real machine lsof probe: 17,377 `f`/`a`/`n` blocks, absolute modes `fd r 2424 / fd u 3181 / fd w 209`, `txt` blank 9698, `cwd` blank 466, `twd` 0, missing 0 (fail-safe test pins `?`). Tests 114 → 117. | `packages/{curfew.scan,curfew.model,curfew.exec}/*.blood`, `tests/{collector,exec,disk}_tests.blood` | `blood check` ok; `blood test` 117/117; 3 cold scans |
 | KI-65 | 2026-12-23 | Low | **`FUNCTIONAL-SPECIFICATIONS.md` live-held wording is stale** after KI-9: lines 26 (protected paths), 108 (totals churn note "whole-root live-held rule (KI-9)"), 159 ("protected set … live-held (`live_held` flag or `file_holders` non-empty)"), 180 ("whole-root live-held rule … non-deterministic (KI-9)") and 366 (KI-9 limitation) still describe whole-root protection. Not edited in burn-down C (no contract edits). | `FUNCTIONAL-SPECIFICATIONS.md:26,108,159,180,366` | doc read after KI-9 change |
 | KI-66 | 2026-12-23 | Low | **Whole-root live-held fallback remains for unbounded cases:** a root with >16 existing write-held paths (observed: `~/Library/Caches/Firefox` 1.216 GB, 73 write paths), a write-held path equal to the root, or write intent whose reported paths no longer exist is kept whole-root `Keep` (note names holder pids and first 16 held paths). Safe but not subtree-scoped; grouping held paths by parent subtree or raising the carve cap would recover it. | `packages/curfew.scan/join.blood` (`disk_facts` `whole`, `scoped_held_paths`, 16-path cap); `tests/collector_tests.blood` KI-9 case 5 | 3 cold scans final: 2 whole-root rows (Firefox 1,216,024,576 B + 0 B temp sock) |
