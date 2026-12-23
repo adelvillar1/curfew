@@ -1,0 +1,137 @@
+---
+status: active
+created: 2026-12-22
+updated: 2026-12-22
+slug: curfew-rewrite
+---
+
+# Plan: Curfew — agent-residue observatory (Blood rewrite)
+
+## Context
+
+Curfew lives at `~/Projects/dev-mode` as a Swift 6 launchd/quiet-mode tool. Its residue coverage is narrow: the orphan scan matches only `tail -f /dev/null` (`OrphanScan.swift`), hygiene covers three Swift build dirs for one repo (`HygieneReport.swift`), and the window is service/quiet-mode centric. The owner's actual pain is what coding-agent sessions leave behind — process trees, ports, caches, build artifacts, dirty worktrees, session stores — and the current app largely does not show or act on it.
+
+Measured on this Mac, 2026-12-22: 739 processes; 37 listening ports; 0 true orphans right now (last incident 1,232 keep-alives / 580 MB on 21 Nov, in `docs/STATE-SNAPSHOT.md`); 101.6 GB of disk residue scanned — 69 MB clear now, 84.0 GB regenerable, 17.0 GB needs review. Live trees: ZCode 14 helpers / 111 MB, Hermes 4 / 330 MB, omp 3 / 292 MB, DSH web service 6 / 179 MB, Open Design app 5 / 84 MB.
+
+The owner called the app "largely not doing what it was meant to do", asked for a clean-slate rewrite in Blood with a graphical, easy, visually appealing UI, and set constraints: **Hermes runtime/cache is off the table** (protected, never counted or swept), **omp (Oh My Pi) is included** as a supported harness alongside Hermes, Codex, Claude, OpenCode, ZCode and DSH, the dashboard must carry **visualizations with drilldown**, and it must **list installed apps with last-used dates and uninstall them plus their residue**. The owner approved the UI. Measured app samples: Blender 907 MB / never used / 2 MB residue, Antigravity 511 MB / never / 13 MB, Open Design 1.0 GB / 21 Dec / 2.2 GB, Firefox 531 MB / today / 1.2 GB.
+
+A review of [witr](https://github.com/pranshuparmar/witr) (Apache-2.0, Go, v0.4.0; concepts reimplemented, no code copied) contributes the causal "why is this running?" layer: Why-It-Exists ancestry chain and Source taxonomy, launchd plist and socket-activated job resolution, parent-exited/adoption/PID-reuse rules, warning signals, file-holder queries, JSON contract and exit codes, self-protection, absolute system binaries, sanitization, and batch ancestry memoization. Full adopt/adapt/skip table: spec §11.
+
+## Approach
+
+New repo `~/Projects/curfew` in Blood (v0.0.19), six packages: `curfew.model` (pure types, source/warnings, rules), `curfew.scan` (collectors, why/source/launchd/file-holders/attribution), `curfew.apps` (installed-app discovery, last-used, residue map, uninstall plan), `curfew.exec` (plan/journal/apply/restore), `curfew.cli` (JSON + CLI), `curfew.app` (`pkg/ui` native app), plus optional `curfew.witness`. `~/Projects/dev-mode` stays as the legacy reference and incident ledger. The approved design lives in `docs/plans/mockups/2026-12-22-curfew-rewrite/` (interactive HTML, tokens, PNGs): cool graphite/cobalt, state-as-title, Residue atlas treemap with drilldown, Session trees, Start-here list, Apps view with last-used and uninstall preview, four-way verdict (Clear now / Regenerable / Needs review / Keep), preview-then-journal sweep. The UI stays as approved; the causal fields land inside the existing detail inspector, not in a new layout. Product rules, data model and Blood architecture: `2026-12-22-curfew-rewrite-spec.md`.
+
+High-level steps:
+
+1. **M0 spike** — install Blood; verify `/bin/ps`, `/usr/sbin/lsof`, `/bin/launchctl` (list + `print`), `/usr/bin/mdls`, `plutil`/plist reading, signals, filesystem walk/metadata, JSON, `pkg/ui` window + canvas + scroll + fonts, `.app` packaging. Timebox; record gaps and fallbacks.
+2. **M1 model** — pure types and rules with a fixture corpus: Source taxonomy, Why-It-Exists chain, parent-exited/adoption/PID-reuse, Warnings, verdicts, app/uninstall model; `curfew scan --json` read-only; no mutations. Unit + property tests.
+3. **M2 collectors** — processes (one snapshot + memoized ancestry), ports (incl. launchd socket-activated jobs), launchd plist metadata (label, plist, KeepAlive, schedule/triggers, logs), file holders (`--file`), disk, worktrees, session stores (Hermes, Codex, Claude, OpenCode, ZCode, omp, DSH), installed apps (bundle, `kMDItemLastUsedDate`, residue paths), source detection, warnings, attribution with observed/logged/inferred/unknown, incomplete-scan reasons.
+4. **M3 UI** — `pkg/ui` shell matching the approved mockup: Overview, Processes, Ports, Disk, Sessions, Apps, Sweep; drilldowns; night + paper; empty/error/disabled states; keyboard. Detail inspector adds Why-It-Exists chain, Source/plist/Logs and Warnings for the selected process/port; no visual redesign.
+5. **M4 sweep** — plan → journal intent → act → verify → journal outcome; reap (identity re-check, SIGTERM→SIGKILL), quarantine (restorable move), reclaim (delete regenerable only), uninstall (app bundle + residue to quarantine); dry-run default; restore; model-checked lifecycle.
+6. **M5 CLI + witness + polish** — `curfew why <pid|port|path|app>` (`--short|--tree|--json`), `curfew all --summary --tree` with filters, stable JSON contract + golden tests, exit codes 0–6, rolling ancestry sampler (`curfew witness`, optional launchd agent), history, packaging, docs.
+
+Model-fit result (wwjd, 2026-12-22; report `2026-12-22-curfew-rewrite-model-fit.md`): atomize split the work into 12 atoms (partial fit). On 11 measured samples Jev matched rules 10/11; the miss (temp scratch → `regenerable` not `clear_now`) was overlapping criteria, fixed by precedence and re-asked to `clear_now` 1.00. Companion Nouls ranged 0.50–0.98 beside 1.00 Choices, confirming that coverage cannot be inferred from Choice confidence. **Rules are the default and the only authority:** all verdicts, eligibility, attribution, source, ranking and warnings are code; a model verdict never authorizes a delete or reap. Optional Jev shadow heads (behind a flag, off by default) cover only ambiguous review cases — daemon-like helpers, `inferred`/`unknown` origin, cut-chain source, unlabeled caches, priority tie-breaks, ambiguous child ownership — and require a labelled calibration corpus (200+ rows/head) and local thresholds before serving. No GLiDE, GLiNER or embeddings in v1; GLiNER only for free-text session logs later, never paths.
+
+## Use cases
+
+- [ ] A: The owner opens the window and in one screen knows what is safe to clear, what is regenerable, what needs review, and what is live.
+- [ ] B: The owner can see which session owns a process, which children survive it, and which ports are supervised vs unowned.
+- [ ] C: The owner can preview and reclaim disposable residue without losing user data or breaking live services, and can restore what was quarantined.
+- [ ] D: The owner can point at a session or a path and see the evidence behind its verdict, and drill from any visualization into its detail/filtered view.
+- [ ] E: The owner can see installed apps, when each was last used, the residue each left behind, and preview an uninstall that moves the bundle and residue to quarantine.
+- [ ] F: The owner can ask "why is this running?" for a pid, port, file or app and see the ancestry chain, source, launchd plist/KeepAlive/triggers, logs pointer, and warnings — or "unknown", never a guess.
+- [ ] G: The owner can see which ports are held by launchd for a socket-activated job and which processes hold a given file open.
+
+## Acceptance criteria
+
+- [ ] C0: `blood check && blood test` in `~/Projects/curfew` passes and `blood build curfew.main -o build/curfew` produces a binary whose `curfew scan --json` emits a report with `scan: complete|incomplete`, measured totals, and evidence fields on every item.
+- [ ] C1: Collectors cover processes, ports, disk, worktrees, agent stores, launchd findings and apps on this Mac; a scan of 700+ processes, 37 ports and the measured cache roots completes in under 10 s without root, using one process snapshot and memoized ancestry (not O(n²) parent reads).
+- [ ] C2: Rule tests (fixtures + property tests) prove no process is offered for reap unless its parent is gone, it is not in launchd, it is the caller's uid and not protected; no path outside allowed roots or through a symlink escape is selectable; `~/.hermes/**`, the Curfew store, `/System`, `/usr`, app bundles, `.git`, current session cwd and remote access are refused.
+- [ ] C3: Disk verdicts reconcile exactly with the three totals on the fixture corpus; every regenerable/review row states its rule and rebuild or restore cost.
+- [ ] C4: The app renders Overview, Processes, Ports, Disk, Sessions, Apps and Sweep in night and paper themes at 1280×880 and 1024×768 with no overflow or clipped text; it matches the approved tokens and carries loaded/empty/disabled/error states; screenshots are the evidence.
+- [ ] C5: `curfew sweep --dry-run` prints the exact plan and writes no journal; `--yes` journals intent before each action, verifies the postcondition and journals the outcome; a failed action leaves its intent open; a second restore is a no-op.
+- [ ] C6: A `pkg/verify` model of the sweep lifecycle proves no applied action is lost on restore, no delete occurs without an intent, and journal replay is idempotent; property tests cover path safety and plan determinism.
+- [ ] C7: Witness attribution works across a fixture session start → exit → surviving child: the child is flagged as an orphan candidate with its evidence chain; without witness/log evidence attribution is `inferred` or `unknown`, never fabricated; the omp worker daemon is classified as review.
+- [ ] C8: Packaging produces `Curfew.app` launched from `~/Applications` with no root for read-only scan; contract docs are updated and no secrets appear in journal or logs.
+- [ ] C9: The Apps view lists installed apps with Spotlight last-used date (null shown as Never, never guessed), bundle size and residue size; selecting an app lists its exact residue paths; Uninstall previews bundle + residue and moves them to quarantine with journal/restore; running apps and `/System` apps are refused; Hermes and Curfew's own store are never touched.
+- [ ] C10: `curfew why <pid|port|file|app> [--short|--tree|--json]` resolves the Why-It-Exists chain and Source (launchd/shell/ssh/cron/supervisor/init/unknown; unknown when nothing explains it); parent-exited/adoption/PID-reuse rules are tested (parent start-time invariant, session mismatch, recycled PID); launchd plist metadata (label, plist path, KeepAlive, schedule/triggers, Logs) is shown; a port held by PID 1 resolves to a socket-activated job when exactly one job claims it and stays `launchd` when ambiguous; `curfew all --summary --tree` groups by source; warnings list (public bind, root, high RSS, >90 d, temp cwd/exe, deleted binary, DYLD_*, no supervisor, parent exited) is emitted as review reasons; JSON shapes are pinned by golden tests and exit codes 0–6 behave as specified.
+- [ ] C11: Security hardening is tested: Curfew never acts on itself, its ancestor shell, `sudo`, `tmux` or its terminal; confirmation names the exact pid and command; helper binaries are invoked by absolute path (not PATH); control and hidden Unicode characters are sanitized in terminal and JSON output; environment variables are not dumped; `curfew why --file <path>` identifies file holders and the Disk rule marks live-held paths Keep.
+- [ ] C12: Model-fit guardrail: every verdict, eligibility, attribution, source, ranking and warning is computed by code rules; no runtime network call is required in v1. Any optional Jev shadow head is disabled by default, advisory only, logs agreement against code, and cannot authorize an action; tests assert the rules win and that the shadow path is off unless explicitly enabled. The temp-scratch precedence (`Clear now` over `Regenerable` in temp roots >48 h) is pinned in rule tests.
+
+## Files to be touched
+
+**New repo (`~/Projects/curfew`):**
+- `workspace.blood`, `package.blood` — workspace and packages
+- `packages/curfew.model/*` — types, source, warnings, why-chain, verdicts
+- `packages/curfew.scan/*` — process/port/launchd/socketjob/fileholders/disk/worktree/session collectors, attribution
+- `packages/curfew.apps/*` — installed-app discovery, last-used, residue map, uninstall plan
+- `packages/curfew.exec/*` — planner, journal, executor, restore
+- `packages/curfew.cli/*` — `curfew scan|why|all|apps|sweep|restore|witness`; JSON contract
+- `packages/curfew.app/*` — `pkg/ui` views and detail inspector
+- `packages/curfew.witness/*` — rolling ancestry sampler
+- `tests/*_tests.blood`, `fixtures/` — rule corpus, golden scans, `json_contract.golden`, sanitize/self-protection fixtures
+- `docs/features/agent-residue.md`, `DESIGN.md`, `FUNCTIONAL-SPECIFICATIONS.md`, `TECHNICAL-DOCUMENTATION.md`, `docs/known-issues.md`
+- `scripts/` — app bundle, Info.plist, icon, packaging
+
+**Legacy reference only (`~/Projects/dev-mode`):** `Sources/CurfewKit/OrphanScan.swift`, `HygieneReport.swift`, `docs/STATE-SNAPSHOT.md`, `docs/known-issues.md`.
+
+## Out of scope
+
+- Quiet-mode service stopping, bundles, privileged helper, root daemons; v1 is user-level residue only.
+- Deleting user data, editing source, changing git history; uninstalling system apps, Homebrew/package-manager-managed apps, or running apps (refused until quit).
+- Apple per-user agent disabling and remote-access path changes.
+- Menubar status item (window + optional CLI watcher first).
+- Crypto/TLS, networking, production distribution/notarization.
+- Model-driven auto-actions; no delete or reap without human confirmation.
+- witr's Go code, multi-OS/container/systemd scope, root escalation, arbitrary process actions (kill/pause/resume/renice), environment dumps, file-lock scanning beyond the file-holder query, TUI as primary (optional `curfew tui` later), release attestations.
+
+## Verification
+
+- **C0:** `blood check && blood test`; `blood build curfew.main -o build/curfew && ./build/curfew scan --json`; `blood --version`.
+- **C1:** time `curfew scan --json`; compare counts to `ps`/`lsof`/`du` samples; assert <10 s; profile ancestry reads to confirm memoization.
+- **C2/C3:** `blood test -k rules`; property-test seeds; fixture scan against golden JSON.
+- **C4:** run the built app; capture night + paper at 1280×880 and 1024×768; compare to `docs/plans/mockups/2026-12-22-curfew-rewrite/overview-{dark,light}.png`; assert no horizontal scroll and no clipped text.
+- **C5/C6:** sweep a `TempDir` fixture with planted files; inspect `journal.jsonl` (intent before outcome); kill mid-run and rerun; `blood test -k sweep`; `pkg/verify` reports `Proved`.
+- **C7:** fixture process tree; start witness, spawn root + child, kill root, assert candidate; check omp worker daemon classification on this Mac.
+- **C8:** build app; open from `~/Applications`; scan without sudo; grep journal/logs for secrets.
+- **C9:** `mdls -name kMDItemLastUsedDate` on this Mac vs `curfew apps --json`; fixture app bundle + residue tree → uninstall preview → quarantine → restore; running app refusal; Hermes path refusal.
+- **C10:** `curfew why --pid <pid> --tree`, `curfew why --port <port> --json`, `curfew why --file <path>`, `curfew why --app <name>` on this Mac; compare ancestry to `ps` and source to `launchctl list`/plist; launchd socket-job fixture + `launchctl print`; `curfew all --summary --tree --json`; `blood test -k why`; golden JSON diff; exit-code matrix 0–6.
+- **C11:** `blood test -k security`; fixture command lines with ESC/C1/bidi chars; fixture ancestry containing Curfew/shell/sudo/tmux/terminal; assert absolute binary paths in code; grep output for env/secret leakage.
+- **C12:** `blood test -k rules` covers temp-scratch precedence and all verdict/eligibility tables; run the binary with network blocked and assert identical output; inspect the shadow flag is off by default; confirm no code path calls a model for an action.
+
+## Linked artifacts
+
+- `docs/plans/2026-12-22-curfew-rewrite-spec.md` — product, rules, data model, Blood architecture, UI spec, witr adopt/adapt/skip (§11), model-fit review (§13).
+- `docs/plans/2026-12-22-curfew-rewrite-model-fit.md` — wwjd atomization (12 atoms), Jev sample results, reviewed routing and calibration plan.
+- `docs/plans/mockups/2026-12-22-curfew-rewrite/` — approved mockup, tokens, PNGs, README.
+- `DESIGN.md` — cool graphite/cobalt design system, tokens, states, motion.
+- `FUNCTIONAL-SPECIFICATIONS.md` — first run, scan, processes, ports, disk, sessions, apps, sweep, restore, why, edge cases.
+- `TECHNICAL-DOCUMENTATION.md` — Blood workspace/packages, collectors, why-chain/source/warnings, journal, witness, JSON contract.
+- `docs/features/agent-residue.md` — screens, rules, evidence.
+- `docs/known-issues.md` — entries opened during the rewrite; legacy KIs referenced.
+
+## Risks
+
+- **Blood is pre-alpha (v0.0.19).** Process spawn/signals, UI canvas or `.app` packaging may have gaps. M0 gates the stack; fallbacks: `std.sys.Process`/FFI for process control, `pkg/ui` canvas or `pkg/tui`; do not start M2 until M0 passes.
+- **Scan cost.** Walking 100+ GB of caches can be slow; use directory metadata and bounded depth, never read file contents; budget scan time.
+- **False orphan attribution.** Witness must label observed/logged/inferred/unknown; never auto-reap; re-check pid + start time + command at signal time; parent start-time invariant + session adoption prevent stitching recycled PIDs.
+- **launchd plist/socket-job parsing.** Binary plists, `launchctl print` output and permission limits vary by domain; parse defensively, cache, treat ambiguity as `launchd`, and show "not reported" rather than guessing.
+- **Warning false positives.** Root processes, long uptime and temp dirs are normal on macOS; warnings are review reasons only, never verdicts or actions.
+- **Sanitization.** Process names/paths can contain control or hidden Unicode; sanitize at the display/JSON boundary and test with adversarial fixtures.
+- **Deleting caches breaks offline builds.** Only Clear-now items are preselected; regenerable/review require explicit selection and show the cost.
+- **Owner approval gate.** This plan stays `draft` until the owner approves; no build before then.
+
+## Dependencies
+
+- Blood compiler v0.0.19 on this Mac (not installed as of 2026-12-22; installer needs owner approval).
+- Owner approval of this plan (UI already approved).
+- `pkg/verify` for model checking; `pkg/ui`, `ui.app`.
+- macOS tools invoked by absolute path: `/bin/ps`, `/usr/sbin/lsof`, `/bin/launchctl`, `/usr/bin/mdls`, `/usr/bin/plutil`, `/usr/bin/git`, `/usr/bin/du`.
+
+## Notes
+
+- `~/Projects/dev-mode` remains the legacy reference and incident ledger.
+- Hermes cache is off the table by owner ruling: `~/.hermes/**` is protected in rules, UI copy and tests.
+- omp is first-class: `~/.omp` (agent.db, history.db, logs, run/daemon), `~/Library/Application Support/Tern/omp`, processes `omp`, `__omp_worker_daemon`, `__omp_worker_js_eval_process`.
+- witr evaluation is incorporated in spec §11 and in M1/M2/M3/M5 above; no Go code is vendored; UI layout unchanged from the approved mockup.
+- wwjd model-fit review is recorded in `2026-12-22-curfew-rewrite-model-fit.md` and spec §13: 12 atoms, partial fit, 10/11 Jev sample agreement, rules remain the only authority, optional Jev shadow only after calibration.

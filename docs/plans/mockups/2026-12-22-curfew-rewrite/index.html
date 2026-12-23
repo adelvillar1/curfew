@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curfew — Residue</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+button { font-family: inherit; }
+.window { height: 100vh; min-height: 720px; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); background-image: var(--glow); }
+.chrome { height: 38px; flex: 0 0 38px; display: flex; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--line-soft); background: var(--bg-2); position: relative; z-index: 3; }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.chrome-title { position: absolute; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.chrome-right { margin-left: auto; display: flex; align-items: center; gap: 10px; font: 11px var(--mono); color: var(--muted); }
+.app { flex: 1; display: flex; min-height: 0; }
+.rail { width: 214px; flex: 0 0 214px; border-right: 1px solid var(--line-soft); padding: 18px 12px 14px; display: flex; flex-direction: column; background: var(--bg-2); overflow: hidden; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 2px; }
+.brand svg { width: 28px; height: 28px; flex: 0 0 28px; }
+.brand .word { font-size: 13px; letter-spacing: .16em; font-weight: 700; }
+.brand .sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; letter-spacing: .02em; }
+.nav { margin-top: 22px; display: flex; flex-direction: column; gap: 2px; }
+.nav button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; text-align: left; }
+.nav button:hover { background: var(--panel); color: var(--ink); }
+.nav button.active { background: var(--panel-2); color: var(--ink); }
+.nav button svg { width: 16px; height: 16px; flex: 0 0 16px; opacity: .8; }
+.nav .count { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
+.rail-bottom { margin-top: auto; padding: 12px 8px 0; border-top: 1px solid var(--line-soft); font-size: 11px; color: var(--muted); line-height: 1.5; }
+.witness { display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 11.5px; margin-bottom: 6px; }
+.pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--sage); box-shadow: 0 0 0 3px var(--sage-soft); }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.topbar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
+.topbar .crumb { font-size: 12.5px; color: var(--muted); }
+.topbar .tools { display: flex; align-items: center; gap: 8px; }
+.view { flex: 1; overflow: auto; padding: 2px 28px 26px; display: none; scrollbar-width: thin; }
+.view.active { display: block; }
+.hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 26px; padding-top: 6px; }
+.hero h1 { font: 600 34px/1.06 var(--serif); letter-spacing: -0.012em; margin: 2px 0 8px; }
+.hero p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.55; max-width: 690px; }
+.hero p b { color: var(--ink); font-weight: 600; }
+.hero-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; padding-top: 4px; }
+.btn { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.ghost { background: transparent; }
+.btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 7px; }
+.btn:disabled { opacity: .42; cursor: default; }
+.btn:disabled:hover { border-color: var(--line); }
+.kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 13px 0 13px; }
+.stat { padding: 9px 16px 8px; border-right: 1px solid var(--line-soft); min-width: 0; }
+.stat:first-child { padding-left: 0; }
+.stat:last-child { border-right: 0; }
+.stat .k { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.stat .v { font: 500 26px/1.1 var(--serif); margin: 3px 0 1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stat .s { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: 0 0 7px; }
+.d-safe { background: var(--sage); } .d-reg { background: var(--amber); } .d-review { background: var(--rust); } .d-keep { background: var(--slate); }
+.t-safe { color: var(--sage); } .t-reg { color: var(--amber); } .t-review { color: var(--rust); } .t-keep { color: var(--slate); }
+.grid2 { display: grid; grid-template-columns: 1.42fr 1fr; gap: 18px; align-items: start; }
+.panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; min-width: 0; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 15px 10px; border-bottom: 1px solid var(--line-soft); }
+.panel-head h2 { font-size: 12.5px; font-weight: 600; margin: 0; letter-spacing: .01em; }
+.panel-head .meta { font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+.treemap { position: relative; height: 212px; margin: 6px; border-radius: 8px; overflow: hidden; }
+.tile { position: absolute; border-radius: 5px; padding: 7px 8px; overflow: hidden; cursor: pointer; border: 1px solid var(--line-soft); display: flex; flex-direction: column; justify-content: space-between; transition: border-color .12s; }
+.tile:hover { border-color: var(--ink-2); }
+.tile.sel { border-color: var(--accent); }
+.tile .tn { font-size: 11px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .ts { font: 11px var(--mono); color: var(--ink); opacity: .86; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .tv { font-size: 10px; color: var(--ink-2); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.tile { background: var(--tile); border-top: 3px solid var(--line); }
+.bg-reg { border-top-color: var(--amber); } .bg-review { border-top-color: var(--rust); } .bg-safe { border-top-color: var(--sage); }
+.panel-foot { border-top: 1px solid var(--line-soft); padding: 8px 15px 9px; font-size: 11.5px; color: var(--ink-2); line-height: 1.45; min-height: 44px; }
+.panel-foot .ft { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.legend { display: flex; gap: 13px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); padding: 0 15px 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lineage { padding: 6px 8px 0; }
+.lineage svg { display: block; width: 100%; height: 210px; }
+.ln-label { font: 10.5px var(--sans); fill: var(--ink-2); }
+.ln-name { font: 600 12px var(--sans); fill: var(--ink); }
+.ln-meta { font: 10.5px var(--mono); fill: var(--ink-2); }
+.ln-trunk { stroke: var(--faint); stroke-width: 1; fill: none; opacity: .6; }
+.ln-child { stroke: var(--panel); stroke-width: 1.2; cursor: pointer; }
+.ln-child:hover { stroke: var(--ink); }
+.ln-root { cursor: pointer; }
+.list { margin-top: 18px; border-top: 1px solid var(--line); }
+.lhead, .lrow { display: grid; align-items: center; gap: 12px; }
+.lhead { padding: 7px 2px 6px; font-size: 10.5px; color: var(--ink-2); border-bottom: 1px solid var(--line-soft); letter-spacing: .02em; }
+.lrow { padding: 7px 2px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; min-height: 40px; }
+.lrow:hover { background: var(--panel); }
+.lrow .title { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrow .sub { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.lrow.disk .sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; }
+.start { grid-template-columns: minmax(250px, 1.9fr) 120px 92px 92px 112px 84px; }
+.proc { grid-template-columns: minmax(220px, 1.7fr) 84px 78px 78px 96px; }
+.disk { grid-template-columns: 20px minmax(0, 1.7fr) 76px 60px 96px minmax(0, 1.1fr) 68px; gap: 8px; }
+.port { grid-template-columns: 64px 86px minmax(200px, 1.6fr) 150px 100px; }
+.approw { grid-template-columns: minmax(0, 1.7fr) 80px 62px 66px 62px 88px 82px; gap: 7px; }
+.lrow.selrow { background: var(--selection); }
+.modal-close { background: transparent; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; padding: 0 4px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; white-space: nowrap; }
+.chip .dot { width: 6px; height: 6px; flex-basis: 6px; }
+.mono { font-family: var(--mono); font-size: 11px; }
+.muted { color: var(--muted); }
+.right { text-align: right; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 14px; }
+.filter { padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink-2); font-size: 11.5px; cursor: pointer; }
+.filter.on { background: var(--panel-2); color: var(--ink); border-color: var(--muted); }
+.tree-root td, .tree-row td { padding: 9px 8px; border-bottom: 1px solid var(--line-soft); font-size: 12px; vertical-align: middle; }
+.tree-root td { background: var(--panel); font-weight: 600; }
+.tree-row td:first-child { padding-left: 26px; }
+table.tree { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.tree th:nth-child(2), table.tree td:nth-child(2) { width: 82px; text-align: right; }
+table.tree th:nth-child(3), table.tree td:nth-child(3) { width: 72px; text-align: right; }
+table.tree th:nth-child(4), table.tree td:nth-child(4) { width: 58px; }
+table.tree th:nth-child(5), table.tree td:nth-child(5) { width: 88px; }
+table.tree th { text-align: left; font-size: 10.5px; color: var(--ink-2); font-weight: 500; padding: 8px 8px; border-bottom: 1px solid var(--line-soft); }
+table.tree tr:hover td { background: var(--panel-2); }
+table.tree th, table.tree td { white-space: nowrap; }
+table.tree td:first-child { overflow: hidden; text-overflow: ellipsis; }
+.tree-row { cursor: pointer; }
+.tree-row.selrow td { background: var(--selection); }
+.proc-panel { max-height: 548px; overflow: auto; }
+.proc-detail { position: sticky; top: 0; }
+.empty { border: 1px dashed var(--line); border-radius: var(--radius); padding: 18px 18px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: var(--panel); }
+.empty b { color: var(--ink); }
+.two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
+.detail { padding: 14px 15px; font-size: 12px; color: var(--ink-2); line-height: 1.55; }
+.detail h3 { font: 600 12.5px var(--sans); margin: 0 0 8px; color: var(--ink); }
+.detail .kv { display: grid; grid-template-columns: 78px 1fr; gap: 4px 8px; margin: 10px 0; }
+.detail .kv dt { color: var(--muted); font-size: 11px; }
+.detail .kv dd { margin: 0; font: 11px var(--mono); color: var(--ink-2); word-break: break-word; }
+.detail .why { border-top: 1px solid var(--line-soft); padding-top: 10px; margin-top: 10px; }
+.sess { display: grid; grid-template-columns: 1.4fr 1fr 90px 90px 100px 100px; gap: 12px; align-items: center; padding: 13px 2px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
+.sess .name { font-weight: 600; }
+.sess .sub { font: 11px var(--mono); color: var(--muted); margin-top: 2px; }
+.sess .big { font: 500 18px var(--serif); }
+.section-title { font-size: 12.5px; font-weight: 600; margin: 22px 0 8px; }
+.sweep-wrap { max-width: 100%; }
+.sweep-sum { display: flex; align-items: baseline; gap: 12px; padding: 16px 18px 12px; }
+.sweep-sum .n { font: 500 34px var(--serif); }
+.sweep-sum .t { font-size: 12px; color: var(--muted); }
+.sweep-group { border-top: 1px solid var(--line-soft); padding: 12px 18px; }
+.sweep-group h3 { font-size: 12px; margin: 0 0 6px; display: flex; align-items: center; gap: 7px; }
+.sweep-group p { margin: 0 0 6px; font-size: 11.5px; color: var(--muted); }
+.sweep-item { display: flex; justify-content: space-between; gap: 12px; font: 11px var(--mono); color: var(--ink-2); padding: 3px 0; }
+.sweep-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px 16px; border-top: 1px solid var(--line-soft); background: var(--panel-2); }
+.confirm-note { font-size: 11.5px; color: var(--rust); }
+.journal { margin-top: 18px; }
+.jrow { display: grid; grid-template-columns: 86px 1fr 120px; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--line-soft); font-size: 11.5px; }
+.disk-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
+.bigtreemap { position: relative; height: 250px; margin: 8px; border-radius: 8px; overflow: hidden; }
+.actionbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 12px; }
+.palette { position: fixed; inset: 0; background: rgba(0,0,0,.42); display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 20; }
+.palette.open { display: flex; }
+.pal-box { width: min(520px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.pal-box input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); font: 14px var(--sans); padding: 14px 16px; border-bottom: 1px solid var(--line-soft); }
+.pal-list { padding: 6px; }
+.pal-list button { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 9px 10px; border: 0; background: transparent; color: var(--ink-2); font-size: 12.5px; border-radius: 8px; cursor: pointer; text-align: left; }
+.pal-list button:hover { background: var(--panel-2); color: var(--ink); }
+.footnote { font-size: 10.5px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+@media (max-width: 1080px) { .grid2, .two, .disk-wrap { grid-template-columns: 1fr; } .stat .s { white-space: normal; } }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="chrome">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="chrome-title">Curfew — residue</div>
+    <div class="chrome-right"><span id="clock">22 Dec · 18:04</span></div>
+  </div>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M17.6 3.6a11 11 0 1 0 7.2 18.2A9.2 9.2 0 0 1 17.6 3.6z" fill="var(--accent)"/><circle cx="20.6" cy="7.2" r="1.5" fill="var(--ink)" opacity=".85"/></svg>
+        <div><div class="word">CURFEW</div><div class="sub">residue watch</div></div>
+      </div>
+      <nav class="nav" id="nav">
+        <button data-view="overview" class="active"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.2" y="2.2" width="5" height="5" rx="1"/><rect x="8.8" y="2.2" width="5" height="5" rx="1"/><rect x="2.2" y="8.8" width="5" height="5" rx="1"/><rect x="8.8" y="8.8" width="5" height="5" rx="1"/></svg>Overview<span class="count"></span></button>
+        <button data-view="processes"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="1.6"/><circle cx="7" cy="12" r="2"/><path d="M5.8 4.6l4.6.2M5 5.7l1.2 4.4M10.7 6.1L7.9 10.4"/></svg>Processes<span class="count">55</span></button>
+        <button data-view="ports"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 2v4M10 2v4M4.5 6h7v2.2a3.5 3.5 0 0 1-7 0zM8 11.7V14"/></svg>Ports<span class="count">37</span></button>
+        <button data-view="disk"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/><path d="M4.2 4.5h.1M4.2 11.5h.1"/></svg>Disk<span class="count">101.6 GB</span></button>
+        <button data-view="sessions"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.6V8l2.2 1.4"/></svg>Sessions<span class="count">4 trees</span></button>
+        <button data-view="apps"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><path d="M11.5 9.2v4.6M9.2 11.5h4.6"/></svg>Apps<span class="count">42</span></button>
+        <button data-view="sweep"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 4.2h10M3 8h10M3 11.8h6"/><circle cx="12" cy="11.8" r="1.4"/></svg>Sweep<span class="count"></span></button>
+      </nav>
+      <div class="rail-bottom">
+        <div class="witness"><span class="pulse"></span><span id="witnessLine">Witness armed · 4 samples</span></div>
+        <div>MacBook Air · 16 GB · 4d uptime</div>
+        <div>Last scan 18:04:12 · <span style="color:var(--ink-2);cursor:pointer">Settings</span></div>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div class="crumb" id="crumb">Overview</div>
+        <div class="tools">
+          <button class="btn sm ghost" id="openPalette">⌘K Jump to…</button>
+          <button class="btn sm ghost" id="themeBtn" title="Switch theme" aria-label="Switch theme">◐</button>
+          <button class="btn sm" id="rescanBtn">Rescan</button>
+        </div>
+      </header>
+
+      <section class="view active" id="view-overview"></section>
+      <section class="view" id="view-processes"></section>
+      <section class="view" id="view-ports"></section>
+      <section class="view" id="view-disk"></section>
+      <section class="view" id="view-sessions"></section>
+      <section class="view" id="view-apps"></section>
+      <section class="view" id="view-sweep"></section>
+    </main>
+  </div>
+</div>
+<div class="palette" id="palette">
+  <div class="pal-box">
+    <input id="palInput" placeholder="Jump to a view or an action…" autocomplete="off">
+    <div class="pal-list" id="palList">
+      <button data-go="overview">Overview <span class="kbd">⌘1</span></button>
+      <button data-go="processes">Processes <span class="kbd">⌘2</span></button>
+      <button data-go="ports">Ports <span class="kbd">⌘3</span></button>
+      <button data-go="disk">Disk <span class="kbd">⌘4</span></button>
+      <button data-go="sessions">Sessions <span class="kbd">⌘5</span></button>
+      <button data-go="apps">Apps <span class="kbd">⌘6</span></button>
+      <button data-go="sweep">Preview sweep · 69 MB <span class="kbd">⌘⏎</span></button>
+      <button data-go="disk">Inspect worktrees <span class="kbd"></span></button>
+    </div>
+  </div>
+</div>
+<script>
+const DATA = {
+  snapshot: "22 Dec 2026 · 18:04",
+  stats: { safe: "69 MB", regenerable: "84.0 GB", review: "17.0 GB", orphans: "0", scanned: "101.6 GB" },
+  tiles: [
+    { id:"cache", name:"~/.cache", short:"~/.cache", size:42.0, verdict:"regenerable", note:"uv 15.9 · huggingface 13.9 · hy3dgen 7.0 · other 5.2", why:"Package and model caches. Rebuild cost: re-download or re-embed on next use.", restore:"Deletion is permanent.", age:"mixed",
+      children:[
+        { id:"uv", name:"uv", path:"~/.cache/uv", size:15.9, verdict:"regenerable", rule:"uv package cache. Re-downloads on next sync; offline installs lose their cache." },
+        { id:"hf", name:"huggingface", path:"~/.cache/huggingface", size:13.9, verdict:"regenerable", rule:"Model weights. Re-download cost is large; offline inference stops." },
+        { id:"hy3d", name:"hy3dgen", path:"~/.cache/hy3dgen", size:7.0, verdict:"regenerable", rule:"3D generation cache. Re-download / re-generate." },
+        { id:"cache-other", name:"other", path:"~/.cache (other)", size:5.2, verdict:"regenerable", rule:"actcache, codex-runtimes, hyperframes, prisma, pycache." }
+      ] },
+    { id:"libcache", name:"~/Library/Caches", short:"Library caches", size:25.7, verdict:"regenerable", note:"sccache 10.2 · Homebrew 2.2 · browsers 4.5 · playwright 1.1 · other 7.7", why:"App and compiler caches. Rebuild cost: cold compiles, re-downloads.", restore:"Deletion is permanent.", age:"mixed",
+      children:[
+        { id:"sccache", name:"sccache", path:"~/Library/Caches/Mozilla.sccache", size:10.2, verdict:"regenerable", rule:"Compiler cache. Next builds recompile from cold." },
+        { id:"brew", name:"Homebrew", path:"~/Library/Caches/Homebrew", size:2.2, verdict:"regenerable", rule:"Homebrew downloads. Re-downloaded on next install." },
+        { id:"browsers", name:"browsers", path:"~/Library/Caches/{Opera,Google,Firefox}", size:4.5, verdict:"regenerable", rule:"Browser caches. Rebuild on browsing; may slow first load." },
+        { id:"playwright", name:"playwright", path:"~/Library/Caches/ms-playwright", size:1.1, verdict:"regenerable", rule:"Playwright browser binaries. Re-downloaded by npx playwright install." },
+        { id:"lib-other", name:"other", path:"~/Library/Caches (other)", size:7.7, verdict:"regenerable", rule:"hermesbundled-updater, orchard, deepseek updater, and app caches." }
+      ] },
+    { id:"package", name:"Package caches", short:"Package caches", size:16.3, verdict:"regenerable", note:"pnpm 6.7 · npm 4.7 · rustup 2.3 · bun 1.5 · cargo 1.1", why:"Package and toolchain caches. Offline installs and cold Rust builds use them.", restore:"Deletion is permanent.", age:"mixed",
+      children:[
+        { id:"pnpm", name:"pnpm store", path:"~/Library/pnpm", size:6.7, verdict:"regenerable", rule:"pnpm store. Offline installs use it." },
+        { id:"npm", name:"npm cache", path:"~/.npm", size:4.7, verdict:"regenerable", rule:"npm cache. Re-downloads on next install." },
+        { id:"rustup", name:"rustup", path:"~/.rustup", size:2.3, verdict:"regenerable", rule:"Rust toolchains. Re-download is large." },
+        { id:"bun", name:"bun cache", path:"~/.bun/install/cache", size:1.5, verdict:"regenerable", rule:"bun package cache." },
+        { id:"cargo", name:"cargo registry", path:"~/.cargo/registry", size:1.1, verdict:"regenerable", rule:"Crate sources. Offline cargo builds use it." }
+      ] },
+    { id:"artifacts", name:"Project & worktrees", short:"Project & worktrees", size:17.0, verdict:"review", note:"artifacts 13.9 · worktrees 1.94 · agent stores 1.2", why:"Build output, dirty worktrees and session history. Nothing here is disposable without a look.", restore:"Reinstall / rebuild / git worktree remove.", age:"2d–25d",
+      children:[
+        { id:"artifacts-node", name:"Project artifacts", path:"~/Projects/*/{node_modules,.next,.build,target}", size:13.9, verdict:"review", rule:"Build output in active repos. Keep warm where the repo is active." },
+        { id:"worktrees", name:"Worktrees", path:"~/Projects/*/.worktrees", size:1.94, verdict:"review", rule:"Two dirty worktrees, 2 weeks old (5 and 6 uncommitted files)." },
+        { id:"agentstores", name:"Agent stores", path:"~/.codex, ~/.local/share/opencode, ~/.claude", size:1.2, verdict:"review", rule:"Session history. Not required to run, but it is the record." }
+      ] }
+  ],
+  trees: [
+    { name:"ZCode", sub:"session · live", color:"var(--diagram)", cx:78, count:14, rss:"111 MB", note:"11 plugin MCP servers + jev-mcp + node repl (37.8 MB).", weights:[1,1,1,1,1,1,1,1,1,1,1,1,7,1] },
+    { name:"Hermes", sub:"session · live", color:"var(--diagram)", cx:228, count:4, rss:"330 MB", note:"python 298 MB, node, python, bash.", weights:[30,1,1,1] },
+    { name:"omp", sub:"session · live", color:"var(--diagram)", cx:378, count:3, rss:"292 MB", note:"omp 236.9 MB → js_eval 33.6 MB; worker daemon 21.1 MB (ppid 1).", weights:[24,3,2] }
+  ],
+  start: [
+    { title:"Temp & scratch", sub:"TMPDIR · 206 items older than 2 days", origin:"Build / agents", cost:"69 MB", age:"2–4d", verdict:"safe", action:"Preview" },
+    { title:"Worktree scraper", sub:"cruisingintelligence/.worktrees/scraper", origin:"Build", cost:"935 MB", age:"2 wk", verdict:"review", action:"Inspect" },
+    { title:"Worktree pipeline-worker", sub:"cruisingintelligence/.worktrees/pipeline-worker", origin:"Build", cost:"1.04 GB", age:"2 wk", verdict:"review", action:"Inspect" },
+    { title:"uv package cache", sub:"~/.cache/uv", origin:"Package", cost:"15.9 GB", age:"mixed", verdict:"regenerable", action:"Inspect" },
+  ],
+  procs: [
+    { group:"ZCode session", meta:"live · 17:12 · cwd ~/.zcode/workspace", pid:"89941", name:"zcode-cli", role:"session root", rss:"—", age:"17:15", port:"—", verdict:"keep", note:"Active session. Its helpers die with it unless something is left behind." },
+    { group:"ZCode session", pid:"91056", name:"zcode-node-repl-mcp", role:"node repl", rss:"37.8 MB", age:"17:13", port:"—", verdict:"keep", note:"Largest helper in this session." },
+    { group:"ZCode session", pid:"90609", name:"image-generation/mcp/server.mjs", role:"plugin MCP", rss:"5.6 MB", age:"17:14", port:"—", verdict:"keep", note:"One of 11 plugin MCP servers." },
+    { group:"ZCode session", pid:"90617", name:"what-would-jev-do/server.mjs", role:"plugin MCP", rss:"5.6 MB", age:"17:14", port:"—", verdict:"keep", note:"One of 11 plugin MCP servers." },
+    { group:"ZCode session", pid:"91133", name:"jev-mcp", role:"npx MCP", rss:"5.6 MB", age:"17:12", port:"—", verdict:"keep", note:"Spawned through npm; still under the session root." },
+    { group:"ZCode session", pid:"—", name:"11 more plugin MCP servers", role:"helpers", rss:"61.6 MB", age:"17:12", port:"—", verdict:"keep", note:"Aggregated: each 5.6 MB." },
+    { group:"Hermes session", meta:"live · 16:05 · cwd Projects/dev-mode", pid:"87724", name:"Hermes (python)", role:"session root", rss:"298.3 MB", age:"2d 7h", port:"—", verdict:"keep", note:"This session. Never touched while its root is alive." },
+    { group:"Hermes session", pid:"87749", name:"node", role:"tool", rss:"3.9 MB", age:"2d 7h", port:"—", verdict:"keep", note:"Child of 87724." },
+    { group:"Hermes session", pid:"87752", name:"python3 -u", role:"tool", rss:"3.9 MB", age:"2d 7h", port:"—", verdict:"keep", note:"Child of 87724." },
+    { group:"Hermes session", pid:"87692", name:"python (MCP)", role:"tool", rss:"15.2 MB", age:"25:24", port:"—", verdict:"keep", note:"Child of 87724." },
+    { group:"omp session", meta:"live · 20 Dec 17:50 · cwd ~", pid:"41845", name:"omp", role:"session root", rss:"236.9 MB", age:"2d", port:"—", verdict:"keep", note:"Live omp (Oh My Pi) harness session. Parent zsh 41824." },
+    { group:"omp session", pid:"48273", name:"__omp_worker_js_eval_process", role:"worker", rss:"33.6 MB", age:"1d 23h", port:"—", verdict:"keep", note:"Child of the live omp session." },
+    { group:"omp session", pid:"20766", name:"__omp_worker_daemon", role:"daemon · ppid 1", rss:"21.1 MB", age:"2d 3h", port:"—", verdict:"review", note:"Not in launchctl; parent gone. omp is live — the witness will flag it if the session exits and it stays." },
+    { group:"DSH web", meta:"launchd · dev.dsh.web", pid:"1316", name:"node …/cli/lib/bin.js web", role:"service", rss:"161.8 MB", age:"4d 6h", port:"7426", verdict:"keep", note:"Supervised by launchd; not residue." },
+    { group:"DSH web", pid:"—", name:"5 × Python workers", role:"children", rss:"17.0 MB", age:"4d 6h", port:"—", verdict:"keep", note:"3.4 MB each." },
+    { group:"Open Design", meta:"app · active", pid:"66813", name:"Open Design --headless", role:"app", rss:"29.9 MB", age:"1d 20h", port:"56574", verdict:"keep", note:"App-owned; not agent residue." },
+    { group:"Open Design", pid:"—", name:"4 × helpers", role:"children", rss:"84.0 MB", age:"1d 20h", port:"56583/56591", verdict:"keep", note:"Includes next-server 18.8 MB." }
+  ],
+  ports: [
+    { port:"5432", addr:"127.0.0.1", proc:"postgres", owner:"launchd · postgresql@18", verdict:"keep" },
+    { port:"5439", addr:"127.0.0.1", proc:"postgres", owner:"launchd · second-brain-pg", verdict:"keep" },
+    { port:"5438", addr:"*", proc:"kiri", owner:"launchd · dev.kiri.daemon", verdict:"keep" },
+    { port:"443", addr:"*", proc:"kiri", owner:"launchd · dev.kiri.daemon", verdict:"keep" },
+    { port:"80", addr:"*", proc:"kiri", owner:"launchd · dev.kiri.daemon", verdict:"keep" },
+    { port:"8901", addr:"127.0.0.1", proc:"python", owner:"launchd · embed-proxy", verdict:"keep" },
+    { port:"7426", addr:"127.0.0.1", proc:"node", owner:"launchd · dev.dsh.bridge", verdict:"keep" },
+    { port:"8317", addr:"127.0.0.1", proc:"cliproxyapi", owner:"launchd · cliproxyapi", verdict:"keep" },
+    { port:"10100", addr:"127.0.0.1", proc:"bun", owner:"launchd · opencodex.proxy", verdict:"keep" },
+    { port:"9120", addr:"127.0.0.1", proc:"python", owner:"Hermes session", verdict:"keep" },
+    { port:"56574", addr:"*", proc:"Open Design", owner:"app · Open Design", verdict:"keep" },
+    { port:"56583", addr:"*", proc:"Open Design", owner:"app · Open Design", verdict:"keep" },
+    { port:"56591", addr:"*", proc:"Open Design", owner:"app · Open Design", verdict:"keep" },
+    { port:"47821", addr:"127.0.0.1", proc:"ZCode", owner:"session · ZCode", verdict:"keep" },
+    { port:"55120", addr:"*", proc:"opera", owner:"app · Opera", verdict:"keep" },
+    { port:"55130", addr:"*", proc:"opera", owner:"app · Opera", verdict:"keep" }
+  ],
+  disk: [
+    { id:"temp", path:"$TMPDIR (older than 2 days)", size:"69 MB", age:"2–4d", verdict:"safe", rule:"Disposable scratch: node compile cache, dsh workspace copies, swift generated sources.", sel:true },
+    { id:"worktrees", path:"cruisingintelligence/.worktrees/scraper", size:"935 MB", age:"2 wk", verdict:"review", rule:"Dirty worktree: 6 uncommitted files. Not disposable.", sel:false },
+    { id:"worktrees2", path:"cruisingintelligence/.worktrees/pipeline-worker", size:"1.04 GB", age:"2 wk", verdict:"review", rule:"Dirty worktree: 5 uncommitted files. Not disposable.", sel:false },
+    { id:"codex", path:"~/.codex/sessions", size:"167 MB", age:"14d+", verdict:"review", rule:"Agent session history: 51 files older than 14 days. The record, not cache.", sel:false },
+    { id:"uv", path:"~/.cache/uv", size:"15.9 GB", age:"mixed", verdict:"regenerable", rule:"uv package cache. Re-downloads on next sync; offline installs lose their cache.", sel:false },
+    { id:"hf", path:"~/.cache/huggingface", size:"13.9 GB", age:"mixed", verdict:"regenerable", rule:"Model weights. Re-download cost is large; offline inference stops.", sel:false },
+    { id:"sccache", path:"~/Library/Caches/Mozilla.sccache", size:"10.2 GB", age:"recent", verdict:"regenerable", rule:"Compiler cache. Next builds recompile from cold.", sel:false },
+    { id:"hy3d", path:"~/.cache/hy3dgen", size:"7.0 GB", age:"mixed", verdict:"regenerable", rule:"3D generation cache. Re-download / re-generate.", sel:false },
+    { id:"pnpm", path:"~/Library/pnpm", size:"6.7 GB", age:"mixed", verdict:"regenerable", rule:"pnpm store. Offline installs use it.", sel:false },
+    { id:"npm", path:"~/.npm", size:"4.7 GB", age:"mixed", verdict:"regenerable", rule:"npm cache. Re-downloads on next install.", sel:false },
+    { id:"next", path:"Projects/commissiontracker/.next", size:"2.7 GB", age:"25d", verdict:"review", rule:"Build output in an active repo (last commit this week). Keep warm.", sel:false },
+    { id:"nm", path:"Projects/commissiontracker/node_modules", size:"3.5 GB", age:"2d", verdict:"review", rule:"Installed dependencies in an active repo. Reinstall is minutes, not free.", sel:false },
+    { id:"build", path:"Projects/dev-mode/.build", size:"583 MB", age:"2d", verdict:"review", rule:"Swift build output. Repo active; artifact warm. Keep for now.", sel:false },
+    { id:"protected", path:"~/.hermes (runtime + cache)", size:"—", age:"—", verdict:"keep", rule:"Protected: Curfew never touches Hermes' runtime, cache, or its own store.", sel:false }
+  ],
+  apps: [
+    { name:"Blender", bundle:"/Applications/Blender.app", id:"org.blenderfoundation.blender", version:"5.2.2", lastUsed:"Never", lastUsedSort:0, bundleMB:907, residueMB:2, residue:[{label:"Application Support/Blender", mb:1},{label:"Caches/Blender", mb:1}], running:false },
+    { name:"Antigravity", bundle:"/Applications/Antigravity.app", id:"com.google.antigravity", version:"2.36.0", lastUsed:"Never", lastUsedSort:0, bundleMB:511, residueMB:13, residue:[{label:"Application Support/Antigravity", mb:12},{label:"Logs/Antigravity", mb:1}], running:false },
+    { name:"Open Design", bundle:"/Applications/Open Design.app", id:"io.open-design.desktop", version:"0.27.4", lastUsed:"21 Dec", lastUsedSort:1, bundleMB:1005, residueMB:2151, residue:[{label:"Application Support/Open Design", mb:2151}], running:true },
+    { name:"Firefox", bundle:"/Applications/Firefox.app", id:"org.mozilla.firefox", version:"162.0.1", lastUsed:"Today 18:01", lastUsedSort:9, bundleMB:531, residueMB:1159, residue:[{label:"Caches/Firefox", mb:1159}], running:true },
+    { name:"Opera", bundle:"/Applications/Opera.app", id:"com.operasoftware.Opera", version:"142.0", lastUsed:"Today 17:01", lastUsedSort:9, bundleMB:653, residueMB:2105, residue:[{label:"Caches/com.operasoftware.Opera", mb:1588},{label:"Application Support/com.operasoftware.Opera", mb:441},{label:"Application Support/OperaIntelligence", mb:76}], running:true },
+    { name:"OneDrive", bundle:"/Applications/OneDrive.app", id:"com.microsoft.OneDrive", version:"26.228.1122", lastUsed:"18 Dec", lastUsedSort:4, bundleMB:1031, residueMB:1711, residue:[{label:"Application Support/OneDrive", mb:1586},{label:"Logs/OneDrive", mb:125}], running:true },
+    { name:"Ollama", bundle:"/Applications/Ollama.app", id:"com.electron.ollama", version:"0.40.24", lastUsed:"18 Dec", lastUsedSort:4, bundleMB:719, residueMB:5, residue:[{label:"Application Support/Ollama", mb:5}], running:false },
+    { name:"ZCode", bundle:"/Applications/ZCode.app", id:"dev.zcode.app", version:"4.2.1", lastUsed:"Today 18:20", lastUsedSort:9, bundleMB:933, residueMB:406, residue:[{label:"Application Support/ZCode", mb:406}], running:true }
+  ],
+  sessions: [
+    { name:"ZCode", state:"live", start:"17:12 today", cwd:"~/.zcode/workspace/1797984359965-d7f", procs:"14 helpers", mem:"111 MB", verdict:"keep" },
+    { name:"Hermes", state:"live", start:"16:05 today", cwd:"Projects/dev-mode", procs:"4 helpers", mem:"330 MB", verdict:"keep" },
+    { name:"omp", state:"live", start:"20 Dec · 17:50", cwd:"~", procs:"3 helpers", mem:"292 MB", verdict:"keep" },
+    { name:"Open Design", state:"app", start:"yesterday 21:24", cwd:"/", procs:"5 helpers", mem:"84 MB", verdict:"keep" },
+    { name:"Codex history", state:"ended", start:"51 files > 14d", cwd:"~/.codex/sessions", procs:"—", mem:"167 MB", verdict:"review" },
+    { name:"Incident · 21 Nov", state:"ledger", start:"reaped", cwd:"tail -f /dev/null", procs:"1,232 orphans", mem:"580 MB", verdict:"keep" }
+  ]
+};
+
+const state = { view:"overview", theme:"dark", selectedTile:"cache", selectedProc:0, selectedDisk:"temp", selectedChild:null, diskDrill:null, procFilter:null, selectedDiskIds:new Set(["temp"]), sweepConfirmed:false, journal:[], selectedApp:0, uninstallApp:null, appsRemoved:new Set() };
+
+const el = (s) => document.querySelector(s);
+const fmt = (v) => v;
+const verdictClass = (v) => v === "safe" ? "safe" : v === "regenerable" ? "reg" : v === "review" ? "review" : "keep";
+const verdictWord = (v) => v === "safe" ? "Clear now" : v === "regenerable" ? "Regenerable" : v === "review" ? "Needs review" : "Keep";
+const chip = (v) => `<span class="chip t-${verdictClass(v)}"><span class="dot d-${verdictClass(v)}"></span>${verdictWord(v)}</span>`;
+
+/* ---------- squarified treemap ---------- */
+function squarify(items, x, y, w, h) {
+  const total = items.reduce((s,i)=>s+i.size,0);
+  const area = w*h;
+  const out = [];
+  const items2 = items.map(i=>({...i, area: i.size * area / total}));
+  function worst(row, side) {
+    const sum = row.reduce((s,i)=>s+i.area,0);
+    const max = Math.max(...row.map(i=>i.area)), min = Math.min(...row.map(i=>i.area));
+    return Math.max((side*side*max)/(sum*sum), (sum*sum)/(side*side*min));
+  }
+  function layoutRow(row, rect) {
+    const sum = row.reduce((s,i)=>s+i.area,0);
+    if (rect.w >= rect.h) {
+      const rw = sum / rect.h;
+      let yy = rect.y;
+      for (const it of row) {
+        const ih = it.area / rw;
+        out.push({...it, x: rect.x, y: yy, w: rw, h: ih});
+        yy += ih;
+      }
+      return { x: rect.x + rw, y: rect.y, w: rect.w - rw, h: rect.h };
+    } else {
+      const rh = sum / rect.w;
+      let xx = rect.x;
+      for (const it of row) {
+        const iw = it.area / rh;
+        out.push({...it, x: xx, y: rect.y, w: iw, h: rh});
+        xx += iw;
+      }
+      return { x: rect.x, y: rect.y + rh, w: rect.w, h: rect.h - rh };
+    }
+  }
+  let rect = {x, y, w, h};
+  let row = [];
+  for (const it of items2) {
+    const side = Math.min(rect.w, rect.h);
+    if (row.length === 0 || worst(row.concat([it]), side) <= worst(row, side)) {
+      row.push(it);
+    } else {
+      rect = layoutRow(row, rect);
+      row = [it];
+    }
+  }
+  if (row.length) layoutRow(row, rect);
+  return out;
+}
+
+function renderOverview() {
+  const tiles = DATA.tiles;
+  const view = el("#view-overview");
+  view.innerHTML = `
+    <div class="hero">
+      <div>
+        <h1>The house is still warm.</h1>
+        <p><b>Four process trees are live.</b> ZCode and Hermes hold 18 helpers; omp holds 3; DSH web holds 6. Nothing is orphaned right now. <b>69 MB</b> is clear to reclaim; <b>84.0 GB</b> of cache can be regenerated.</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn primary" data-go="sweep">Preview sweep · 69 MB</button>
+        <button class="btn ghost" data-go="disk">See all disk residue</button>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k"><span class="dot d-safe"></span>Clear now</div><div class="v t-safe">69 MB</div><div class="s">older than 2 days · no owner</div></div>
+      <div class="stat"><div class="k"><span class="dot d-reg"></span>Regenerable</div><div class="v t-reg">84.0 GB</div><div class="s">cache · rebuild cost shown</div></div>
+      <div class="stat"><div class="k"><span class="dot d-review"></span>Needs review</div><div class="v t-review">17.0 GB</div><div class="s">artifacts · worktrees · history</div></div>
+      <div class="stat"><div class="k"><span class="dot d-keep"></span>Orphan processes</div><div class="v t-keep">0</div><div class="s">reaped 1,232 · 21 Nov</div></div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <div class="panel-head"><h2>Residue atlas</h2><span class="meta">101.0 GB mapped · 101.6 scanned</span></div>
+        <div class="treemap" id="treemap"></div>
+        <div class="legend"><span><i class="dot d-safe"></i>Clear now</span><span><i class="dot d-reg"></i>Regenerable</span><span><i class="dot d-review"></i>Needs review</span><span style="margin-left:auto">+ 0.56 GB temp · Hermes runtime &amp; cache protected</span></div>
+        <div class="panel-foot" id="tileDetail"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Session trees</h2><span class="meta">3 sessions · 0 orphans</span></div>
+        <div class="lineage"><svg id="lineage" viewBox="0 0 460 224" preserveAspectRatio="xMidYMid meet"></svg></div>
+        <div class="legend" style="padding:0 15px 2px"><span>○ root</span><span>● child</span><span>size = RSS</span><span>dashed = parent gone (0 now)</span></div>
+        <div class="panel-foot" id="lineDetail">Click a tree to read the process count. DSH web (launchd, 6 helpers) is in Processes. A dashed node appears when a session root exits with children still alive.</div>
+      </div>
+    </div>
+    <div class="list">
+      <div class="lhead start"><span>Start here</span><span>Origin</span><span class="right">Size</span><span class="right">Age</span><span>Verdict</span><span></span></div>
+      ${DATA.start.map(r=>`
+        <div class="lrow start">
+          <div><div class="title">${r.title}</div><div class="sub">${r.sub}</div></div>
+          <div class="muted">${r.origin}</div>
+          <div class="right mono">${r.cost}</div>
+          <div class="right muted">${r.age}</div>
+          <div>${chip(r.verdict)}</div>
+          <div class="right">${r.action === "—" ? '<span class="muted">—</span>' : `<button class="btn sm ${r.verdict==="safe"?"primary":"ghost"}" data-go="${r.verdict==="safe"?"sweep":"disk"}">${r.action}</button>`}</div>
+        </div>`).join("")}
+    </div>
+    <div class="footnote">Measured ${DATA.snapshot} on this Mac. Totals exclude protected paths; “regenerable” is a decision, not a suggestion. Every deletion is previewed and journaled first.</div>
+  `;
+  const map = el("#treemap");
+  const W = map.clientWidth || 640, H = map.clientHeight || 282;
+  const laid = squarify(tiles.slice().sort((a,b)=>b.size-a.size), 0, 0, W, H);
+  map.innerHTML = laid.map(t=>{
+    const cls = t.verdict === "safe" ? "bg-safe" : t.verdict === "review" ? "bg-review" : "bg-reg";
+    const showName = t.w > 64 && t.h > 26, showSize = t.w > 54 && t.h > 20;
+    return `<div class="tile ${cls} ${t.id===state.selectedTile?'sel':''}" data-tile="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${t.w}px;height:${t.h}px">
+      ${showName?`<div class="tn">${t.w < 118 && t.short ? t.short : t.name}</div>`:''}
+      <div><div class="ts">${t.size} GB</div>${showSize&&t.w>120&&t.h>40?`<div class="tv"><i class="dot d-${verdictClass(t.verdict)}"></i>${verdictWord(t.verdict)}</div>`:''}</div>
+    </div>`;
+  }).join("");
+  map.querySelectorAll(".tile").forEach(n=>n.addEventListener("click",()=>{
+    state.selectedTile = n.dataset.tile; renderOverview();
+  }));
+  const sel = tiles.find(t=>t.id===state.selectedTile) || tiles[0];
+  el("#tileDetail").innerHTML = `<span class="ft">${sel.name} · ${sel.size} GB · ${verdictWord(sel.verdict)}</span>${sel.why} ${sel.note ? `<span class="muted">(${sel.note})</span>` : ""} <button class="btn sm ghost" id="openDiskTile" style="margin-left:6px">Open in Disk →</button>`;
+  const od = el("#openDiskTile"); if (od) od.addEventListener("click", ()=>{ state.diskDrill = sel.id; state.selectedChild = null; go("disk"); });
+  renderLineage();
+}
+
+function renderLineage() {
+  const svg = el("#lineage"); if (!svg) return;
+  let s = "";
+  DATA.trees.forEach((tr, ti)=>{
+    const rootY = 44, cx = tr.cx;
+    s += `<text class="ln-name" x="${cx}" y="14" text-anchor="middle">${tr.name}</text>`;
+    s += `<text class="ln-meta" x="${cx}" y="27" text-anchor="middle">${tr.sub}</text>`;
+    s += `<line class="ln-trunk" x1="${cx}" y1="${rootY+10}" x2="${cx}" y2="${rootY+36}"/>`;
+    s += `<circle class="ln-root" data-tree="${ti}" cx="${cx}" cy="${rootY}" r="10" fill="var(--panel-2)" stroke="var(--ink-2)" stroke-width="2"/>`;
+    s += `<circle cx="${cx}" cy="${rootY}" r="3" fill="var(--ink)"/>`;
+    const weights = tr.weights;
+    const cols = weights.length > 8 ? 4 : 2;
+    const rows = Math.ceil(weights.length / cols);
+    const gap = 18;
+    weights.forEach((w,i)=>{
+      const col = i % cols, row = Math.floor(i / cols);
+      const x = cx + (col - (cols-1)/2) * gap;
+      const y = rootY + 50 + row * 18;
+      const r = Math.min(11, 3.2 + Math.sqrt(w) * 2.2);
+      s += `<line class="ln-trunk" x1="${cx}" y1="${rootY+36}" x2="${x}" y2="${y-r-2}"/>`;
+      s += `<circle class="ln-child" data-tree="${ti}" cx="${x}" cy="${y}" r="${r}" fill="${tr.color}" opacity=".72"/>`;
+    });
+    s += `<text class="ln-meta" x="${cx}" y="${rootY + 50 + rows*18 + 15}" text-anchor="middle">${tr.count} helpers · ${tr.rss}</text>`;
+  });
+  svg.innerHTML = s;
+  svg.querySelectorAll("[data-tree]").forEach(n=>n.addEventListener("click",()=>{
+    const tr = DATA.trees[+n.dataset.tree];
+    el("#lineDetail").innerHTML = `<span class="ft">${tr.name} · ${tr.count} helpers · ${tr.rss}</span>${tr.note} <button class="btn sm ghost" id="openProcTree" style="margin-left:6px">Open in Processes →</button>`;
+    el("#openProcTree").addEventListener("click", ()=>{ state.procFilter = tr.name + " session"; go("processes"); });
+  }));
+}
+
+function renderProcesses() {
+  const view = el("#view-processes");
+  let lastGroup = "";
+  const procs = state.procFilter ? DATA.procs.filter(p=>p.group===state.procFilter) : DATA.procs;
+  if (!procs[state.selectedProc]) state.selectedProc = 0;
+  const rows = procs.map((p,i)=>{
+    const isRoot = p.role === "session root" || p.role === "service" || p.role === "app";
+    const head = p.group !== lastGroup ? `<tr class="tree-root"><td colspan="5">${p.group} <span class="muted" style="font-weight:400;margin-left:8px">${p.meta || ""}</span></td></tr>` : "";
+    lastGroup = p.group;
+    return head + `<tr class="tree-row ${i===state.selectedProc?'selrow':''}" data-proc="${i}">
+      <td><span class="mono">${p.pid}</span> <span style="margin-left:8px;font-weight:${isRoot?600:400}">${p.name}</span> <span class="muted" style="margin-left:6px">${p.role}</span></td>
+      <td class="right mono">${p.rss}</td><td class="right muted">${p.age}</td><td class="mono">${p.port}</td><td>${chip(p.verdict)}</td>
+    </tr>`;
+  }).join("");
+  const sel = procs[state.selectedProc] || procs[0] || DATA.procs[0];
+  view.innerHTML = `
+    <div class="hero"><div><h1>Processes</h1><p><b>739 on this Mac</b> · 55 agent-runtime · 21 session helpers · <b>0 orphan candidates</b>. Launchd-supervised services and app-owned children are shown but never offered for reaping.</p></div>
+      <div class="hero-actions"><button class="btn ghost" data-go="ports">Listening ports · 37</button></div></div>
+    ${state.procFilter ? `<div class="toolbar"><span class="chip t-reg"><span class="dot d-reg"></span>Drilled from session: ${state.procFilter}</span><button class="btn sm ghost" id="clearProcFilter">← All processes</button></div>` : `<div class="toolbar"><button class="filter on">All</button><button class="filter">Session-owned · 18</button><button class="filter">Launchd · 14</button><button class="filter">Apps · 9</button><button class="filter">Orphans · 0</button><span class="muted" style="margin-left:auto;font-size:11px">Tree is grouped by owning session or service</span></div>`}
+    <div class="two">
+      <div class="panel proc-panel">
+        <table class="tree"><thead><tr><th>PID / process</th><th class="right">RSS</th><th class="right">Age</th><th>Port</th><th>Verdict</th></tr></thead><tbody>${rows}</tbody></table>
+        <div style="padding:12px 14px" class="empty"><b>Nothing orphaned right now.</b> The witness samples the process table every 15 seconds; when a session root exits and a child survives, it lands here as a candidate with the evidence chain.</div>
+      </div>
+      <div class="panel proc-detail">
+        <div class="panel-head"><h2>Selected process</h2><span class="meta">pid ${sel.pid}</span></div>
+        <div class="detail">
+          <h3>${sel.name}</h3>
+          <div>${sel.note}</div>
+          <dl class="kv"><dt>Group</dt><dd>${sel.group}</dd><dt>Role</dt><dd>${sel.role}</dd><dt>RSS</dt><dd>${sel.rss === "—" ? "Not reported" : sel.rss}</dd><dt>Age</dt><dd>${sel.age}</dd><dt>Port</dt><dd>${sel.port}</dd><dt>Verdict</dt><dd>${verdictWord(sel.verdict)}</dd></dl>
+          <div class="why"><b>${sel.verdict === "keep" ? "Why no action" : "Action"}</b><br>${sel.verdict === "keep" ? "Protected — " + sel.note : "Reap… re-checks pid, start time and command before signalling."}</div>
+        </div>
+      </div>
+    </div>`;
+  view.querySelectorAll("[data-proc]").forEach(n=>n.addEventListener("click",()=>{ state.selectedProc = +n.dataset.proc; renderProcesses(); }));
+  const cf = el("#clearProcFilter"); if (cf) cf.addEventListener("click", ()=>{ state.procFilter = null; state.selectedProc = 0; renderProcesses(); });
+}
+
+function renderPorts() {
+  const view = el("#view-ports");
+  view.innerHTML = `
+    <div class="hero"><div><h1>Ports</h1><p><b>37 listening</b> · 29 owned by a launchd job · 8 owned by a live app or session · <b>0 held by a dead job</b>.</p></div></div>
+    <div class="toolbar"><button class="filter on">All · 37</button><button class="filter">Launchd · 29</button><button class="filter">App · 6</button><button class="filter">Session · 2</button><button class="filter">Unowned · 0</button></div>
+    <div class="panel"><div class="panel-head"><h2>Listening TCP</h2><span class="meta">lsof · 18:04</span></div>
+      <div class="lhead port" style="padding-left:15px;padding-right:15px"><span>Port</span><span>Address</span><span>Process</span><span>Owner</span><span>Verdict</span></div>
+      ${DATA.ports.map(p=>`<div class="lrow port" style="padding-left:15px;padding-right:15px"><div class="mono">${p.port}</div><div class="mono muted">${p.addr}</div><div>${p.proc}</div><div class="muted">${p.owner}</div><div>${chip(p.verdict)}</div></div>`).join("")}
+    </div>
+    <div class="footnote">A port becomes actionable only when its owner is an orphan candidate or a dead launchd job. Neither exists right now.</div>`;
+}
+
+function renderDisk() {
+  const view = el("#view-disk");
+  const drilled = state.diskDrill ? DATA.tiles.find(t=>t.id===state.diskDrill) : null;
+  const mapData = drilled ? drilled.children : DATA.tiles;
+  const selChild = drilled && state.selectedChild ? drilled.children.find(c=>c.id===state.selectedChild) : null;
+  const sel = selChild || (drilled ? drilled : (DATA.disk.find(d=>d.id===state.selectedDisk) || DATA.disk[0]));
+  let rows = "";
+  if (drilled) {
+    rows = drilled.children.map(c=>`<div class="lrow disk ${state.selectedChild===c.id?'selrow':''}" data-child="${c.id}">
+      <div></div>
+      <div><div class="title">${c.path}</div><div class="sub">${c.rule}</div></div>
+      <div class="right mono">${c.size} GB</div><div></div><div>${chip(c.verdict)}</div>
+      <div class="muted" style="font-size:11px">${c.verdict==="regenerable"?"delete; rebuild cost":"inspect first"}</div>
+      <div class="right"><button class="btn sm ghost" data-child="${c.id}">Inspect</button></div>
+    </div>`).join("");
+  } else {
+    rows = DATA.disk.map(d=>{
+      const disabled = d.verdict === "keep";
+      return `<div class="lrow disk ${state.selectedDisk===d.id?'selrow':''}" data-disk="${d.id}">
+        <div>${disabled ? '<span class="muted">—</span>' : `<input type="checkbox" data-check="${d.id}" ${state.selectedDiskIds.has(d.id)?"checked":""}>`}</div>
+        <div><div class="title">${d.path}</div><div class="sub">${d.rule}</div></div>
+        <div class="right mono">${d.size}</div><div class="right muted">${d.age}</div><div>${chip(d.verdict)}</div>
+        <div class="muted" style="font-size:11px">${d.verdict==="keep"?"protected":d.verdict==="safe"?"delete after preview":d.verdict==="regenerable"?"delete; rebuild cost":"inspect first"}</div>
+        <div class="right">${disabled?'<span class="muted">Keep</span>':`<button class="btn sm ghost" data-disk="${d.id}">${d.verdict==="review"?"Inspect":"Reclaim"}</button>`}</div>
+      </div>`;
+    }).join("");
+  }
+  const selectedBytes = [...state.selectedDiskIds].length ? `${state.selectedDiskIds.size} selected` : "Nothing selected";
+  const detailWhy = sel.why || sel.rule || "";
+  const restoreText = sel.verdict === "review" ? "Quarantine move (restorable)" : "Deletion is permanent";
+  const headRight = drilled
+    ? `<div style="display:flex;align-items:center;gap:8px"><button class="btn sm ghost" id="drillBack">← All residue</button><span class="meta">${drilled.name}</span></div>`
+    : `<span class="meta">size by measured bytes · click a tile to drill in</span>`;
+  const inside = drilled && !selChild ? `<div class="why"><b>Inside this bucket</b><br>${drilled.children.map(c=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:2px 0"><span>${c.name}</span><span class="mono">${c.size} GB</span></div>`).join("")}</div>` : "";
+  view.innerHTML = `
+    <div class="hero"><div><h1>Disk</h1><p><b>101.6 GB scanned</b> · 69 MB clear now · 84.0 GB regenerable · 17.0 GB needs review. Hermes runtime and cache are protected and never counted.</p></div>
+      <div class="hero-actions"><button class="btn primary" data-go="sweep">Preview sweep · 69 MB</button></div></div>
+    <div class="disk-wrap">
+      <div>
+        <div class="panel">
+          <div class="panel-head"><h2>${drilled ? drilled.name : "Where the residue is"}</h2>${headRight}</div>
+          <div class="bigtreemap" id="bigmap"></div>
+        </div>
+        <div class="list" style="margin-top:14px">
+          <div class="lhead disk"><span></span><span>${drilled ? "Inside " + drilled.name : "Path"}</span><span class="right">Size</span><span class="right">${drilled ? "" : "Age"}</span><span>Verdict</span><span>Rule</span><span></span></div>
+          ${rows}
+        </div>
+        <div class="actionbar"><div><b>${drilled ? drilled.children.length + " children" : selectedBytes}</b> <span class="muted">· only clear-now items are preselected</span></div><button class="btn primary" data-go="sweep">Preview sweep</button></div>
+      </div>
+      <div class="panel" style="position:sticky;top:0">
+        <div class="panel-head"><h2>${selChild ? "Selected path" : drilled ? "Bucket" : "Selected path"}</h2><span class="meta">${sel.verdict==="keep"?"protected":sel.verdict}</span></div>
+        <div class="detail">
+          <h3>${sel.path || sel.name}</h3>
+          <dl class="kv"><dt>Size</dt><dd>${sel.size}${sel.unit || " GB"}</dd><dt>Age</dt><dd>${sel.age || "—"}</dd><dt>Verdict</dt><dd>${verdictWord(sel.verdict)}</dd><dt>Reversibility</dt><dd>${restoreText}</dd></dl>
+          <div class="why"><b>Why</b><br>${detailWhy}</div>
+          ${inside}
+          <div class="why"><b>Protected set</b><br>~/.hermes/** · Curfew store · /System · /usr · app bundles · .git · current session cwd · remote access</div>
+        </div>
+      </div>
+    </div>`;
+  const map = el("#bigmap");
+  const W = map.clientWidth || 700, H = map.clientHeight || 250;
+  const laid = squarify(mapData.slice().sort((a,b)=>b.size-a.size), 0, 0, W, H);
+  map.innerHTML = laid.map(t=>{
+    const cls = t.verdict === "safe" ? "bg-safe" : t.verdict === "review" ? "bg-review" : "bg-reg";
+    const label = t.w < 118 && t.short ? t.short : t.name;
+    return `<div class="tile ${cls}" data-bigtile="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${t.w}px;height:${t.h}px">
+      ${t.w>82&&t.h>28?`<div class="tn">${label}</div>`:''}<div><div class="ts">${t.size} GB</div>${t.w>100&&t.h>40?`<div class="tv"><i class="dot d-${verdictClass(t.verdict)}"></i>${verdictWord(t.verdict)}</div>`:''}</div></div>`;
+  }).join("");
+  map.querySelectorAll("[data-bigtile]").forEach(n=>n.addEventListener("click",()=>{
+    if (drilled) { state.selectedChild = n.dataset.bigtile; renderDisk(); }
+    else { state.diskDrill = n.dataset.bigtile; state.selectedChild = null; state.selectedDisk = null; renderDisk(); }
+  }));
+  const back = el("#drillBack");
+  if (back) back.addEventListener("click", ()=>{ state.diskDrill = null; state.selectedChild = null; renderDisk(); });
+  view.querySelectorAll("[data-disk]").forEach(n=>{
+    n.addEventListener("click",(e)=>{ if (e.target.matches("input")) return; state.selectedDisk = n.dataset.disk; renderDisk(); });
+  });
+  view.querySelectorAll("[data-child]").forEach(n=>{
+    n.addEventListener("click",()=>{ state.selectedChild = n.dataset.child; renderDisk(); });
+  });
+  view.querySelectorAll("[data-check]").forEach(n=>{
+    n.addEventListener("change",()=>{ if (n.checked) state.selectedDiskIds.add(n.dataset.check); else state.selectedDiskIds.delete(n.dataset.check); renderDisk(); });
+  });
+}
+
+function renderSessions() {
+  const view = el("#view-sessions");
+  view.innerHTML = `
+    <div class="hero"><div><h1>Sessions</h1><p><b>3 agent sessions + 1 app</b> · 21 session helpers · 0 orphan events since the witness started at 17:58. The witness keeps a rolling ancestry ledger so a surviving child can be traced back to the session that spawned it.</p></div></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Agent sessions</h2><span class="meta">witness · 4 samples</span></div>
+      ${DATA.sessions.map(s=>`<div class="sess" style="padding-left:15px;padding-right:15px">
+        <div><div class="name">${s.name}</div><div class="sub">${s.cwd}</div></div>
+        <div class="muted">${s.state} · ${s.start}</div>
+        <div class="right mono">${s.procs}</div>
+        <div class="right big">${s.mem}</div>
+        <div>${chip(s.verdict)}</div>
+        <div class="right">${s.state==="live"?'<button class="btn sm ghost" data-sess-proc="'+s.name+' session">Inspect tree</button>':'<button class="btn sm ghost">Open history</button>'}</div>
+      </div>`).join("")}
+    </div>
+    <div class="section-title">Witness events</div>
+    <div class="panel">
+      <div class="panel-head"><h2>Ancestry ledger</h2><span class="meta">last 24 h · 0 orphans</span></div>
+      <div class="journal" style="margin:0;padding:0 15px">
+        <div class="jrow"><span class="mono muted">17:58</span><span>witness started · sampled 739 processes · 37 ports</span><span class="muted">4 samples</span></div>
+        <div class="jrow"><span class="mono muted">17:12</span><span>ZCode session opened · 14 helper processes observed</span><span class="muted">live</span></div>
+        <div class="jrow"><span class="mono muted">16:05</span><span>Hermes session opened · 4 helpers observed</span><span class="muted">live</span></div>
+        <div class="jrow"><span class="mono muted">21 Nov</span><span>1,232 orphaned keep-alives · 580 MB · reaped</span><span class="muted">ledger</span></div>
+      </div>
+    </div>
+    <div class="footnote">Without a witness sample, attribution is labelled “inferred” or “unknown” — Curfew never invents a session link.</div>`;
+  view.querySelectorAll("[data-sess-proc]").forEach(n=>n.addEventListener("click",()=>{ state.procFilter = n.dataset.sessProc; state.selectedProc = 0; go("processes"); }));
+}
+
+function renderSweep() {
+  const view = el("#view-sweep");
+  const confirmed = state.sweepConfirmed;
+  view.innerHTML = `
+    <div class="sweep-wrap">
+      <div class="hero"><div><h1>Sweep</h1><p>Preview first. Every action is journaled before it runs. Deletions are permanent; quarantine moves are restorable. The Hermes runtime and cache are never in a sweep.</p></div></div>
+      <div class="panel" style="margin-top:16px">
+        <div class="sweep-sum"><span class="n">69 MB</span><span class="t">across 10 disposable items · nothing live, nothing owned by an app</span></div>
+        <div class="sweep-group"><h3><span class="dot d-safe"></span>Reclaim · delete</h3><p>Regenerable scratch, older than 2 days. Cannot be restored.</p>
+          <div class="sweep-item"><span>TMPDIR/node-compile-cache · 14.7 MB</span></div>
+          <div class="sweep-item"><span>TMPDIR/dsh-workspace-changes-* (2 dirs) · 19.4 MB</span></div>
+          <div class="sweep-item"><span>TMPDIR/swift-generated-sources · 7.1 MB</span></div>
+          <div class="sweep-item"><span>TMPDIR/tsx-cache-501 · 1.3 MB</span></div>
+          <div class="sweep-item"><span>6 older scratch dirs · 26.5 MB</span></div>
+        </div>
+        <div class="sweep-group"><h3><span class="dot d-reg"></span>Quarantine · move</h3><p>Nothing selected. Moves are restorable from ~/Library/Application Support/Curfew/quarantine.</p></div>
+        <div class="sweep-group"><h3><span class="dot d-keep"></span>Reap · signal</h3><p>Nothing selected. A reap re-checks pid, start time and command immediately before signalling.</p></div>
+        <div class="sweep-actions">
+          <div>${confirmed ? '<span class="t-safe">Cleared · journaled as seq 1 · 69 MB</span>' : '<span class="confirm-note">Deletion is permanent. The preview is the contract.</span>'}</div>
+          <div style="display:flex;gap:8px">
+            <button class="btn ghost" data-go="disk">Back to disk</button>
+            <button class="btn primary" id="confirmSweep">${confirmed ? "Deleted" : "Delete 69 MB"}</button>
+          </div>
+        </div>
+      </div>
+      <div class="panel journal">
+        <div class="panel-head"><h2>Sweep log</h2><span class="meta">v2 store · append-only</span></div>
+        ${state.journal.length ? state.journal.map(j=>`<div class="jrow" style="padding-left:15px;padding-right:15px"><span class="mono muted">${j.ts}</span><span>${j.text}</span><span class="muted">${j.kind}</span></div>`).join("") : `<div class="empty" style="margin:14px 15px">No sweeps yet in this install. The first confirmed preview writes an intent here before it acts, then an outcome after verification.</div>`}
+      </div>
+    </div>`;
+  const btn = el("#confirmSweep");
+  if (btn && !confirmed) btn.addEventListener("click", ()=>{
+    state.sweepConfirmed = true;
+    state.journal = [
+      { ts:"18:05:02", text:"intent · reclaim 9 paths · 69 MB", kind:"intent" },
+      { ts:"18:05:03", text:"outcome · 9 verified gone · 69 MB freed", kind:"outcome" }
+    ];
+    renderSweep();
+  });
+}
+
+function appChip(a) {
+  if (state.appsRemoved.has(a.name)) return `<span class="chip t-keep"><span class="dot d-keep"></span>Uninstalled</span>`;
+  if (a.running) return `<span class="chip t-keep"><span class="dot d-keep"></span>Running</span>`;
+  if (a.lastUsedSort === 0) return `<span class="chip t-review"><span class="dot d-review"></span>Never used</span>`;
+  if (a.lastUsedSort <= 4) return `<span class="chip t-reg"><span class="dot d-reg"></span>Used ${a.lastUsed}</span>`;
+  return `<span class="chip t-keep"><span class="dot d-keep"></span>Used ${a.lastUsed}</span>`;
+}
+function renderApps() {
+  const view = el("#view-apps");
+  const apps = DATA.apps;
+  if (!apps[state.selectedApp]) state.selectedApp = 0;
+  const sel = apps[state.selectedApp];
+  const selRemoved = state.appsRemoved.has(sel.name);
+  const total = (a) => a.bundleMB + a.residueMB;
+  const rows = apps.map((a,i)=>{
+    const removed = state.appsRemoved.has(a.name);
+    return `<div class="lrow approw ${i===state.selectedApp?'selrow':''}" data-app="${i}">
+      <div><div class="title">${a.name}</div><div class="sub">${a.id}</div></div>
+      <div class="muted">${a.lastUsed}</div>
+      <div class="right mono">${a.bundleMB >= 1000 ? (a.bundleMB/1000).toFixed(1)+" GB" : a.bundleMB+" MB"}</div>
+      <div class="right mono">${a.residueMB >= 1000 ? (a.residueMB/1000).toFixed(1)+" GB" : a.residueMB+" MB"}</div>
+      <div class="right mono">${total(a) >= 1000 ? (total(a)/1000).toFixed(1)+" GB" : total(a)+" MB"}</div>
+      <div>${appChip(a)}</div>
+      <div class="right">${removed ? `<button class="btn sm ghost" data-restore-app="${i}">Restore</button>` : a.running ? `<span class="muted" style="font-size:11px">Quit first</span>` : `<button class="btn sm ghost" data-uninstall="${i}">Uninstall…</button>`}</div>
+    </div>`;
+  }).join("");
+  const residueRows = sel.residue.map(r=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0"><span class="mono" style="font-size:10.5px">${r.label}</span><span class="mono">${r.mb >= 1000 ? (r.mb/1000).toFixed(1)+" GB" : r.mb+" MB"}</span></div>`).join("");
+  const modal = state.uninstallApp !== null ? (()=>{
+    const a = apps.find(x=>x.name===state.uninstallApp);
+    if (!a) return "";
+    return `<div class="palette open" id="uninstallModal">
+      <div class="pal-box" style="width:min(580px,92vw)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:16px 18px 8px">
+          <div><h3 style="margin:0 0 4px;font-size:15px">Uninstall ${a.name}</h3><div class="muted" style="font-size:12px">Move the app and its residue to quarantine. Restorable until you empty quarantine.</div></div>
+          <button class="modal-close" id="uninstallCancel">×</button>
+        </div>
+        <div style="padding:6px 18px 10px">
+          <div class="sweep-item"><span>${a.bundle} · application bundle</span><span>${a.bundleMB >= 1000 ? (a.bundleMB/1000).toFixed(1)+" GB" : a.bundleMB+" MB"}</span></div>
+          ${a.residue.map(r=>`<div class="sweep-item"><span>~/Library/${r.label}</span><span>${r.mb >= 1000 ? (r.mb/1000).toFixed(1)+" GB" : r.mb+" MB"}</span></div>`).join("")}
+          <div class="sweep-item" style="border-top:1px solid var(--line-soft);margin-top:6px;padding-top:8px"><span><b>Total</b></span><span><b>${total(a) >= 1000 ? (total(a)/1000).toFixed(1)+" GB" : total(a)+" MB"}</b></span></div>
+          <div class="muted" style="font-size:11px;margin-top:8px">Not touched: ~/.hermes/**, Curfew's own store, /System apps, running processes. The bundle is moved, not deleted; quarantine holds it until you empty it or restore.</div>
+        </div>
+        <div class="sweep-actions"><span class="confirm-note">${a.running ? `Running apps are refused — quit ${a.name} first.` : "Nothing is deleted outright. The preview is the contract."}</span><div style="display:flex;gap:8px"><button class="btn ghost" id="uninstallCancel2">Cancel</button><button class="btn primary" id="uninstallConfirm">Move ${total(a) >= 1000 ? (total(a)/1000).toFixed(1)+" GB" : total(a)+" MB"} to quarantine</button></div></div>
+      </div>
+    </div>`;
+  })() : "";
+  view.innerHTML = `
+    <div class="hero"><div><h1>Apps</h1><p><b>42 installed</b> · 2 never opened · 6 carry more than 100 MB of residue. Last used comes from Spotlight; a running app is protected until you quit it. Uninstalling moves the bundle and its residue to quarantine — nothing is deleted outright.</p></div>
+      <div class="hero-actions"><button class="btn ghost" data-go="disk">Residue on disk</button></div></div>
+    <div class="toolbar"><button class="filter on">All · 42</button><button class="filter">Never used · 2</button><button class="filter">Used &gt; 7d ago · 2</button><button class="filter">Running · 5</button><button class="filter">System · protected</button><span class="muted" style="margin-left:auto;font-size:11px">Click an app for its residue breakdown</span></div>
+    <div class="two">
+      <div class="panel">
+        <div class="panel-head"><h2>Installed applications</h2><span class="meta">last used from Spotlight · 22 Dec</span></div>
+        <div class="lhead approw" style="padding-left:15px;padding-right:15px"><span>App</span><span>Last used</span><span class="right">Bundle</span><span class="right">Residue</span><span class="right">Total</span><span>State</span><span></span></div>
+        ${rows}
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Selected app</h2><span class="meta">${selRemoved ? "uninstalled" : sel.running ? "running" : "installed"}</span></div>
+        <div class="detail">
+          <h3>${sel.name}</h3>
+          <div class="mono muted" style="font-size:10.5px">${sel.bundle}</div>
+          <dl class="kv"><dt>Bundle id</dt><dd>${sel.id}</dd><dt>Version</dt><dd>${sel.version}</dd><dt>Last used</dt><dd>${sel.lastUsed}</dd><dt>Bundle</dt><dd>${sel.bundleMB >= 1000 ? (sel.bundleMB/1000).toFixed(1)+" GB" : sel.bundleMB+" MB"}</dd><dt>Residue</dt><dd>${sel.residueMB >= 1000 ? (sel.residueMB/1000).toFixed(1)+" GB" : sel.residueMB+" MB"}</dd><dt>Total</dt><dd>${total(sel) >= 1000 ? (total(sel)/1000).toFixed(1)+" GB" : total(sel)+" MB"}</dd></dl>
+          <div class="why"><b>Residue left behind</b><br>${residueRows || '<span class="muted">None found in the standard Library locations.</span>'}</div>
+          <div class="why">${selRemoved ? `<b>Uninstalled</b><br>Bundle and residue are in quarantine. Restore puts them back.` : sel.running ? `<b>Protected</b><br>${sel.name} is running. Quit it before uninstalling.` : `<button class="btn primary" data-uninstall="${state.selectedApp}" style="width:100%;justify-content:center">Uninstall…</button>`}</div>
+          <div class="why"><b>Protected</b><br>~/.hermes/** · Curfew store · /System apps · running processes · remote access</div>
+        </div>
+      </div>
+    </div>
+    ${modal}`;
+  view.querySelectorAll("[data-app]").forEach(n=>n.addEventListener("click",()=>{ state.selectedApp = +n.dataset.app; renderApps(); }));
+  view.querySelectorAll("[data-uninstall]").forEach(n=>n.addEventListener("click",(e)=>{ e.stopPropagation(); state.selectedApp = +n.dataset.uninstall; state.uninstallApp = apps[+n.dataset.uninstall].name; renderApps(); }));
+  view.querySelectorAll("[data-restore-app]").forEach(n=>n.addEventListener("click",(e)=>{ e.stopPropagation(); const a = apps[+n.dataset.restoreApp]; state.appsRemoved.delete(a.name); renderApps(); }));
+  const cancel = el("#uninstallCancel"); if (cancel) cancel.addEventListener("click", ()=>{ state.uninstallApp = null; renderApps(); });
+  const cancel2 = el("#uninstallCancel2"); if (cancel2) cancel2.addEventListener("click", ()=>{ state.uninstallApp = null; renderApps(); });
+  const confirm = el("#uninstallConfirm");
+  if (confirm) confirm.addEventListener("click", ()=>{
+    const a = apps.find(x=>x.name===state.uninstallApp);
+    if (!a) return;
+    state.appsRemoved.add(a.name);
+    state.uninstallApp = null;
+    const t = total(a) >= 1000 ? (total(a)/1000).toFixed(1)+" GB" : total(a)+" MB";
+    state.journal = state.journal.concat([
+      { ts:"18:06:10", text:`intent · quarantine ${a.name} + ${a.residue.length} residue paths · ${t}`, kind:"intent" },
+      { ts:"18:06:12", text:`outcome · ${a.name} moved to quarantine · verified`, kind:"outcome" }
+    ]);
+    renderApps();
+  });
+  const modalEl = el("#uninstallModal");
+  if (modalEl) modalEl.addEventListener("click",(e)=>{ if (e.target.id === "uninstallModal") { state.uninstallApp = null; renderApps(); } });
+}
+
+const views = { overview: renderOverview, processes: renderProcesses, ports: renderPorts, disk: renderDisk, sessions: renderSessions, apps: renderApps, sweep: renderSweep };
+const titles = { overview:"Overview", processes:"Processes", ports:"Ports", disk:"Disk", sessions:"Sessions", apps:"Apps", sweep:"Sweep" };
+function go(view) {
+  state.view = view;
+  document.querySelectorAll(".view").forEach(v=>v.classList.toggle("active", v.id === "view-"+view));
+  document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active", b.dataset.view === view));
+  el("#crumb").textContent = titles[view] || view;
+  views[view]();
+}
+document.querySelectorAll("#nav button").forEach(b=>b.addEventListener("click",()=>go(b.dataset.view)));
+document.addEventListener("click",(e)=>{
+  const g = e.target.closest("[data-go]");
+  if (g) { go(g.dataset.go); closePalette(); }
+});
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = state.theme;
+  el("#themeBtn").textContent = state.theme === "dark" ? "◐" : "◑";
+  views[state.view]();
+}
+el("#themeBtn").addEventListener("click", toggleTheme);
+el("#rescanBtn").addEventListener("click", ()=>{
+  const b = el("#rescanBtn"); b.textContent = "Scanning…"; b.disabled = true;
+  setTimeout(()=>{ b.textContent = "Rescan"; b.disabled = false; el("#clock").textContent = "22 Dec · 18:05"; }, 900);
+});
+function openPalette(){ el("#palette").classList.add("open"); el("#palInput").value=""; el("#palInput").focus(); }
+function closePalette(){ el("#palette").classList.remove("open"); }
+el("#openPalette").addEventListener("click", openPalette);
+el("#palette").addEventListener("click",(e)=>{ if (e.target.id === "palette") closePalette(); });
+document.querySelectorAll("#palList button").forEach(b=>b.addEventListener("click",()=>{ go(b.dataset.go); closePalette(); }));
+document.addEventListener("keydown",(e)=>{
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+  if ((e.metaKey || e.ctrlKey) && ["1","2","3","4","5","6"].includes(e.key)) { e.preventDefault(); go(["overview","processes","ports","disk","sessions","apps"][+e.key-1]); }
+  if (e.key === "Escape") closePalette();
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); go("sweep"); }
+});
+window.addEventListener("resize", ()=>{ if (state.view === "overview") renderOverview(); if (state.view === "disk") renderDisk(); });
+go("overview");
+</script>
+</body>
+</html>
