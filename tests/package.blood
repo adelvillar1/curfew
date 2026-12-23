@@ -3,6 +3,7 @@ Package {
     version: "0.0.1"
     deps: [
         Dep { name: "curfew.model", source: .Path { path: "../packages/curfew.model" } }
+        Dep { name: "curfew.memory", source: .Path { path: "../packages/curfew.memory" } }
         Dep { name: "curfew.cli", source: .Path { path: "../packages/curfew.cli" } }
         Dep { name: "curfew.scan", source: .Path { path: "../packages/curfew.scan" } }
         Dep { name: "curfew.exec", source: .Path { path: "../packages/curfew.exec" } }

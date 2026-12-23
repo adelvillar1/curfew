@@ -1,0 +1,799 @@
+/// Memory facts and rules (Memory plan, M0): fixture golden, pressure
+/// thresholds, fallback proxy, runaway flags, growth rule, app mapping, parsers,
+/// sanitize, top caps, exit codes, source safety, live collector read-only.
+namespace curfew.tests
+
+fn mm_doc(dir: str) -> curfew.memory.MemoryDoc needs { std.sys.Fs } {
+    let cap = curfew.scan.collect_memory_fixture(dir.clone())
+    curfew.memory.memory_doc(cap, curfew.memory.DEFAULT_TOP)
+}
+
+fn mm_app(doc: curfew.memory.MemoryDoc, name: str) -> Option<curfew.memory.MemoryAppRow> {
+    for a in doc.apps {
+        if a.name == name { return .Some(a.clone()) }
+    }
+    .None
+}
+
+fn mm_proc(doc: curfew.memory.MemoryDoc, pid: u32) -> Option<curfew.memory.MemoryProcRow> {
+    for p in doc.processes {
+        if p.pid == pid { return .Some(p.clone()) }
+    }
+    .None
+}
+
+fn mm_svc(doc: curfew.memory.MemoryDoc, label: str) -> Option<curfew.memory.MemoryServiceRow> {
+    for s in doc.services {
+        if s.label == label { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// Fixture text read helper for the parser tests (repo-relative path).
+fn mm_text(name: str) -> str needs { std.sys.Fs } {
+    curfew.scan.mem_fixture_text("fixtures/memory".clone(), name.clone())
+}
+
+fn mm2(t1: u64, r1: u64, t2: u64, r2: u64) -> Vec<curfew.memory.MemSample> {
+    let out = Vec.new<curfew.memory.MemSample>()
+    out.push(curfew.memory.MemSample { ts: t1, rss: r1 * 1048576u64 })
+    out.push(curfew.memory.MemSample { ts: t2, rss: r2 * 1048576u64 })
+    out
+}
+
+fn mm3(t1: u64, r1: u64, t2: u64, r2: u64, t3: u64, r3: u64) -> Vec<curfew.memory.MemSample> {
+    let out = Vec.new<curfew.memory.MemSample>()
+    out.push(curfew.memory.MemSample { ts: t1, rss: r1 * 1048576u64 })
+    out.push(curfew.memory.MemSample { ts: t2, rss: r2 * 1048576u64 })
+    out.push(curfew.memory.MemSample { ts: t3, rss: r3 * 1048576u64 })
+    out
+}
+
+/// Minimal capture for the pressure rule: 100-unit swap, explicit free %.
+fn mm_pcap(swap_used: u64, swap_total: u64, mp: Option<u64>) -> curfew.memory.MemoryCapture {
+    curfew.memory.MemoryCapture {
+        captured_at: 1000u64,
+        hostname: "h".clone(),
+        total_ram: 17179869184u64,
+        page_size: 16384u64,
+        swap_used,
+        swap_total,
+        swap_free: if swap_total > swap_used { swap_total - swap_used } else { 0u64 },
+        swap_ok: swap_total > 0u64,
+        mp_free_pct: mp,
+    }
+}
+
+fn mm_proc_of(pid: u32, rss: u64, command: str) -> curfew.model.ProcFact {
+    let exe = curfew.model.first_token(command.clone())
+    let ex = if exe.starts_with("/") { exe.clone() } else { "".clone() }
+    curfew.model.ProcFact { pid, ppid: 1u32, uid: 501u32, rss_bytes: rss, command: command.clone(), exe: ex.clone(), age_secs: 60u64 }
+}
+
+// ---- fixture golden + document structure ----
+
+test "memory fixture: golden, pressure amber, flags, mapping, no history, caveat" {
+    provide { std.sys.SystemFs } {
+        let doc = mm_doc("fixtures/memory".clone())
+        let got = std.json.encode(doc.clone())
+        assert got == std.sys.Fs.read_text("fixtures/memory_contract.golden")?.trim()
+        for k in ["\"CapturedAt\":1797940800", "\"Hostname\":\"curfew-fixture-mac\"", "\"Version\":\"2.0.0-memory-m0\"",
+                  "\"TotalRam\":17179869184", "\"PageSize\":16384", "\"Top\":10", "\"Pressure\":{", "\"Swap\":{",
+                  "\"Vm\":{", "\"Apps\":[", "\"Processes\":[", "\"Services\":[", "\"History\":{\"Available\":false,\"Samples\":0",
+                  "\"Totals\":{", "\"Errors\":[]", "\"Notes\":["] {
+            assert got.contains(k.clone())
+        }
+        let dec = std.json.decode<curfew.memory.MemoryDoc>(got.clone())?
+        assert std.json.encode(dec) == got
+
+        // system facts: 16 GB RAM, 16 KB pages, swap 66% used, free 54% -> amber
+        assert doc.total_ram == 17179869184u64 && doc.page_size == 16384u64
+        assert doc.swap.total == 2147483648u64
+        assert doc.swap.used == 135219u64 * 1048576u64 / 100u64
+        assert doc.swap.free == 69581u64 * 1048576u64 / 100u64
+        assert doc.pressure.state == "amber"
+        assert doc.pressure.free_pct == .Some(54u64)
+        assert doc.pressure.free_source == "memory_pressure"
+        assert doc.pressure.swap_used_pct == 66u64
+        assert doc.pressure.reasons == ["swap used 66% >= 30% (amber)".clone()]
+        // vm bytes = pages * page size; compressor is the occupied line (148576), not stored (200000)
+        assert doc.vm.free == 300000u64 * 16384u64
+        assert doc.vm.active == 250000u64 * 16384u64
+        assert doc.vm.inactive == 220000u64 * 16384u64
+        assert doc.vm.wired == 120000u64 * 16384u64
+        assert doc.vm.compressor == 148576u64 * 16384u64
+        assert doc.vm.purgeable == 4000u64 * 16384u64
+
+        // totals cover the whole capture, not the capped rows
+        assert doc.totals.processes == 13u64 && doc.totals.apps == 4u64 && doc.totals.services == 4u64
+        assert doc.totals.flagged == 8u64
+        let sum = 0u64
+        for p in curfew.scan.parse_ps(curfew.scan.mem_fixture_text("fixtures/memory".clone(), "ps.txt".clone()), 0u64).procs {
+            sum += p.rss_bytes
+        }
+        assert doc.totals.rss == sum
+        assert doc.apps.len() == 4u64 && doc.processes.len() == 10u64 && doc.services.len() == 4u64
+
+        // no history, no fabricated growth
+        assert !doc.history.available && doc.history.samples == 0u64
+        assert doc.history.note.contains("M1") && doc.history.note.contains("curfew witness")
+        for a in doc.apps.clone() { assert !a.flags.contains("mem.growing".clone()) }
+
+        // notes: summed-RSS caveat visible, no proxy note (memory_pressure answered), no errors
+        assert doc.errors.len() == 0u64
+        let caveat = false
+        let meta_note = false
+        for n in doc.notes.clone() {
+            if n.contains("summed RSS") && n.contains("shared pages counted per process") && n.contains("not physical memory") { caveat = true }
+            if n.contains("1 app bundle had no readable Info.plist metadata") { meta_note = true }
+        }
+        assert caveat && meta_note
+        assert got.contains("Totals") && got.contains("\"Flagged\":8")
+    }
+}
+
+test "memory fixture: app rows aggregate helpers, keep bundle metadata, order by RSS" {
+    provide { std.sys.SystemFs } {
+        let doc = mm_doc("fixtures/memory".clone())
+        assert doc.apps[0].name == "Aurora" && doc.apps[1].name == "Hermes Agent"
+        assert doc.apps[2].name == "Beacon" && doc.apps[3].name == "Tiny"
+
+        // Aurora: main binary + nested helper bundle both belong to Aurora.app
+        match mm_app(doc.clone(), "Aurora".clone()) {
+            .Some(a) => {
+                assert a.bundle_id == "com.example.aurora" && a.version == "4.2.1"
+                assert a.path == "/Applications/Aurora.app"
+                assert a.rss == 655360u64 * 1024u64 + 491520u64 * 1024u64
+                assert a.procs == 2u64
+                assert a.oldest_secs == 94200u64
+                assert a.largest_name == "aurora" && a.largest_pid == 2100u32
+                assert a.largest_rss == 655360u64 * 1024u64
+                assert a.pids == [2100u32, 2101u32]
+                assert a.flags == ["mem.app_restart_candidate".clone()]
+                assert a.restart_kind == "app" && a.restart_target == .Some("app:com.example.aurora".clone())
+                assert !a.protected
+                assert a.mem_pct == 6u64
+            }
+            .None => assert false
+        }
+        // Hermes: protected metadata, watch flag at 600 MB summed RSS
+        match mm_app(doc.clone(), "Hermes Agent".clone()) {
+            .Some(a) => {
+                assert a.bundle_id == "com.nousresearch.hermes-bundled"
+                assert a.rss == (409600u64 + 204800u64) * 1024u64
+                assert a.procs == 2u64
+                assert a.flags == ["mem.app_watch".clone()]
+                assert a.protected
+                assert a.restart_target == .Some("app:com.nousresearch.hermes-bundled".clone())
+            }
+            .None => assert false
+        }
+        match mm_app(doc.clone(), "Beacon".clone()) {
+            .Some(a) => assert a.flags == ["mem.app_watch".clone()] && !a.protected,
+            .None => assert false
+        }
+        // Tiny has no Info.plist metadata: name from the bundle path, no bundle id, no target
+        match mm_app(doc.clone(), "Tiny".clone()) {
+            .Some(a) => {
+                assert a.bundle_id == "" && a.version == ""
+                assert a.flags.len() == 0u64
+                assert a.restart_kind == "app" && a.restart_target is std.Option.None
+                assert a.procs == 1u64
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "memory fixture: process rows, standalone restart none, services with launchd labels" {
+    provide { std.sys.SystemFs } {
+        let doc = mm_doc("fixtures/memory".clone())
+        // process RSS order (top 10 of 13), pid asc on ties
+        let pids = Vec.new<u32>()
+        for p in doc.processes.clone() { pids.push(p.pid) }
+        assert pids == [3100u32, 2100u32, 3200u32, 2101u32, 2400u32, 2300u32, 2301u32, 2401u32, 3300u32, 2600u32]
+
+        match mm_proc(doc.clone(), 3100u32) {
+            .Some(p) => {
+                assert p.name == "omp" && p.rss == 1100000u64 * 1024u64
+                assert p.flags == ["mem.proc_high".clone()]
+                assert p.app == "" && p.app_bundle_id == ""
+                assert p.restart_kind == "none" && p.restart_target is std.Option.None
+                assert !p.protected
+                assert p.command == "/Users/owner/.local/bin/omp daemon"
+            }
+            .None => assert false
+        }
+        match mm_proc(doc.clone(), 2100u32) {
+            .Some(p) => {
+                assert p.app == "Aurora" && p.app_bundle_id == "com.example.aurora"
+                assert p.flags == ["mem.proc_watch".clone()]
+                assert p.restart_kind == "app" && p.restart_target == .Some("app:com.example.aurora".clone())
+            }
+            .None => assert false
+        }
+        // helper through the nested bundle still reports the outer app
+        match mm_proc(doc.clone(), 2101u32) {
+            .Some(p) => assert p.app == "Aurora" && p.name == "Aurora" && p.flags.len() == 0u64,
+            .None => assert false
+        }
+        // Hermes processes are shown and marked protected (never hidden)
+        match mm_proc(doc.clone(), 2400u32) {
+            .Some(p) => assert p.protected && p.app == "Hermes Agent",
+            .None => assert false
+        }
+        // standalone node under launchd: no app, no restart
+        match mm_proc(doc.clone(), 3200u32) {
+            .Some(p) => assert p.app == "" && p.restart_kind == "none" && p.flags == ["mem.proc_watch".clone()],
+            .None => assert false
+        }
+
+        // services: running launchd user jobs with a pid, sorted by RSS
+        let labels = Vec.new<str>()
+        for s in doc.services.clone() { labels.push(s.label.clone()) }
+        assert labels == ["application.com.example.aurora.111.222".clone(), "com.example.beacon-agent".clone(),
+                         "ai.hermes.gateway".clone(), "com.example.tick".clone()]
+        match mm_svc(doc.clone(), "com.example.beacon-agent".clone()) {
+            .Some(s) => {
+                assert s.pid == 3200u32 && s.rss == 614400u64 * 1024u64
+                assert s.flags == ["mem.service_high".clone()]
+                assert s.restart_kind == "service"
+                assert s.restart_target == .Some("service:com.example.beacon-agent".clone())
+                assert !s.protected
+            }
+            .None => assert false
+        }
+        match mm_svc(doc.clone(), "ai.hermes.gateway".clone()) {
+            .Some(s) => assert s.protected && s.flags.len() == 0u64 && s.pid == 2400u32,
+            .None => assert false
+        }
+        match mm_svc(doc.clone(), "com.example.tick".clone()) {
+            .Some(s) => assert s.flags.len() == 0u64 && !s.protected,
+            .None => assert false
+        }
+    }
+}
+
+// ---- pressure thresholds ----
+
+test "memory pressure: green/amber/red by swap share and free percent with reasons" {
+    // green: swap 10%, free 54%
+    let g = curfew.memory.mem_pressure(mm_pcap(10u64, 100u64, .Some(54u64)))
+    assert g.state == "green" && g.reasons.len() == 0u64 && g.swap_used_pct == 10u64
+    assert g.free_pct == .Some(54u64) && g.free_source == "memory_pressure"
+
+    // amber by swap: 30% is the boundary (>= 30)
+    let a1 = curfew.memory.mem_pressure(mm_pcap(30u64, 100u64, .Some(54u64)))
+    assert a1.state == "amber" && a1.reasons == ["swap used 30% >= 30% (amber)".clone()]
+    // amber by free: 29% (< 30), swap quiet
+    let a2 = curfew.memory.mem_pressure(mm_pcap(0u64, 100u64, .Some(29u64)))
+    assert a2.state == "amber" && a2.reasons == ["memory free 29% < 30% (amber)".clone()]
+    // boundary: swap 29% + free 30% stays green
+    let g2 = curfew.memory.mem_pressure(mm_pcap(29u64, 100u64, .Some(30u64)))
+    assert g2.state == "green" && g2.reasons.len() == 0u64
+
+    // red by swap: 70% is the boundary (>= 70)
+    let r1 = curfew.memory.mem_pressure(mm_pcap(70u64, 100u64, .Some(54u64)))
+    assert r1.state == "red" && r1.reasons == ["swap used 70% >= 70% (red)".clone()]
+    // red by free: 14% (< 15)
+    let r2 = curfew.memory.mem_pressure(mm_pcap(0u64, 100u64, .Some(14u64)))
+    assert r2.state == "red" && r2.reasons == ["memory free 14% < 15% (red)".clone()]
+    // boundary: free 15% is amber, not red
+    let a3 = curfew.memory.mem_pressure(mm_pcap(0u64, 100u64, .Some(15u64)))
+    assert a3.state == "amber"
+    // both thresholds: two reasons, swap first, state red
+    let rb = curfew.memory.mem_pressure(mm_pcap(80u64, 100u64, .Some(5u64)))
+    assert rb.state == "red" && rb.reasons.len() == 2u64
+    assert rb.reasons[0] == "swap used 80% >= 70% (red)".clone()
+    assert rb.reasons[1] == "memory free 5% < 15% (red)".clone()
+    // the sample from the plan: 66% swap / 55% free -> amber
+    let plan = curfew.memory.mem_pressure(mm_pcap(66u64, 100u64, .Some(55u64)))
+    assert plan.state == "amber"
+}
+
+test "memory pressure: memory_pressure unavailable falls back to vm_stat proxy; both fail -> no free thresholds" {
+    // vm proxy: (free + inactive + speculative + purgeable) * page / total
+    let cap = curfew.memory.MemoryCapture {
+        captured_at: 1u64, hostname: "h".clone(), total_ram: 100u64 * 16384u64, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .None,
+        vm_ok: true, vm_free_pages: 20u64, vm_inactive_pages: 10u64, vm_speculative_pages: 5u64,
+        vm_purgeable_pages: 5u64, vm_active_pages: 50u64, vm_wired_pages: 10u64, vm_compressor_pages: 0u64,
+    }
+    let pr = curfew.memory.mem_pressure(cap.clone())
+    assert pr.free_pct == .Some(40u64) && pr.free_source == "vm_stat-proxy"
+    assert pr.state == "green" && pr.reasons.len() == 0u64
+    let doc = curfew.memory.memory_doc(cap, 10u64)
+    assert doc.pressure.free_source == "vm_stat-proxy" && doc.pressure.free_pct == .Some(40u64)
+    let note = false
+    for n in doc.notes.clone() { if n.contains("memory_pressure -Q unavailable") && n.contains("vm_stat proxy") { note = true } }
+    assert note
+    let got = std.json.encode(doc.clone())
+    assert got.contains("\"FreeSource\":\"vm_stat-proxy\"")
+
+    // proxy can also trip amber: 10% available
+    let cap2 = curfew.memory.MemoryCapture {
+        captured_at: 1u64, hostname: "h".clone(), total_ram: 100u64 * 16384u64, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .None,
+        vm_ok: true, vm_free_pages: 10u64, vm_inactive_pages: 0u64, vm_speculative_pages: 0u64, vm_purgeable_pages: 0u64,
+    }
+    let pr2 = curfew.memory.mem_pressure(cap2)
+    assert pr2.free_pct == .Some(10u64) && pr2.state == "red"
+    assert pr2.reasons == ["memory free 10% < 15% (red)".clone()]
+
+    // both unavailable: free % null, swap rules only, reason names the gap
+    let cap3 = curfew.memory.MemoryCapture {
+        captured_at: 1u64, hostname: "h".clone(), total_ram: 17179869184u64, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .None, vm_ok: false,
+    }
+    let pr3 = curfew.memory.mem_pressure(cap3.clone())
+    assert pr3.free_pct is std.Option.None && pr3.free_source == "none"
+    assert pr3.state == "green"
+    assert pr3.reasons == ["memory free % unavailable (memory_pressure and vm_stat both failed): free thresholds not applied".clone()]
+    let doc3 = curfew.memory.memory_doc(cap3, 10u64)
+    assert doc3.notes.contains("vm_stat unavailable: Vm bytes reported 0 and no free % fallback".clone())
+    assert std.json.encode(doc3.clone()).contains("\"FreePct\":null")
+
+    // a capture with no swap reporting does not apply swap thresholds
+    let cap4 = curfew.memory.MemoryCapture {
+        captured_at: 1u64, hostname: "h".clone(), total_ram: 17179869184u64, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 0u64, swap_ok: false, mp_free_pct: .Some(54u64),
+    }
+    let pr4 = curfew.memory.mem_pressure(cap4)
+    assert pr4.state == "green" && pr4.swap_used_pct == 0u64
+    assert pr4.reasons == ["swap usage unavailable (vm.swapusage total 0): swap thresholds not applied".clone()]
+}
+
+// ---- runaway flags + growth rule ----
+
+test "memory flags: app candidate by GB and percent, watch, proc high/watch, service high" {
+    let total = 17179869184u64
+    let gib = 1073741824u64
+    let mib = 1048576u64
+    // app: >= 1 GB or >= 8% of RAM -> candidate; >= 500 MB or >= 4% -> watch
+    assert curfew.memory.mem_app_flags(gib, total, false) == ["mem.app_restart_candidate".clone()]
+    assert curfew.memory.mem_app_flags(80u64, 1000u64, false) == ["mem.app_restart_candidate".clone()]
+    assert curfew.memory.mem_app_flags(79u64, 1000u64, false) == ["mem.app_watch".clone()]
+    assert curfew.memory.mem_app_flags(500u64 * mib, total, false) == ["mem.app_watch".clone()]
+    assert curfew.memory.mem_app_flags(499u64 * mib, total, false).len() == 0u64
+    assert curfew.memory.mem_app_flags(200u64 * mib, total, false).len() == 0u64
+    // growing alone promotes the app to candidate and appends the growth flag
+    assert curfew.memory.mem_app_flags(100u64 * mib, total, true) == ["mem.app_restart_candidate".clone(), "mem.growing".clone()]
+    assert curfew.memory.mem_app_flags(gib, total, true) == ["mem.app_restart_candidate".clone(), "mem.growing".clone()]
+    // 4% of RAM with a small RAM total: percent rule uses exact integer math
+    assert curfew.memory.mem_app_flags(40u64, 1000u64, false) == ["mem.app_watch".clone()]
+    assert curfew.memory.mem_app_flags(39u64, 1000u64, false).len() == 0u64
+
+    // process: >= 1 GB or >= 5% -> high; >= 500 MB -> watch
+    assert curfew.memory.mem_proc_flags(gib, total) == ["mem.proc_high".clone()]
+    assert curfew.memory.mem_proc_flags(50u64, 1000u64) == ["mem.proc_high".clone()]
+    // a process has no percent-based watch tier: below 5% and below 500 MB is no flag
+    assert curfew.memory.mem_proc_flags(49u64, 1000u64).len() == 0u64
+    assert curfew.memory.mem_proc_flags(500u64 * mib, total) == ["mem.proc_watch".clone()]
+    assert curfew.memory.mem_proc_flags(499u64 * mib, total).len() == 0u64
+    assert curfew.memory.mem_proc_flags(1u64 * mib, total).len() == 0u64
+
+    // service: >= 500 MB only
+    assert curfew.memory.mem_service_flags(500u64 * mib) == ["mem.service_high".clone()]
+    assert curfew.memory.mem_service_flags(499u64 * mib).len() == 0u64
+}
+
+test "memory growing rule: needs 3 samples over 30 min with +25% and +200 MB" {
+    provide { std.sys.SystemFs } {
+        // no history at all (M0): never growing
+        assert !curfew.memory.mem_growing(Vec.new<curfew.memory.MemSample>())
+        assert !curfew.memory.mem_growing(mm2(0u64, 100u64, 4000u64, 900u64))
+        // 3 samples but under 30 min
+        assert !curfew.memory.mem_growing(mm3(0u64, 100u64, 600u64, 200u64, 1799u64, 400u64))
+        // 3 samples over exactly 30 min, +300% and +300 MB -> growing
+        assert curfew.memory.mem_growing(mm3(0u64, 100u64, 900u64, 200u64, 1800u64, 400u64))
+        // +150% but only +150 MB: under the 200 MB floor
+        assert !curfew.memory.mem_growing(mm3(0u64, 100u64, 900u64, 200u64, 1800u64, 250u64))
+        // +240 MB but only +24%: under the 25% floor
+        assert !curfew.memory.mem_growing(mm3(0u64, 1000u64, 900u64, 1200u64, 1800u64, 1240u64))
+        // +25% and +250 MB -> growing
+        assert curfew.memory.mem_growing(mm3(0u64, 1000u64, 900u64, 1100u64, 1800u64, 1250u64))
+        // flat or shrinking is never growing
+        assert !curfew.memory.mem_growing(mm3(0u64, 400u64, 900u64, 400u64, 1800u64, 400u64))
+        assert !curfew.memory.mem_growing(mm3(0u64, 400u64, 900u64, 300u64, 1800u64, 200u64))
+        // M0 documents no history: the fixture document reports the note, never a flag
+        let doc = mm_doc("fixtures/memory".clone())
+        assert !doc.history.available && doc.history.samples == 0u64
+        assert doc.history.note == curfew.memory.HISTORY_NOTE
+    }
+}
+
+// ---- app mapping ----
+
+test "memory app mapping: helpers and nested bundles map to the outer app; standalone stays none" {
+    assert curfew.memory.mem_bundle_root("/Applications/Aurora.app/Contents/MacOS/aurora --no-first-run".clone()) == "/Applications/Aurora.app".clone()
+    assert curfew.memory.mem_bundle_root("/Applications/Aurora.app/Contents/Frameworks/Aurora Helper.app/Contents/MacOS/Aurora Helper".clone()) == "/Applications/Aurora.app".clone()
+    assert curfew.memory.mem_bundle_root("/usr/bin/node /Applications/DSH Fleet.app/Contents/Resources/app/server.js".clone()) == "/Applications/DSH Fleet.app".clone()
+    assert curfew.memory.mem_bundle_root("/Users/owner/.local/bin/omp daemon".clone()) == "".clone()
+    assert curfew.memory.mem_bundle_root("".clone()) == "".clone()
+    assert curfew.memory.mem_bundle_root("./relative/Foo.app/Contents/MacOS/foo".clone()) == "".clone()
+    assert curfew.memory.mem_bundle_root("/Applications/Foo.app".clone()) == "".clone()
+
+    // exe wins over the command line; the command is the fallback for helpers
+    let direct = mm_proc_of(10u32, 1024u64 * 1024u64, "/Applications/Aurora.app/Contents/MacOS/aurora".clone())
+    assert curfew.memory.mem_proc_app_path(direct.clone()) == "/Applications/Aurora.app".clone()
+    let helper = mm_proc_of(11u32, 1024u64 * 1024u64, "/usr/bin/node /Applications/Aurora.app/Contents/Resources/server.js".clone())
+    assert curfew.memory.mem_proc_app_path(helper.clone()) == "/Applications/Aurora.app".clone()
+    let standalone = mm_proc_of(12u32, 1024u64 * 1024u64, "/usr/local/bin/omp daemon".clone())
+    assert curfew.memory.mem_proc_app_path(standalone.clone()) == "".clone()
+    assert curfew.memory.mem_proc_name(helper.clone()) == "node".clone()
+    assert curfew.memory.mem_proc_name(standalone.clone()) == "omp".clone()
+    assert curfew.memory.mem_bundle_name_of("/Applications/Tiny.app".clone()) == "Tiny".clone()
+
+    // a bundle without Info.plist metadata keeps a path name and no restart target
+    let cap = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: 17179869184u64, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .Some(50u64), vm_ok: true,
+        procs: [mm_proc_of(20u32, 60u64 * 1048576u64, "/Applications/Tiny.app/Contents/MacOS/tiny".clone())],
+    }
+    let doc = curfew.memory.memory_doc(cap, 10u64)
+    assert doc.apps.len() == 1u64
+    assert doc.apps[0].name == "Tiny" && doc.apps[0].bundle_id == ""
+    assert doc.apps[0].restart_kind == "app" && doc.apps[0].restart_target is std.Option.None
+    assert doc.notes.contains("1 app bundle had no readable Info.plist metadata: name from the bundle path".clone())
+
+    // metadata present -> bundle id, version, restart target app:<bundle>
+    let cap2 = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: 17179869184u64, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .Some(50u64), vm_ok: true,
+        procs: [mm_proc_of(21u32, 60u64 * 1048576u64, "/Applications/Aurora.app/Contents/MacOS/aurora".clone())],
+        apps_meta: [curfew.memory.MemAppMeta {
+            bundle_path: "/Applications/Aurora.app".clone(), name: "Aurora".clone(),
+            bundle_id: "com.example.aurora".clone(), version: "4.2.1".clone(),
+        }],
+    }
+    let doc2 = curfew.memory.memory_doc(cap2, 10u64)
+    assert doc2.apps[0].name == "Aurora" && doc2.apps[0].bundle_id == "com.example.aurora"
+    assert doc2.apps[0].version == "4.2.1"
+    assert doc2.apps[0].restart_target == .Some("app:com.example.aurora".clone())
+    assert doc2.processes[0].app == "Aurora" && doc2.processes[0].app_bundle_id == "com.example.aurora"
+    assert doc2.processes[0].restart_target == .Some("app:com.example.aurora".clone())
+}
+
+// ---- top cap ----
+
+test "memory top: caps Apps/Processes/Services, totals and flags cover the whole set" {
+    provide { std.sys.SystemFs } {
+    let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+    let full = curfew.memory.memory_doc(cap.clone(), curfew.memory.DEFAULT_TOP)
+    let two = curfew.memory.memory_doc(cap.clone(), 2u64)
+    assert two.top == 2u64
+    assert two.apps.len() == 2u64 && two.processes.len() == 2u64 && two.services.len() == 2u64
+    assert two.totals.apps == 4u64 && two.totals.processes == 13u64 && two.totals.services == 4u64
+    assert two.totals.rss == full.totals.rss && two.totals.flagged == full.totals.flagged
+    assert two.apps[0].name == "Aurora" && two.apps[1].name == "Hermes Agent"
+    assert two.processes[0].pid == 3100u32 && two.processes[1].pid == 2100u32
+    assert two.notes.contains("top: 2 (apps 2 of 4, processes 2 of 13, services 2 of 4); totals and flags cover every captured row".clone())
+    // the review exit code is computed from the full set, not the capped rows
+    assert curfew.memory.memory_exit_code(two.clone()) == curfew.memory.memory_exit_code(full.clone())
+    // `--top` above the cap clamps to MAX_TOP; 0 shows no rows but keeps the totals
+    assert curfew.memory.memory_doc(cap.clone(), 5000u64).top == curfew.memory.MAX_TOP
+    let zero = curfew.memory.memory_doc(cap, 0u64)
+    assert zero.top == 0u64 && zero.apps.len() == 0u64 && zero.processes.len() == 0u64 && zero.services.len() == 0u64
+    assert zero.totals.processes == 13u64
+    }
+}
+
+// ---- parsers ----
+
+test "memory parsers: swapusage locale/suffixes, memory_pressure percent, vm_stat pages" {
+    provide { std.sys.SystemFs } {
+    // US format
+    let us = curfew.scan.parse_swapusage("total = 2048.00M  used = 1298.44M  free = 749.56M  (encrypted)".clone())
+    assert us.ok && us.total == 2048u64 * 1048576u64
+    assert us.used == 129844u64 * 1048576u64 / 100u64
+    assert us.free == 74956u64 * 1048576u64 / 100u64
+    // comma decimal separator (de_DE style), with a dot grouping separator
+    let de = curfew.scan.parse_swapusage("total = 2.048,00M  used = 1.298,44M  free = 749,56M  (encrypted)".clone())
+    assert de.ok && de.total == us.total && de.used == us.used && de.free == us.free
+    // space grouping separator (fr_FR style)
+    let fr = curfew.scan.parse_swapusage("total = 2 048,00M  used = 1 298,44M  free = 749,56M  (encrypted)".clone())
+    assert fr.ok && fr.total == us.total && fr.used == us.used && fr.free == us.free
+    // G suffix
+    let g = curfew.scan.parse_swapusage("total = 2.00G  used = 1.00G  free = 1.00G".clone())
+    assert g.ok && g.total == 2u64 * 1073741824u64 && g.used == 1073741824u64
+    // garbage and empty never fabricate a total
+    assert !curfew.scan.parse_swapusage("".clone()).ok
+    assert !curfew.scan.parse_swapusage("swap: enabled".clone()).ok
+    assert !curfew.scan.parse_swapusage("total = n/a used = n/a free = n/a".clone()).ok
+    // token level
+    let tok = curfew.scan.mem_size_token("749.56M".clone())
+    assert tok.0 && tok.1 == 74956u64 * 1048576u64 / 100u64
+    assert !curfew.scan.mem_size_token("".clone()).0
+
+    // memory_pressure -Q
+    let mp = curfew.scan.parse_memory_pressure("The system has 17179869184 (1048576 pages with a page size of 16384).\nSystem-wide memory free percentage: 54%\n".clone())
+    assert mp == .Some(54u64)
+    assert curfew.scan.parse_memory_pressure("System-wide memory free percentage: 100%".clone()) == .Some(100u64)
+    assert curfew.scan.parse_memory_pressure("".clone()) is std.Option.None
+    assert curfew.scan.parse_memory_pressure("System-wide memory free percentage: n/a".clone()) is std.Option.None
+
+    // vm_stat: pages, page size header, compressor = "Pages occupied by compressor"
+    let vm = curfew.scan.parse_vm_stat(mm_text("vm_stat.txt".clone()))
+    assert vm.ok && vm.page_size == 16384u64
+    assert vm.free == 300000u64 && vm.active == 250000u64 && vm.inactive == 220000u64
+    assert vm.wired == 120000u64 && vm.compressor == 148576u64 && vm.purgeable == 4000u64
+    assert vm.speculative == 10000u64
+    let empty = curfew.scan.parse_vm_stat("".clone())
+    assert !empty.ok && empty.free == 0u64
+    // header-only text still reports the page size but is not a valid vm_stat
+    let hdr = curfew.scan.parse_vm_stat("Mach Virtual Memory Statistics: (page size of 4096 bytes)\n".clone())
+    assert !hdr.ok && hdr.page_size == 4096u64
+
+    // Info.plist fields: display name, bundle id, short version
+    let (nm, bid, ver) = curfew.scan.mem_info_fields("{\"CFBundleIdentifier\":\"com.example.x\",\"CFBundleShortVersionString\":\"1.2\",\"CFBundleName\":\"X\"}".clone())
+    assert nm == "X".clone() && bid == "com.example.x".clone() && ver == "1.2".clone()
+    let (nm2, _b2, _v2) = curfew.scan.mem_info_fields("{\"CFBundleDisplayName\":\"X Display\",\"CFBundleName\":\"X\"}".clone())
+    assert nm2 == "X Display".clone()
+    let (nm3, bid3, ver3) = curfew.scan.mem_info_fields("{}".clone())
+    assert nm3 == "" && bid3 == "" && ver3 == ""
+
+    // free % proxy math matches the documented page mix
+    let cap = curfew.memory.MemoryCapture {
+        total_ram: 100u64 * 16384u64, page_size: 16384u64, vm_ok: true, mp_free_pct: .None,
+        vm_free_pages: 30u64, vm_inactive_pages: 40u64, vm_speculative_pages: 10u64, vm_purgeable_pages: 20u64,
+    }
+    let (fp, src) = curfew.memory.mem_free_pct(cap)
+    assert fp == .Some(100u64) && src == "vm_stat-proxy".clone()
+    }
+}
+
+// ---- sanitize / secret safety ----
+
+test "memory sanitize: commands capped and escaped, hostname sanitized, no env or secret in the doc" {
+    let total = 17179869184u64
+    let esc_ch = std.text.from_scalar(27u32)
+    let xs = "x".repeat(400u64)
+    let long_cmd = "/usr/local/bin/tool --flag=${esc_ch}[31mred${esc_ch}[0m ${xs}".clone()
+    let cap = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "host${esc_ch}[31m.local".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .Some(50u64), vm_ok: true,
+        procs: [mm_proc_of(30u32, 60u64 * 1048576u64, long_cmd.clone())],
+    }
+    let doc = curfew.memory.memory_doc(cap, 10u64)
+    let cmd = doc.processes[0].command.clone()
+    assert cmd.len() <= 170u64
+    assert cmd.contains("\\x1b") && !cmd.contains(esc_ch)
+    assert cmd.ends_with("...".clone()) || cmd.len() < 160u64
+    assert doc.hostname == "host\\x1b[31m.local".clone()
+    // the document carries no environment dump and no secret-shaped field
+    let got = std.json.encode(doc.clone())
+    assert !got.contains("PATH=")
+    assert !got.contains("API_KEY")
+    assert !got.contains("OPENCODE_GO_API_KEY")
+    assert !got.contains("process.env")
+    // a clean hostname and command are unchanged
+    let cap2 = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "plain.local".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 0u64, swap_total: 100u64, swap_free: 100u64, swap_ok: true, mp_free_pct: .Some(50u64), vm_ok: true,
+        procs: [mm_proc_of(31u32, 60u64 * 1048576u64, "/usr/bin/node /opt/app/server.js".clone())],
+    }
+    let doc2 = curfew.memory.memory_doc(cap2, 10u64)
+    assert doc2.hostname == "plain.local".clone()
+    assert doc2.processes[0].command == "/usr/bin/node /opt/app/server.js".clone()
+}
+
+// ---- exit codes ----
+
+test "memory exit codes: 0 green no flags, 1 amber/red or flags or errors, 2 no processes" {
+    let total = 17179869184u64
+    let clean = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+        procs: [mm_proc_of(40u32, 100u64 * 1048576u64, "/usr/local/bin/small".clone())],
+    }
+    let doc = curfew.memory.memory_doc(clean.clone(), 10u64)
+    assert doc.pressure.state == "green" && doc.totals.flagged == 0u64 && doc.errors.len() == 0u64
+    assert curfew.memory.memory_exit_code(doc) == 0u8
+
+    // amber pressure alone -> 1
+    let amber = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 40u64, swap_total: 100u64, swap_free: 60u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+        procs: [mm_proc_of(40u32, 100u64 * 1048576u64, "/usr/local/bin/small".clone())],
+    }
+    assert curfew.memory.memory_exit_code(curfew.memory.memory_doc(amber, 10u64)) == 1u8
+
+    // red pressure alone -> 1
+    let red = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(5u64), vm_ok: true,
+        procs: [mm_proc_of(40u32, 100u64 * 1048576u64, "/usr/local/bin/small".clone())],
+    }
+    assert curfew.memory.memory_exit_code(curfew.memory.memory_doc(red, 10u64)) == 1u8
+
+    // green with a flagged process -> 1
+    let flagged = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+        procs: [mm_proc_of(41u32, 2u64 * 1073741824u64, "/usr/local/bin/big".clone())],
+    }
+    let fdoc = curfew.memory.memory_doc(flagged, 10u64)
+    assert fdoc.pressure.state == "green" && fdoc.totals.flagged == 1u64
+    assert curfew.memory.memory_exit_code(fdoc) == 1u8
+
+    // green, no flags, collector error -> 1
+    let mut_err = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+        procs: [mm_proc_of(40u32, 100u64 * 1048576u64, "/usr/local/bin/small".clone())],
+        errors: ["ps failed (1): denied".clone()],
+    }
+    assert curfew.memory.memory_exit_code(curfew.memory.memory_doc(mut_err.clone(), 10u64)) == 1u8
+
+    // nothing captured -> 2 (never "0 clean")
+    let none = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+    }
+    assert curfew.memory.memory_exit_code(curfew.memory.memory_doc(none, 10u64)) == 2u8
+    // no ram: an error is raised, never a silent 0
+    let noram = curfew.memory.MemoryCapture {
+        captured_at: 5u64, hostname: "h".clone(), total_ram: 0u64, page_size: 16384u64,
+        swap_used: 10u64, swap_total: 100u64, swap_free: 90u64, swap_ok: true, mp_free_pct: .Some(54u64), vm_ok: true,
+        procs: [mm_proc_of(40u32, 100u64 * 1048576u64, "/usr/local/bin/small".clone())],
+    }
+    let ndoc = curfew.memory.memory_doc(noram, 10u64)
+    assert ndoc.errors.contains("total ram unavailable: `sysctl -n hw.memsize` not readable".clone())
+    assert curfew.memory.memory_exit_code(ndoc) == 1u8
+}
+
+// ---- source safety ----
+
+test "memory safety: bounded absolute tools, no root, no network, no model, no action, no write" {
+    provide { std.sys.SystemFs } {
+        let model_src = std.sys.Fs.read_text("packages/curfew.memory/memory.blood")?
+        let scan_src = std.sys.Fs.read_text("packages/curfew.scan/memory.blood")?
+        let cli_src = std.sys.Fs.read_text("packages/curfew.cli/memory.blood")?
+        // no network / model / AI advisor surface
+        for src in [model_src.clone(), scan_src.clone(), cli_src.clone()] {
+            assert !src.contains("http://") && !src.contains("https://")
+            assert !src.contains("std.net") && !src.contains("openai") && !src.contains("OPENCODE")
+            assert !src.contains("api_key") && !src.contains("API_KEY")
+        }
+        // no root, no signal, no action, no file write in the M0 collector/model
+        for src in [model_src.clone(), scan_src.clone()] {
+            assert !src.contains("sudo")
+            assert !src.contains("osascript")
+            assert !src.contains("kickstart")
+            assert !src.contains("write_text")
+            assert !src.contains("make_dir")
+            assert !src.contains("Fs.remove")
+        }
+        // tools are absolute and bounded; the KI-50 empty-stdout trap is avoided
+        assert scan_src.contains("run_tool_bounded(\"/usr/sbin/sysctl\"")
+        assert scan_src.contains("run_tool_bounded(\"/usr/bin/memory_pressure\"")
+        assert scan_src.contains("run_tool_bounded(\"/usr/bin/vm_stat\"")
+        assert scan_src.contains("run_tool_bounded(\"/bin/ps\"")
+        assert scan_src.contains("run_tool_bounded(\"/bin/launchctl\"")
+        assert scan_src.contains("run_tools_batch_bounded(\"/usr/bin/plutil\"")
+        assert scan_src.contains("TIMEOUT_SHORT_NS")
+        assert !scan_src.contains("run_argvs") && !scan_src.contains("run_batch")
+        assert !scan_src.contains("std.sys.run_status")
+        assert scan_src.contains("run_tools_batch_bounded(")
+        // only the CLI verb may write to stdout; the collector names no secret source
+        assert !scan_src.contains("Env.var(\"PATH\")")
+        assert !scan_src.contains("HOME")
+        // the flags are review labels only: the model runs no process and writes no journal
+        assert !model_src.contains("run_tool")
+        assert !model_src.contains("std.sys.Process")
+        assert !model_src.contains("std.sys.command")
+        assert !model_src.contains("journal")
+    }
+}
+
+test "memory live collector: read-only, --store stays empty, bounded capture note" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("memory-store")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = td.path()
+        let cap = curfew.scan.collect_memory(store.clone())
+        // `--store DIR` is accepted for QA isolation; M0 writes nothing there
+        let entries = std.sys.Fs.list(store.clone())?
+        assert entries.len() == 0u64
+        let has_store_note = false
+        let has_capture_note = false
+        let has_bound_note = false
+        for n in cap.notes.clone() {
+            if n.contains("store override:") && n.contains("writes no state") { has_store_note = true }
+            if n.contains("capture: ") && n.contains(" ms — ") && n.contains("no disk walk") { has_capture_note = true }
+            if n.contains("every call bounded") && n.contains("no root") && n.contains("no network") && n.contains("no model call") { has_bound_note = true }
+        }
+        assert has_store_note && has_capture_note && has_bound_note
+        // real host facts: RAM, pages and processes come from the machine
+        assert cap.total_ram > 0u64 && cap.page_size > 0u64
+        assert cap.procs.len() > 0u64
+        let doc = curfew.memory.memory_doc(cap.clone(), curfew.memory.DEFAULT_TOP)
+        assert doc.pressure.state == "green" || doc.pressure.state == "amber" || doc.pressure.state == "red"
+        assert !doc.history.available && doc.history.samples == 0u64
+        // totals reconcile with the full ps table the collector parsed
+        let sum = 0u64
+        for p in cap.procs.clone() { sum += p.rss_bytes }
+        assert doc.totals.rss == sum
+        assert doc.totals.processes == cap.procs.len()
+        assert doc.apps.len() <= curfew.memory.DEFAULT_TOP && doc.processes.len() <= curfew.memory.DEFAULT_TOP
+        // the cap never changes the review verdict
+        let wide = curfew.memory.memory_doc(cap.clone(), curfew.memory.MAX_TOP)
+        assert curfew.memory.memory_exit_code(doc.clone()) == curfew.memory.memory_exit_code(wide)
+        // every memory percentage is a sane share of total RAM
+        for a in doc.apps.clone() { assert a.mem_pct <= 100u64 }
+        for p in doc.processes.clone() { assert p.mem_pct <= 100u64 }
+        // nothing was written by the collector (store still empty)
+        let entries2 = std.sys.Fs.list(store)?
+        assert entries2.len() == 0u64
+    }
+}
+
+// ---- seeded property test ----
+
+test "property: memory aggregation reconciles with the process table and the cap never changes the verdict" (seed: u64, mut random: std.Tape) {
+    let total = 17179869184u64
+    let n: u64 = random.pick(24) + 1u64
+    let procs = Vec.new<curfew.model.ProcFact>()
+    for i in 0..n {
+        let pid = (i + 1u64).to_u32()
+        let rss_kb: u64 = random.pick(1600000)
+        let sel: u64 = random.pick(4)
+        let cmd = if sel == 0u64 {
+            "/Applications/P0.app/Contents/MacOS/p0".clone()
+        } else if sel == 1u64 {
+            "/Applications/P1.app/Contents/Frameworks/P1 Helper.app/Contents/MacOS/helper".clone()
+        } else if sel == 2u64 {
+            "/usr/bin/node /Applications/P2.app/Contents/Resources/server.js".clone()
+        } else {
+            "/usr/local/bin/tool --id=${pid}".clone()
+        }
+        procs.push(mm_proc_of(pid, rss_kb * 1024u64, cmd))
+    }
+    let cap = curfew.memory.MemoryCapture {
+        captured_at: 7u64, hostname: "h".clone(), total_ram: total, page_size: 16384u64,
+        swap_used: random.pick(100u64), swap_total: 100u64, swap_free: 100u64, swap_ok: true,
+        mp_free_pct: .Some(random.pick(101u64)), vm_ok: true, procs: procs.clone(),
+    }
+    let top: u64 = random.pick(6) + 1u64
+    let doc = curfew.memory.memory_doc(cap.clone(), top)
+    let wide = curfew.memory.memory_doc(cap.clone(), curfew.memory.MAX_TOP)
+
+    // totals reconcile with the captured table
+    let sum = 0u64
+    for p in procs.clone() { sum += p.rss_bytes }
+    assert doc.totals.rss == sum && doc.totals.processes == procs.len()
+    // every app row equals the sum and count of its member processes
+    let app_sum = 0u64
+    for a in wide.apps.clone() {
+        let s = 0u64
+        let c = 0u64
+        for p in procs.clone() {
+            if curfew.memory.mem_proc_app_path(p.clone()) == a.path { s += p.rss_bytes; c += 1u64 }
+        }
+        assert a.rss == s && a.procs == c
+        app_sum += s
+    }
+    assert app_sum <= sum
+    // the cap only truncates the displayed rows
+    assert doc.apps.len() <= top && doc.processes.len() <= top
+    assert curfew.memory.memory_exit_code(doc.clone()) == curfew.memory.memory_exit_code(wide.clone())
+    // flags obey the documented thresholds (absolute bytes OR percent of RAM)
+    for a in wide.apps.clone() {
+        if a.flags.len() > 0u64 {
+            assert a.rss >= curfew.memory.APP_WATCH_BYTES || a.rss * 100u64 >= total * curfew.memory.APP_WATCH_PCT
+        }
+        if a.flags.contains(curfew.memory.FLAG_APP_CANDIDATE.clone()) {
+            assert a.rss >= curfew.memory.APP_CANDIDATE_BYTES || a.rss * 100u64 >= total * curfew.memory.APP_CANDIDATE_PCT
+        }
+    }
+    for p in wide.processes.clone() {
+        if p.flags.contains(curfew.memory.FLAG_PROC_WATCH.clone()) {
+            assert p.rss >= curfew.memory.PROC_WATCH_BYTES
+        }
+        if p.flags.contains(curfew.memory.FLAG_PROC_HIGH.clone()) {
+            assert p.rss >= curfew.memory.PROC_HIGH_BYTES || p.rss * 100u64 >= total * curfew.memory.PROC_HIGH_PCT
+        }
+    }
+    // deterministic: the same facts always produce byte-identical JSON
+    assert std.json.encode(doc.clone()) == std.json.encode(curfew.memory.memory_doc(cap, top))
+}
