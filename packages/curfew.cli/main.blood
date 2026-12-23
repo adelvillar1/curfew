@@ -669,10 +669,16 @@ fn run_why(args: Args) -> u8 needs {
     let primary = m.pids[0]
     let rest = Vec.new<u32>()
     for i in 1..m.pids.len() { rest.push(m.pids[i]) }
-    let ambiguous = m.pids.len() > 1u64
+    // A shared file is not an ambiguous target: every holder is listed under
+    // Holders and the report describes the first holder (KI-35).
+    let is_file = m.via == "file"
+    let ambiguous = m.pids.len() > 1u64 && !is_file
+    if is_file && m.pids.len() > 1u64 {
+        notes.push("${m.pids.len()} process(es) hold this path; this report describes pid ${primary} (the first holder) — every holder is listed under Holders (use --pid <pid> for one holder in full)".clone())
+    }
     let report = curfew.model.why_report(corpus.clone(), curfew.model.WhyAsk {
         target: target.clone(), pid: primary, file: file_path.clone(), holders: holders.clone(),
-        ambiguous: rest.clone(), notes: notes.clone(),
+        ambiguous: if is_file { Vec.new<u32>() } else { rest.clone() }, notes: notes.clone(),
     })
     emit_why(args, corpus, report, m.pids.clone(), ambiguous)
 }

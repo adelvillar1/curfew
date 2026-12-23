@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "captured_at": 1797940800,
+    "hostname": "curfew-fixture-mac",
+    "version": "2.0.0-m5a1",
+    "booted_at": 1797900000,
+    "home": "/Users/owner",
+    "caller_uid": 501,
+    "current_session_id": "sess-live-1",
+    "current_cwd": "/Users/owner/Projects/app",
+    "temp_root": "/var/folders/ab/cd/T",
+    "curfew_ancestors": [],
+    "live_sessions": ["sess-live-1"],
+    "ended_sessions": [],
+    "scan": "complete",
+    "incomplete_reasons": [],
+    "unreadable_paths": [],
+    "errors": [],
+    "notes": ["why shared-file fixture (KI-35): three holders of one path, the first a clean launchd job"]
+  },
+  "processes": [
+    {"pid": 1, "ppid": 0, "uid": 0, "command": "/sbin/launchd", "exe": "/sbin/launchd", "start_time": 0, "age_secs": 400000, "rss_bytes": 4000000},
+    {"pid": 1200, "ppid": 1, "uid": 501, "command": "/opt/tools/lockd --serve", "exe": "/opt/tools/lockd", "cwd": "/Users/owner/Projects/app", "start_time": 300, "age_secs": 5000, "launchd_label": "dev.owner.lockd", "launchd_plist": "/Users/owner/Library/LaunchAgents/dev.owner.lockd.plist", "launchd_keepalive": true, "launchd_trigger": "KeepAlive", "launchd_logs": "/Users/owner/Library/Logs/lockd.log", "open_files": ["/Users/owner/.cache/pkg/shared.lock"]},
+    {"pid": 1210, "ppid": 1, "uid": 501, "command": "/usr/bin/tail -f /dev/null", "exe": "/usr/bin/tail", "start_time": 310, "age_secs": 5000, "open_files": ["/Users/owner/.cache/pkg/shared.lock"]},
+    {"pid": 1230, "ppid": 1200, "uid": 501, "command": "node /Users/owner/Projects/app/server.js", "exe": "/opt/homebrew/bin/node", "start_time": 320, "age_secs": 4000, "rss_bytes": 120000000, "open_files": ["/Users/owner/.cache/pkg/shared.lock"]}
+  ],
+  "ports": [],
+  "disk": [
+    {"id": "disk-shared", "path": "/Users/owner/.cache/pkg/shared.lock", "bytes": 4096, "age_secs": 864000, "live_held": true, "file_holders": [1200, 1210, 1230]}
+  ],
+  "symlinks": [],
+  "worktrees": [],
+  "sessions": [],
+  "apps": []
+}

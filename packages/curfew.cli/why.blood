@@ -13,6 +13,13 @@ fn safe(s: str) -> str {
     curfew.model.sanitize_text(s.clone())
 }
 
+/// ` · <source name>` suffix for a holder row when the source has a name that
+/// differs from its kind (a launchd label, a shell name).
+fn holder_src(kind: str, name: str) -> str {
+    if name.len() == 0u64 || name == kind { return "".clone() }
+    " · ${name}".clone()
+}
+
 fn safe_opt(o: Option<str>) -> Option<str> {
     match o {
         .Some(v) => .Some(safe(v)),
@@ -62,6 +69,13 @@ pub fn sanitize_why_report(r: curfew.model.WhyReport) -> curfew.model.WhyReport 
     }
     let notes = Vec.new<str>()
     for n in r.context.notes.clone() { notes.push(safe(n.clone())) }
+    let hs = Vec.new<curfew.model.WhyFileHolder>()
+    for h in r.holders.clone() {
+        hs.push(curfew.model.WhyFileHolder {
+            pid: h.pid, process: safe(h.process.clone()), command: safe(h.command.clone()),
+            source: safe(h.source.clone()), source_name: safe(h.source_name.clone()), verdict: h.verdict.clone(),
+        })
+    }
     curfew.model.WhyReport {
         target: safe(r.target.clone()),
         process: proc,
@@ -73,6 +87,7 @@ pub fn sanitize_why_report(r: curfew.model.WhyReport) -> curfew.model.WhyReport 
             rule: r.context.rule.clone(), note: safe(r.context.note.clone()), file_holders: holders,
             ambiguous: r.context.ambiguous.clone(), notes: notes,
         },
+        holders: hs,
     }
 }
 
@@ -171,7 +186,13 @@ pub fn render_why_report(r: curfew.model.WhyReport) -> Vec<str> {
     out.push("  cwd: ${cwd}".clone())
     out.push("  ports: ${ports_text(r.context.ports)}".clone())
     if r.context.note != "" { out.push("  note: ${r.context.note}".clone()) }
-    if r.context.file_holders.len() > 0u64 {
+    if r.holders.len() > 0u64 {
+        out.push("  holders: ${r.holders.len()}".clone())
+        for h in r.holders {
+            out.push("    ${h.pid}  ${h.process}  [${h.source}${holder_src(h.source.clone(), h.source_name.clone())}]  ${h.verdict}  ${h.command}".clone())
+        }
+    }
+    if r.context.file_holders.len() > 0u64 && r.holders.len() == 0u64 {
         out.push("  file holders:".clone())
         for h in r.context.file_holders { out.push("    ${h.pid}  ${h.command}".clone()) }
     }

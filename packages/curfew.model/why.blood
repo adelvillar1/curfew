@@ -43,6 +43,25 @@ pub struct WhyHolder {
     command: str
 }
 
+/// One holder of the queried path (`WhyReport.Holders`, KI-35). Additive on the
+/// report: pid, process name, command and the source the process rules resolve
+/// for it. Text is sanitized at the CLI boundary like every other field.
+@derive(std.Json)
+pub struct WhyFileHolder {
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "Process")
+    process: str
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Source")
+    source: str
+    @std.Json(rename: "SourceName")
+    source_name: str
+    @std.Json(rename: "Verdict")
+    verdict: str
+}
+
 @derive(std.Json)
 pub struct WhyProcess {
     @std.Json(rename: "PID")
@@ -105,6 +124,10 @@ pub struct WhyReport {
     warnings: Vec<Warning>
     @std.Json(rename: "Context")
     context: WhyContext
+    /// Every holder of a `--file` target (empty for every other target kind).
+    /// A shared file has several holders and is not ambiguous (KI-35).
+    @std.Json(rename: "Holders")
+    holders: Vec<WhyFileHolder>
 }
 
 @derive(std.Json)
@@ -420,6 +443,41 @@ fn holders_of(corpus: Corpus, pids: [u32]) -> Vec<WhyHolder> {
     out
 }
 
+/// Enriched rows for every holder of a `--file` target: process name, command,
+/// resolved source (kind + name) and the verdict the same rules give its item.
+pub fn why_holder_rows(corpus: Corpus, pids: [u32]) -> Vec<WhyFileHolder> {
+    let ctx = context_of(corpus.meta.clone())
+    let out = Vec.new<WhyFileHolder>()
+    for pid in pids {
+        match find_proc(corpus.processes, pid) {
+            .Some(p) => {
+                let chain = walk_chain(corpus.processes, p.clone(), ctx.clone())
+                let src = resolve_source(p.clone(), chain.refs, corpus.processes, chain)
+                let d = decide_process(p.clone(), corpus.processes, corpus.ports, ctx.clone())
+                out.push(WhyFileHolder {
+                    pid,
+                    process: proc_name(p.clone()),
+                    command: p.command.clone(),
+                    source: why_source_kind_name(src.kind),
+                    source_name: src.name.clone(),
+                    verdict: verdict_name(d.verdict),
+                })
+            }
+            .None => {
+                out.push(WhyFileHolder {
+                    pid,
+                    process: "".clone(),
+                    command: "".clone(),
+                    source: "unknown".clone(),
+                    source_name: "".clone(),
+                    verdict: "Unknown".clone(),
+                })
+            }
+        }
+    }
+    out
+}
+
 fn empty_context(verdict: str, rule: str, note: str, holders: Vec<WhyHolder>, ambiguous: [u32], notes: [str]) -> WhyContext {
     let amb = Vec.new<u32>()
     for a in ambiguous { amb.push(a) }
@@ -442,6 +500,7 @@ pub fn why_report(corpus: Corpus, ask: WhyAsk) -> WhyReport {
     }
     let ns = Vec.new<str>()
     for n in ask.notes { ns.push(n.clone()) }
+    let hrows = why_holder_rows(corpus.clone(), ask.holders)
     match find_proc(corpus.processes, ask.pid) {
         .Some(p) => {
             let d = decide_process(p.clone(), corpus.processes, corpus.ports, ctx)
@@ -462,6 +521,7 @@ pub fn why_report(corpus: Corpus, ask: WhyAsk) -> WhyReport {
                     ambiguous: amb,
                     notes: ns,
                 },
+                holders: hrows.clone(),
             }
         }
         .None => {
@@ -473,6 +533,7 @@ pub fn why_report(corpus: Corpus, ask: WhyAsk) -> WhyReport {
                 source: unknown_source(note.clone()),
                 warnings: Vec.new<Warning>(),
                 context: empty_context("Unknown".clone(), "why.missing_process".clone(), note, holders, ask.ambiguous, ask.notes),
+                holders: hrows.clone(),
             }
         }
     }
@@ -530,6 +591,7 @@ pub fn why_report_port(corpus: Corpus, target: str, port: u16, ambiguous: [u32])
                     ambiguous: amb.clone(),
                     notes: notes,
                 },
+                holders: Vec.new<WhyFileHolder>(),
             }
         }
     }
@@ -541,6 +603,7 @@ pub fn why_report_port(corpus: Corpus, target: str, port: u16, ambiguous: [u32])
         source: unknown_source(note.clone()),
         warnings: Vec.new<Warning>(),
         context: empty_context("Unknown".clone(), "why.missing_port".clone(), note, Vec.new<WhyHolder>(), ambiguous, Vec.new<str>()),
+        holders: Vec.new<WhyFileHolder>(),
     }
 }
 

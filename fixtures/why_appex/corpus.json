@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "captured_at": 1797940800,
+    "hostname": "curfew-fixture-mac",
+    "version": "2.0.0-m5a1",
+    "booted_at": 1797900000,
+    "home": "/Users/owner",
+    "caller_uid": 501,
+    "current_session_id": "sess-live-1",
+    "current_cwd": "/Users/owner/Projects/app",
+    "temp_root": "/var/folders/ab/cd/T",
+    "curfew_ancestors": [],
+    "live_sessions": ["sess-live-1"],
+    "ended_sessions": [],
+    "scan": "complete",
+    "incomplete_reasons": [],
+    "unreadable_paths": [],
+    "errors": [],
+    "notes": ["why app fixture (KI-36): Notes and Tailscale with .appex helpers, two genuine apps sharing a name stem"]
+  },
+  "processes": [
+    {"pid": 1, "ppid": 0, "uid": 0, "command": "/sbin/launchd", "exe": "/sbin/launchd", "start_time": 0, "age_secs": 400000, "rss_bytes": 4000000},
+    {"pid": 699, "ppid": 1, "uid": 501, "command": "/System/Applications/Notes.app/Contents/MacOS/Notes", "exe": "/System/Applications/Notes.app/Contents/MacOS/Notes", "start_time": 400, "age_secs": 9000, "app_owned": true},
+    {"pid": 55853, "ppid": 699, "uid": 501, "command": "/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex/Contents/MacOS/Notes.SpotlightIndexExtension", "exe": "/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex/Contents/MacOS/Notes.SpotlightIndexExtension", "start_time": 410, "age_secs": 9000},
+    {"pid": 696, "ppid": 1, "uid": 501, "command": "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "exe": "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "start_time": 420, "age_secs": 9000, "app_owned": true},
+    {"pid": 1063, "ppid": 1, "uid": 501, "command": "/Applications/Tailscale.app/Contents/Library/SystemExtensions/io.tailscale.ipn.macsys.network-extension.appex/Contents/MacOS/IPNExtension", "exe": "/Applications/Tailscale.app/Contents/Library/SystemExtensions/io.tailscale.ipn.macsys.network-extension.appex/Contents/MacOS/IPNExtension", "start_time": 430, "age_secs": 9000},
+    {"pid": 702, "ppid": 1, "uid": 501, "command": "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor", "exe": "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor", "start_time": 440, "age_secs": 9000, "app_owned": true},
+    {"pid": 811, "ppid": 1, "uid": 501, "command": "/Applications/Notes Sync.app/Contents/MacOS/Notes Sync", "exe": "/Applications/Notes Sync.app/Contents/MacOS/Notes Sync", "start_time": 450, "age_secs": 9000, "app_owned": true},
+    {"pid": 812, "ppid": 1, "uid": 501, "command": "/Applications/Solo.app/Contents/PlugIns/Ext.appex/Contents/MacOS/Ext", "exe": "/Applications/Solo.app/Contents/PlugIns/Ext.appex/Contents/MacOS/Ext", "start_time": 460, "age_secs": 9000}
+  ],
+  "ports": [],
+  "disk": [],
+  "symlinks": [],
+  "worktrees": [],
+  "sessions": [],
+  "apps": [
+    {
+      "name": "Notes", "bundle_path": "/System/Applications/Notes.app", "bundle_id": "com.apple.Notes", "version": "4.11",
+      "last_used": 1797930000, "bundle_bytes": 2097152, "residue": [],
+      "running_pids": [699], "system": true, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Notes.SpotlightIndexExtension", "bundle_path": "/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex", "bundle_id": "com.apple.Notes.SpotlightIndexExtension", "version": "4.11",
+      "last_used": null, "bundle_bytes": 0, "residue": [],
+      "running_pids": [55853], "system": true, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Tailscale", "bundle_path": "/Applications/Tailscale.app", "bundle_id": "io.tailscale.ipn.macos", "version": "1.78.1",
+      "last_used": 1797930000, "bundle_bytes": 4194304, "residue": [],
+      "running_pids": [696], "system": false, "package_manager": false, "protected_app": false
+    },
+    {
+      "name": "Notes Sync", "bundle_path": "/Applications/Notes Sync.app", "bundle_id": "dev.owner.notessync", "version": "1.2",
+      "last_used": null, "bundle_bytes": 1048576, "residue": [],
+      "running_pids": [811], "system": false, "package_manager": false, "protected_app": false
+    }
+  ]
+}

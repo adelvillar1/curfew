@@ -30,6 +30,10 @@ fn why_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoE
     curfew.cli.fixtures.load_file("fixtures/why/corpus.json")?
 }
 
+fn shared_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load_file("fixtures/why_shared/corpus.json")?
+}
+
 // ---- target resolution: name first, arguments second, --exact, empty ----
 
 test "why target: name matches first, arguments only when no name matched" {
@@ -308,6 +312,60 @@ test "why file: holders come from the facts and resolve to their processes" {
     }
 }
 
+test "why file: a shared file lists every holder and is not ambiguous (KI-35)" {
+    provide { std.sys.SystemFs } {
+        let c = shared_fixture()?
+        let path = "/Users/owner/.cache/pkg/shared.lock".clone()
+        let held = curfew.model.why_file_holders(c.clone(), path.clone())
+        assert held.len() == 3u64
+        assert held[0] == 1200u32 && held[1] == 1210u32 && held[2] == 1230u32
+
+        let rows = curfew.model.why_holder_rows(c.clone(), held.clone())
+        assert rows.len() == 3u64
+        assert rows[0].process == "lockd"
+        assert rows[0].source == "launchd" && rows[0].source_name == "dev.owner.lockd"
+        assert rows[0].verdict == "Keep"
+        assert rows[0].command == "/opt/tools/lockd --serve"
+        assert rows[1].process == "tail" && rows[1].verdict == "Review"
+        assert rows[1].source == "init" && rows[1].source_name == "init"
+        assert rows[1].command == "/usr/bin/tail -f /dev/null"
+        assert rows[2].process == "node"
+        assert rows[2].command.contains("server.js")
+
+        let r = curfew.model.why_report(c.clone(), curfew.model.WhyAsk {
+            target: "file:${path}".clone(), pid: 1200u32, file: path.clone(), holders: held.clone(),
+            ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+        })
+        assert r.holders.len() == 3u64
+        assert r.context.file_holders.len() == 3u64
+        assert r.context.ambiguous.len() == 0u64
+        assert curfew.model.why_exit_code(r.clone(), false) == 0u8
+        assert why_has_code(r.clone(), "name_mismatch") == false
+
+        let encoded = std.json.encode(r.clone())
+        assert encoded.contains("\"Holders\":[{\"PID\":1200,\"Process\":\"lockd\"")
+        let dec = std.json.decode<curfew.model.WhyReport>(encoded.clone())?
+        assert std.json.encode(dec) == encoded
+
+        let lines = curfew.cli.render_why_report(r)
+        let head = false
+        let tail_row = false
+        for l in lines {
+            if l == "  holders: 3" { head = true }
+            if l.starts_with("    1210  tail  [") && l.contains("/usr/bin/tail -f /dev/null") { tail_row = true }
+        }
+        assert head && tail_row
+
+        // the described holder's own rules decide the exit code, never holder count
+        let warned = curfew.model.why_report(c, curfew.model.WhyAsk {
+            target: "file:${path}".clone(), pid: 1210u32, file: path.clone(), holders: held.clone(),
+            ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+        })
+        assert curfew.model.why_exit_code(warned.clone(), false) == 1u8
+        assert why_has_code(warned, "no_supervisor")
+    }
+}
+
 // ---- app target ----
 
 test "why app: running pids from the app record, else the bundle path in the process" {
@@ -371,6 +429,7 @@ test "why JSON contract: report golden" {
         assert got.contains("\"Ancestry\":") && got.contains("\"Source\":")
         assert got.contains("\"Warnings\":") && got.contains("\"Context\":")
         assert got.contains("\"FileHolders\":") && got.contains("\"Ambiguous\":")
+        assert got.contains("\"Holders\":[")
         let decoded = std.json.decode<curfew.model.WhyReport>(got.clone())?
         assert std.json.encode(decoded) == got
     }
