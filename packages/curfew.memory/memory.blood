@@ -597,7 +597,7 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
     let aggs = Vec.new<AppAgg>()
     let proc_rows = Vec.new<MemoryProcRow>()
     let total_rss = 0u64
-    let meta_missing = 0u64
+    let meta_missing = Vec.new<str>()
     for p in cap.procs.clone() {
         total_rss += p.rss_bytes
         let bpath = mem_proc_app_path(p.clone())
@@ -628,7 +628,7 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
                     let have_meta = meta_opt is std.Option.Some(_)
                     let nm = if m.name.len() > 0u64 { m.name.clone() } else { mem_bundle_name_of(bpath.clone()) }
                     let prot = mem_is_protected_bundle(bpath.clone(), m.bundle_id.clone(), nm.clone())
-                    if !have_meta { meta_missing += 1u64 }
+                    if !have_meta { meta_missing.push(bpath.clone()) }
                     let a = AppAgg {
                         path: bpath.clone(),
                         name: nm.clone(),
@@ -764,11 +764,12 @@ pub fn memory_doc(cap: MemoryCapture, top: u64) -> MemoryDoc {
     notes.push(SWAP_UNIT_NOTE.clone())
     if pr.free_source == "vm_stat-proxy" { notes.push(FREE_PROXY_NOTE.clone()) }
     if !cap.vm_ok { notes.push("vm_stat unavailable: Vm bytes reported 0 and no free % fallback".clone()) }
-    if meta_missing > 0u64 {
-        if meta_missing == 1u64 {
-            notes.push("1 app bundle had no readable Info.plist metadata: name from the bundle path".clone())
+    if meta_missing.len() > 0u64 {
+        let names = std.text.join(meta_missing.clone(), ", ")
+        if meta_missing.len() == 1u64 {
+            notes.push("app metadata missing for 1 bundle (name from the bundle path): ${names}".clone())
         } else {
-            notes.push("${meta_missing} app bundles had no readable Info.plist metadata: name from the bundle path".clone())
+            notes.push("app metadata missing for ${meta_missing.len()} bundles (name from the bundle path): ${names}".clone())
         }
     }
     notes.push("top: ${cap_n} (apps ${apps_top.len()} of ${totals.apps}, processes ${procs_top.len()} of ${totals.processes}, services ${svcs_top.len()} of ${totals.services}); totals and flags cover every captured row".clone())

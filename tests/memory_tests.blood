@@ -125,7 +125,7 @@ test "memory fixture: golden, pressure amber, flags, mapping, no history, caveat
         let meta_note = false
         for n in doc.notes.clone() {
             if n.contains("summed RSS") && n.contains("shared pages counted per process") && n.contains("not physical memory") { caveat = true }
-            if n.contains("1 app bundle had no readable Info.plist metadata") { meta_note = true }
+            if n.contains("app metadata missing for 1 bundle") && n.contains("/Applications/Tiny.app") { meta_note = true }
         }
         assert caveat && meta_note
         assert got.contains("Totals") && got.contains("\"Flagged\":8")
@@ -434,7 +434,7 @@ test "memory app mapping: helpers and nested bundles map to the outer app; stand
     assert doc.apps.len() == 1u64
     assert doc.apps[0].name == "Tiny" && doc.apps[0].bundle_id == ""
     assert doc.apps[0].restart_kind == "app" && doc.apps[0].restart_target is std.Option.None
-    assert doc.notes.contains("1 app bundle had no readable Info.plist metadata: name from the bundle path".clone())
+    assert doc.notes.contains("app metadata missing for 1 bundle (name from the bundle path): /Applications/Tiny.app".clone())
 
     // metadata present -> bundle id, version, restart target app:<bundle>
     let cap2 = curfew.memory.MemoryCapture {
