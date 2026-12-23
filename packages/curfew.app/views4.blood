@@ -430,7 +430,7 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
                 btn(mut v, "a_restart", p, rlabel.clone(), true, rblock == "", msg(.RestartAskApp, sel))
             }
             if rblock.len() > 0u64 {
-                v.text("rblk", ellip("No restart: ${restart_block_word(rblock.clone())} — ${restart_block_reason(rblock.clone())}", chars), sk.tiny_muted)
+                v.text("rblk", ellip("No restart — ${restart_block_word(rblock.clone())} (restart guard)", chars), sk.tiny_muted)
             } else {
                 v.text("rnote2", "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm.", sk.tiny_muted)
             }

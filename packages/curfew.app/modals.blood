@@ -674,7 +674,7 @@ pub fn restart_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                             } else {
                                 v.text("rprog", ellip_mid("program: ${pretty_rel(d.path.clone(), s.ctx.home.clone())}", chars), sk.mono_tiny)
                             }
-                            let nproc = numer(d.count, "process".clone())
+                            let nproc = numer(d.count, "proc".clone())
                             v.text("rpids2", ellip_mid("pids ${restart_pids_txt(d.pids.clone())} · ${nproc} · ${fmt_bytes(d.rss)} summed RSS · oldest ${d.oldest_secs}s", chars), sk.mono_tiny)
                             info_box(mut v, p, "rwarn", d.warning.clone(), chars, true)
                             let capw = if d.warnings.len() > 4u64 { 4u64 } else { d.warnings.len() }
