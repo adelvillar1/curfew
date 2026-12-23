@@ -1,0 +1,146 @@
+/// Text rendering for `curfew why` (human report, --tree, --short, --warnings).
+/// Pure string assembly: every fact comes from curfew.model; nothing is invented.
+namespace curfew.cli
+
+const DETAIL_KEYS: [str; 15] = [
+    "label", "domain", "keep_alive", "trigger", "program", "socket", "manager", "pid",
+    "remote_ip", "tty", "shell", "session", "schedule", "logs", "why",
+]
+
+fn ports_text(ports: [u16]) -> str {
+    if ports.len() == 0u64 { return "none".clone() }
+    let s = ""
+    for p in ports {
+        if s == "" { s = "${p}" } else { s = "${s},${p}" }
+    }
+    s
+}
+
+/// Chain rows root -> target with the break markers: `? (original parent exited)`,
+/// `? adopted ...` for an init adoption, `? parent unreadable (exists, not gone)`.
+fn push_chain(mut out: Vec<str>, refs: Vec<curfew.model.ProcessRef>, adopted: bool, target_pid: u32, mark_target: bool) {
+    for ref in refs {
+        if ref.parent_exited {
+            let mark = if adopted { "? adopted (original parent exited)".clone() } else { "? (original parent exited)".clone() }
+            out.push("  ${mark}".clone())
+        }
+        if ref.unreadable { out.push("  ? parent unreadable (exists, not gone)".clone()) }
+        let tail = if mark_target && ref.pid == target_pid { "   <- target".clone() } else { "".clone() }
+        out.push("  ${ref.pid}  ${ref.command}${tail}".clone())
+    }
+}
+
+/// The default human report: chain root -> target, source (+plist/KeepAlive/Logs),
+/// warnings (review reasons), context.
+pub fn render_why_report(r: curfew.model.WhyReport) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cmd = match r.process.clone() {
+        .Some(p) => p.command.clone(),
+        .None => "(no owning process in the process table)".clone(),
+    }
+    let tpid = match r.process.clone() {
+        .Some(p) => p.pid,
+        .None => 0u32,
+    }
+    out.push("why ${r.target} — ${cmd}".clone())
+    out.push("Why it exists (root -> target):".clone())
+    push_chain(mut out, r.ancestry.clone(), r.source.kind is curfew.model.SourceType.Init, tpid, true)
+    out.push("Source: ${curfew.model.why_source_kind_name(r.source.kind)} — ${r.source.name}".clone())
+    if r.source.description != "" { out.push("  ${r.source.description}".clone()) }
+    match r.source.unit_file {
+        .Some(p) => out.push("  plist: ${p}".clone()),
+        .None => ()
+    }
+    for k in DETAIL_KEYS {
+        match r.source.details.lookup(k.clone()) {
+            .Some(v) => out.push("  ${k}: ${v}".clone()),
+            .None => ()
+        }
+    }
+    if r.warnings.len() == 0u64 {
+        out.push("Warnings: none".clone())
+    } else {
+        out.push("Warnings (review reasons, never verdicts or actions):".clone())
+        for w in r.warnings { out.push("  ${w.code}  ${w.text}".clone()) }
+    }
+    out.push("Context:".clone())
+    out.push("  verdict: ${r.context.verdict} (${r.context.rule})".clone())
+    let cwd = if r.context.cwd == "" { "(not reported)".clone() } else { r.context.cwd.clone() }
+    out.push("  cwd: ${cwd}".clone())
+    out.push("  ports: ${ports_text(r.context.ports)}".clone())
+    if r.context.note != "" { out.push("  note: ${r.context.note}".clone()) }
+    if r.context.file_holders.len() > 0u64 {
+        out.push("  file holders:".clone())
+        for h in r.context.file_holders { out.push("    ${h.pid}  ${h.command}".clone()) }
+    }
+    if r.context.ambiguous.len() > 0u64 {
+        out.push("  ambiguous: ${r.context.ambiguous.len()} other match(es) — use --pid <pid>".clone())
+    }
+    for n in r.context.notes { out.push("  note: ${n}".clone()) }
+    out
+}
+
+fn push_nodes(mut out: Vec<str>, nodes: Vec<curfew.model.WhyNode>, indent: str) {
+    for n in nodes {
+        let warn_text = if n.warnings.len() == 0u64 {
+            "".clone()
+        } else {
+            "  warnings: ${std.text.join(n.warnings.clone(), ",")}".clone()
+        }
+        out.push("  ${indent}${n.pid}  ${n.command}  [${n.source}]${warn_text}".clone())
+        push_nodes(mut out, n.children.clone(), "${indent}  ".clone())
+    }
+}
+
+/// `--tree`: chain root -> target plus the target's descendant processes.
+pub fn render_why_tree(t: curfew.model.WhyTree, warnings: Vec<curfew.model.Warning>, source_kind: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("why ${t.target} (tree)".clone())
+    out.push("Why it exists (root -> target):".clone())
+    push_chain(mut out, t.ancestry.clone(), source_kind == "init", 0u32, false)
+    if t.children.len() == 0u64 {
+        out.push("Children: none".clone())
+    } else {
+        out.push("Children:".clone())
+        push_nodes(mut out, t.children.clone(), "".clone())
+    }
+    if warnings.len() > 0u64 {
+        out.push("Warnings (target):".clone())
+        for w in warnings { out.push("  ${w.code}  ${w.text}".clone()) }
+    }
+    out
+}
+
+/// `--short`: one line per matched process.
+pub fn render_short_rows(rows: Vec<curfew.model.WhyShortRow>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for r in rows {
+        let ppid = match r.ppid {
+            .Some(p) => "${p}".clone(),
+            .None => "?".clone(),
+        }
+        let flag = if r.parent_exited { "  ? (original parent exited)".clone() } else { "".clone() }
+        out.push("${r.pid}  ${ppid}  ${r.command}${flag}".clone())
+    }
+    out
+}
+
+/// `--warnings`: the review reasons for one process, codes first.
+pub fn render_warnings_row(w: curfew.model.WhyWarningRow) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("${w.target}  pid ${w.pid}  ${w.process}".clone())
+    if w.warnings.len() == 0u64 {
+        out.push("  warnings: none".clone())
+    } else {
+        for x in w.warnings { out.push("  ${x.code}  ${x.text}".clone()) }
+    }
+    out
+}
+
+/// Multiple matches: the candidate list and the fix (`--pid`), never a guess.
+pub fn render_candidates(target: str, rows: Vec<curfew.model.WhyShortRow>) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("ambiguous: ${rows.len()} matches for ${target}; use --pid <pid> (one target per call)".clone())
+    for line in render_short_rows(rows.clone()) { out.push("  ${line}".clone()) }
+    out
+}

@@ -15,6 +15,8 @@ fn err(s: str) needs { std.sys.Stdio } {
 
 fn usage() needs { std.sys.Stdio } {
     err("usage: curfew scan [--json] [--fixtures DIR] [--fresh]\n")
+    err("       curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]\n")
+    err("                  [--short|--tree|--warnings] [--json] [--fixtures DIR]\n")
     err("       curfew sweep [--dry-run|--yes] [--json] [--fixtures DIR] [--id ID]... [--app NAME]... [--store DIR]\n")
     err("       curfew restore <id> [--json] [--store DIR]\n")
 }
@@ -30,6 +32,13 @@ struct Args {
     store: str = ""
     apps: Vec<str> = []
     ids: Vec<str> = []
+    pids: Vec<str> = []
+    ports: Vec<str> = []
+    files: Vec<str> = []
+    exact: bool = false
+    short: bool = false
+    tree: bool = false
+    warnings: bool = false
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -48,6 +57,46 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.dry_run = true
                 } else if v == "--yes" {
                     a.yes = true
+                } else if v == "--exact" {
+                    a.exact = true
+                } else if v == "--short" {
+                    a.short = true
+                } else if v == "--tree" {
+                    a.tree = true
+                } else if v == "--warnings" {
+                    a.warnings = true
+                } else if v == "--pid" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if curfew.scan.is_digits(x.clone()) && x.len() > 0u64 && curfew.scan.num32(x.clone()) > 0u32 {
+                            a.pids.push(x.clone())
+                        } else {
+                            a.ok = false
+                        },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--port" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => {
+                            let n = curfew.scan.num16(x.clone())
+                            if curfew.scan.is_digits(x.clone()) && n > 0u16 && n <= 65535u16 {
+                                a.ports.push(x.clone())
+                            } else {
+                                a.ok = false
+                            }
+                        }
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
+                } else if v == "--file" {
+                    match std.sys.Env.arg(i + 1u64) {
+                        .Some(x) => if x.trim().len() == 0u64 { a.ok = false } else { a.files.push(x.clone()) },
+                        .None => { a.ok = false }
+                    }
+                    i += 2u64
+                    continue(i)
                 } else if v == "--fixtures" {
                     a.use_fixtures = true
                     match std.sys.Env.arg(i + 1u64) {
@@ -99,7 +148,7 @@ struct CorpusRes {
     msg: str = ""
 }
 
-fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool) -> CorpusRes needs {
+fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool, light: bool) -> CorpusRes needs {
     std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
 } {
     let out = CorpusRes {}
@@ -126,6 +175,9 @@ fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool) -> CorpusRes need
             }
         }
         out.corpus = loaded
+    } else if light {
+        // `why` needs processes, ports and app records only: no disk walk.
+        out.corpus = curfew.scan.collect_why()
     } else {
         out.corpus = curfew.scan.collect(fresh)
     }
@@ -258,6 +310,218 @@ fn run_restore(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs,
     6u8
 }
 
+/// `curfew why`: print one target in the chosen mode and return the exit code.
+/// Nothing is guessed: the report is the same model rules the scan uses.
+fn emit_why(args: Args, corpus: curfew.model.Corpus, report: curfew.model.WhyReport, pids: Vec<u32>, ambiguous: bool) -> u8 needs { std.sys.Stdio } {
+    let code = curfew.model.why_exit_code(report.clone(), ambiguous)
+    let target = report.target.clone()
+    let pid = match report.process.clone() { .Some(p) => p.pid, .None => 0u32 }
+    if args.short {
+        let rows = curfew.model.why_short_rows(corpus.clone(), pids.clone())
+        if args.json {
+            say("${std.json.encode(rows)}\n")
+        } else if ambiguous {
+            for l in curfew.cli.render_candidates(target.clone(), rows.clone()) { say("${l}\n") }
+        } else {
+            for l in curfew.cli.render_short_rows(rows.clone()) { say("${l}\n") }
+        }
+        return code
+    }
+    if args.tree {
+        if ambiguous && !args.json {
+            let rows = curfew.model.why_short_rows(corpus.clone(), pids.clone())
+            for l in curfew.cli.render_candidates(target.clone(), rows.clone()) { say("${l}\n") }
+            return 4u8
+        }
+        let t = curfew.model.why_tree(corpus.clone(), target.clone(), pid)
+        if args.json {
+            say("${std.json.encode(t)}\n")
+        } else {
+            let kind = curfew.model.why_source_kind_name(report.source.kind)
+            for l in curfew.cli.render_why_tree(t.clone(), report.warnings.clone(), kind.clone()) { say("${l}\n") }
+        }
+        return code
+    }
+    if args.warnings {
+        if ambiguous && !args.json {
+            let rows = curfew.model.why_short_rows(corpus.clone(), pids.clone())
+            for l in curfew.cli.render_candidates(target.clone(), rows.clone()) { say("${l}\n") }
+            return 4u8
+        }
+        let w = curfew.model.why_warnings_row(corpus.clone(), target.clone(), pid)
+        if args.json {
+            say("${std.json.encode(w)}\n")
+        } else {
+            for l in curfew.cli.render_warnings_row(w.clone()) { say("${l}\n") }
+        }
+        return code
+    }
+    if ambiguous && !args.json {
+        let rows = curfew.model.why_short_rows(corpus.clone(), pids.clone())
+        for l in curfew.cli.render_candidates(target.clone(), rows.clone()) { say("${l}\n") }
+        return 4u8
+    }
+    if args.json {
+        say("${std.json.encode(report.clone())}\n")
+    } else {
+        for l in curfew.cli.render_why_report(report.clone()) { say("${l}\n") }
+    }
+    code
+}
+
+fn run_why(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
+    std.tasks.Tasks, curfew.scan.Sys
+} {
+    let modes = (if args.short { 1u64 } else { 0u64 }) + (if args.tree { 1u64 } else { 0u64 })
+        + (if args.warnings { 1u64 } else { 0u64 })
+    if modes > 1u64 {
+        err("curfew why: choose one of --short, --tree, --warnings\n")
+        return 4u8
+    }
+    let kinds = (if args.rest.len() > 0u64 { 1u64 } else { 0u64 })
+        + (if args.pids.len() > 0u64 { 1u64 } else { 0u64 })
+        + (if args.ports.len() > 0u64 { 1u64 } else { 0u64 })
+        + (if args.files.len() > 0u64 { 1u64 } else { 0u64 })
+        + (if args.apps.len() > 0u64 { 1u64 } else { 0u64 })
+    if kinds == 0u64 {
+        err("curfew why: a target is required (name, --pid, --port, --file, --app)\n")
+        return 4u8
+    }
+    if kinds > 1u64 {
+        err("curfew why: one target kind per call\n")
+        return 4u8
+    }
+    if args.rest.len() > 1u64 {
+        err("curfew why: one target name per call (use --pid for several)\n")
+        return 4u8
+    }
+    if args.dry_run || args.yes || args.ids.len() > 0u64 || args.store != "" || args.fresh {
+        err("curfew why: read-only; --dry-run/--yes/--id/--store/--fresh do not apply\n")
+        return 4u8
+    }
+    let loaded = load_corpus(args.use_fixtures, args.fixtures.clone(), false, true)
+    if !loaded.ok {
+        err("curfew why: ${loaded.msg}\n")
+        return loaded.code
+    }
+    let corpus = loaded.corpus.clone()
+    let m = curfew.model.WhyMatch {}
+    let target = ""
+    let holders = Vec.new<u32>()
+    let notes = Vec.new<str>()
+    let file_path = ""
+    if args.rest.len() == 1u64 {
+        let needle = args.rest[0].clone()
+        target = "name:${needle}".clone()
+        m = curfew.model.why_name_match(corpus.processes, needle.clone(), args.exact)
+        if m.via == "args" {
+            notes.push("matched command-line arguments (no process name matched)".clone())
+        }
+    } else if args.pids.len() > 0u64 {
+        target = "pid:${std.text.join(args.pids.clone(), ",")}".clone()
+        for s in args.pids {
+            let one = curfew.model.why_pid_match(corpus.processes, curfew.scan.num32(s.clone()))
+            if one.invalid {
+                m.invalid = true
+                m.note = one.note.clone()
+            }
+            for p in one.pids {
+                if !m.pids.contains(p) { m.pids.push(p) }
+            }
+        }
+        m.found = m.pids.len() > 0u64
+        m.via = "pid".clone()
+    } else if args.ports.len() > 0u64 {
+        target = "port:${std.text.join(args.ports.clone(), ",")}".clone()
+        let hits = Vec.new<u16>()
+        for s in args.ports {
+            let pnum = curfew.scan.num16(s.clone())
+            let one = curfew.model.why_port_match(corpus.ports, pnum)
+            if one.invalid {
+                m.invalid = true
+                m.note = one.note.clone()
+            }
+            if one.found {
+                hits.push(pnum)
+                m.port = .Some(pnum)
+            }
+            for x in one.pids {
+                if !m.pids.contains(x) { m.pids.push(x) }
+            }
+        }
+        if hits.len() > 1u64 {
+            err("curfew why: ambiguous: ${hits.len()} ports matched; ask for one --port (or a --pid)\n")
+            return 4u8
+        }
+        m.found = hits.len() > 0u64
+        m.via = "port".clone()
+    } else if args.files.len() > 0u64 {
+        target = "file:${std.text.join(args.files.clone(), ",")}".clone()
+        file_path = args.files[0].clone()
+        for f in args.files {
+            for pid in curfew.model.why_file_holders(corpus.clone(), f.clone()) {
+                if !holders.contains(pid) { holders.push(pid) }
+            }
+            if !args.use_fixtures {
+                for pid in curfew.scan.live_file_holders(f.clone()) {
+                    if !holders.contains(pid) { holders.push(pid) }
+                }
+            }
+        }
+        m.pids = holders.clone()
+        m.found = holders.len() > 0u64
+        m.via = "file".clone()
+    } else {
+        target = "app:${std.text.join(args.apps.clone(), ",")}".clone()
+        for a in args.apps {
+            let one = curfew.model.why_app_match(corpus.clone(), a.clone())
+            if one.invalid {
+                m.invalid = true
+                m.note = one.note.clone()
+            }
+            if one.note != "" { m.note = one.note.clone() }
+            for p in one.pids {
+                if !m.pids.contains(p) { m.pids.push(p) }
+            }
+        }
+        m.found = m.pids.len() > 0u64
+        m.via = "app".clone()
+    }
+    if m.invalid {
+        err("curfew why: ${target}: ${m.note}\n")
+        return 4u8
+    }
+    if !m.found {
+        if m.via == "app" && m.note != "" {
+            err("curfew why: ${target}: no running process (${m.note})\n")
+        } else {
+            err("curfew why: ${target}: not found\n")
+        }
+        return 2u8
+    }
+    // Port target: the port rule resolves the owner, the launchd socket job or the gap.
+    match m.port {
+        .Some(port) => {
+            let rep = curfew.model.why_report_port(corpus.clone(), target.clone(), port, Vec.new<u32>())
+            let pid = match rep.process.clone() { .Some(p) => p.pid, .None => 0u32 }
+            let pids = Vec.new<u32>()
+            if pid > 0u32 { pids.push(pid) }
+            return emit_why(args, corpus, rep, pids, false)
+        }
+        .None => ()
+    }
+    let primary = m.pids[0]
+    let rest = Vec.new<u32>()
+    for i in 1..m.pids.len() { rest.push(m.pids[i]) }
+    let ambiguous = m.pids.len() > 1u64
+    let report = curfew.model.why_report(corpus.clone(), curfew.model.WhyAsk {
+        target: target.clone(), pid: primary, file: file_path.clone(), holders: holders.clone(),
+        ambiguous: rest.clone(), notes: notes.clone(),
+    })
+    emit_why(args, corpus, report, m.pids.clone(), ambiguous)
+}
+
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
 /// `curfew __walk d:<path> | s:<path> ...` walks each path (d = deep, s = shallow)
 /// and prints one WalkMsg JSON line per task. Roots may contain any character
@@ -276,7 +540,7 @@ fn walk_args_ok(args: Args) -> bool {
 }
 
 pub fn main() -> u8 needs {
-    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
     let args = parse_args()
     if args.verb == "__walk" {
@@ -302,23 +566,26 @@ pub fn main() -> u8 needs {
     if args.verb == "restore" {
         return run_restore(args)
     }
+    if args.verb == "why" {
+        return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_why(args) }
+    }
     let is_scan = args.verb == "scan"
     let is_sweep = args.verb == "sweep"
     if !is_scan && !is_sweep {
         usage()
         return 4u8
     }
-    if is_scan && (args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64) {
+    if is_scan && (args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.store != "" || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64) {
         usage()
         return 4u8
     }
-    if is_sweep && (args.rest.len() > 0u64 || (args.dry_run && args.yes)) {
+    if is_sweep && (args.rest.len() > 0u64 || (args.dry_run && args.yes) || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64) {
         usage()
         return 4u8
     }
     let timer = std.time.Timer.start()
     let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
-        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh)
+        load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false)
     }
     if !loaded.ok {
         err("curfew ${args.verb}: ${loaded.msg}\n")

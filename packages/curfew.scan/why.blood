@@ -1,0 +1,66 @@
+/// Read-only collectors for `curfew why`: process facts, listening ports and app
+/// records only — no disk walk, no worktree or session facts, no mutation.
+namespace curfew.scan
+
+/// Light corpus for `why`: one ps snapshot, one lsof pass, launchd list/print,
+/// port facts and app records. The disk walk that `scan` does is skipped.
+pub fn collect_why() -> curfew.model.Corpus needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys
+} {
+    let now = now_secs()
+    let home = home_dir()
+    let tmp = temp_root()
+    let uid = caller_uid()
+    let host = host_name()
+    let c = collect_facts(home.clone(), tmp.clone(), now, uid)
+    let ports = port_facts(c.port_list.clone(), c.port_pid.clone(), c.port_addr.clone(), c.procs.clone(), c.lstate.clone(), uid)
+    let procs = attribute_logged(c.procs.clone(), c.plans.clone())
+    let apps = app_facts(c.drafts.clone(), Vec.new<Measured>())
+    let errors = Vec.new<str>()
+    for e in c.errors { if errors.len() < 200u64 { errors.push(e.clone()) } }
+    let notes = Vec.new<str>()
+    for n in c.notes { notes.push(n.clone()) }
+    notes.push("collectors: why (process snapshot, lsof, launchctl list/print, port facts, app records; no disk walk)".clone())
+    curfew.model.Corpus {
+        meta: curfew.model.ScanMeta {
+            captured_at: now,
+            hostname: host,
+            version: "2.0.0-m5a1".clone(),
+            booted_at: c.booted,
+            home: home.clone(),
+            caller_uid: uid,
+            current_session_id: c.my_sess.clone(),
+            current_cwd: c.my_cwd.clone(),
+            temp_root: tmp.clone(),
+            curfew_ancestors: c.ancestors.clone(),
+            live_sessions: c.live_ids.clone(),
+            ended_sessions: c.ended_ids.clone(),
+            scan: if c.incomplete.len() > 0u64 { "incomplete".clone() } else { "complete".clone() },
+            incomplete_reasons: c.incomplete.clone(),
+            unreadable_paths: Vec.new<str>(),
+            errors: errors,
+            notes: notes,
+        },
+        processes: procs,
+        ports: ports,
+        disk: Vec.new<curfew.model.DiskFact>(),
+        worktrees: Vec.new<curfew.model.WorktreeFact>(),
+        sessions: Vec.new<curfew.model.SessionFact>(),
+        apps: apps,
+        symlinks: Vec.new<curfew.model.SymlinkFact>(),
+    }
+}
+
+/// Live file-holder query for `curfew why --file <path>`: `lsof -nP -F pcn --
+/// <path>` by absolute path (read-only). Empty when lsof reports no holder.
+pub fn live_file_holders(path: str) -> Vec<u32> needs { std.sys.Process } {
+    let out = Vec.new<u32>()
+    if path.trim().len() == 0u64 { return out }
+    let o = run_tool("/usr/sbin/lsof", ["-nP", "-F", "pcn", "--".clone(), path.clone()])
+    if !o.ok && o.stdout.trim().len() == 0u64 { return out }
+    let lf = parse_lsof_files(o.stdout.clone())
+    for pid in lf.owners {
+        if pid > 0u32 && !out.contains(pid) && out.len() < 64u64 { out.push(pid) }
+    }
+    out
+}

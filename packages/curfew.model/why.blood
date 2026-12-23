@@ -1,0 +1,644 @@
+/// `curfew why`: Why-It-Exists for one target (spec §3.3, §7.2, §7.2.1).
+/// Pure rules over scan facts: no I/O, no network, no guesses. Nothing explains
+/// a process -> `unknown` with the reason, never a fabricated cause.
+namespace curfew.model
+
+@derive(Copy, Eq)
+pub enum WhyKind { Name, Pid, Port, File, App }
+
+pub fn why_kind_name(k: WhyKind) -> str {
+    match k {
+        .Name => "name".clone(),
+        .Pid => "pid".clone(),
+        .Port => "port".clone(),
+        .File => "file".clone(),
+        .App => "app".clone(),
+    }
+}
+
+pub struct WhyTarget {
+    kind: WhyKind = .Name
+    value: str = ""
+    exact: bool = false
+}
+
+/// What a target resolved to. `found` is the target itself (a port exists, a file
+/// has a holder, an app is running); `pids` are the candidate processes.
+pub struct WhyMatch {
+    via: str = ""
+    pids: Vec<u32> = []
+    found: bool = false
+    invalid: bool = false
+    note: str = ""
+    port: Option<u16> = .None
+}
+
+/// JSON contract shapes (`curfew why --json`, spec §7.2.1). Field names are stable;
+/// releases may add fields, never rename or remove them.
+@derive(std.Json)
+pub struct WhyHolder {
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "Command")
+    command: str
+}
+
+@derive(std.Json)
+pub struct WhyProcess {
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "PPID")
+    ppid: u32
+    @std.Json(rename: "UID")
+    uid: u32
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Exe")
+    exe: str
+    @std.Json(rename: "CWD")
+    cwd: str
+    @std.Json(rename: "StartTime")
+    start_time: u64
+    @std.Json(rename: "AgeSecs")
+    age_secs: u64
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64
+    @std.Json(rename: "SessionID")
+    session_id: str
+    @std.Json(rename: "Ports")
+    ports: Vec<u16>
+    @std.Json(rename: "LaunchdLabel")
+    launchd_label: Option<str>
+}
+
+@derive(std.Json)
+pub struct WhyContext {
+    @std.Json(rename: "CWD")
+    cwd: str
+    @std.Json(rename: "Ports")
+    ports: Vec<u16>
+    @std.Json(rename: "Verdict")
+    verdict: str
+    @std.Json(rename: "Rule")
+    rule: str
+    @std.Json(rename: "Note")
+    note: str
+    @std.Json(rename: "FileHolders")
+    file_holders: Vec<WhyHolder>
+    @std.Json(rename: "Ambiguous")
+    ambiguous: Vec<u32>
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct WhyReport {
+    @std.Json(rename: "Target")
+    target: str
+    @std.Json(rename: "Process")
+    process: Option<WhyProcess>
+    @std.Json(rename: "Ancestry")
+    ancestry: Vec<ProcessRef>
+    @std.Json(rename: "Source")
+    source: Source
+    @std.Json(rename: "Warnings")
+    warnings: Vec<Warning>
+    @std.Json(rename: "Context")
+    context: WhyContext
+}
+
+@derive(std.Json)
+pub struct WhyNode {
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Source")
+    source: str
+    @std.Json(rename: "Warnings")
+    warnings: Vec<str>
+    @std.Json(rename: "Children")
+    children: Vec<WhyNode>
+}
+
+@derive(std.Json)
+pub struct WhyTree {
+    @std.Json(rename: "Target")
+    target: str
+    @std.Json(rename: "Ancestry")
+    ancestry: Vec<ProcessRef>
+    @std.Json(rename: "Children")
+    children: Vec<WhyNode>
+}
+
+@derive(std.Json)
+pub struct WhyShortRow {
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "PPID")
+    ppid: Option<u32>
+    @std.Json(rename: "ParentExited")
+    parent_exited: bool
+}
+
+@derive(std.Json)
+pub struct WhyWarningRow {
+    @std.Json(rename: "Target")
+    target: str
+    @std.Json(rename: "PID")
+    pid: u32
+    @std.Json(rename: "Process")
+    process: str
+    @std.Json(rename: "Command")
+    command: str
+    @std.Json(rename: "Warnings")
+    warnings: Vec<Warning>
+}
+
+/// Input for one report: the requested target label, the resolved pid, the file
+/// being asked about (empty unless `--file`), its holders and the other pid matches.
+pub struct WhyAsk {
+    target: str = ""
+    pid: u32 = 0
+    file: str = ""
+    holders: Vec<u32> = []
+    ambiguous: Vec<u32> = []
+    notes: Vec<str> = []
+}
+
+// ---------------------------------------------------------------- matching
+
+fn proc_exe_path(p: ProcFact) -> str {
+    if p.exe != "" { p.exe.clone() } else { first_token(p.command.clone()) }
+}
+
+/// Process name: basename of the executable (or of the command's first token).
+pub fn proc_name(p: ProcFact) -> str {
+    basename(proc_exe_path(p.clone()))
+}
+
+/// Command-line arguments: the command minus its executable token.
+pub fn proc_args(p: ProcFact) -> str {
+    let first = first_token(p.command.clone())
+    let n = first.len()
+    if p.command.len() <= n { return "" }
+    p.command[n..p.command.len()].trim().clone()
+}
+
+fn tokens_of(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for t in s.split(" ") {
+        if t.len() > 0u64 { out.push(t.clone()) }
+    }
+    out
+}
+
+fn segment_eq(path: str, needle: str) -> bool {
+    for seg in path.split("/") {
+        if seg == needle { return true }
+    }
+    false
+}
+
+fn name_matches(p: ProcFact, needle: str, exact: bool) -> bool {
+    let base = proc_name(p.clone())
+    if exact {
+        if base == needle { return true }
+        return segment_eq(proc_exe_path(p.clone()), needle.clone())
+    }
+    base.contains(needle.clone())
+}
+
+fn args_match(p: ProcFact, needle: str, exact: bool) -> bool {
+    let a = proc_args(p.clone())
+    if a.len() == 0u64 { return false }
+    if exact {
+        for t in tokens_of(a.clone()) {
+            if t == needle { return true }
+            if segment_eq(t.clone(), needle.clone()) { return true }
+        }
+        return false
+    }
+    a.contains(needle.clone())
+}
+
+fn add_pid(mut out: Vec<u32>, pid: u32) {
+    if pid == 0u32 { return }
+    if !out.contains(pid) { out.push(pid) }
+}
+
+/// Positional target: process name first (substring; whole name or path segment
+/// with `--exact`), command-line arguments only when no name matched.
+/// An empty value is invalid, never match-all.
+pub fn why_name_match(procs: [ProcFact], needle: str, exact: bool) -> WhyMatch {
+    let m = WhyMatch { via: "name".clone() }
+    if needle.trim().len() == 0u64 {
+        m.invalid = true
+        m.note = "empty target value (never match-all)".clone()
+        return m
+    }
+    let pids = Vec.new<u32>()
+    for p in procs {
+        if name_matches(p.clone(), needle.clone(), exact) { pids.push(p.pid) }
+    }
+    if pids.len() > 0u64 {
+        m.pids = pids
+        m.found = true
+        return m
+    }
+    m.via = "args".clone()
+    for p in procs {
+        if args_match(p.clone(), needle.clone(), exact) { pids.push(p.pid) }
+    }
+    m.pids = pids
+    m.found = m.pids.len() > 0u64
+    m
+}
+
+pub fn why_pid_match(procs: [ProcFact], pid: u32) -> WhyMatch {
+    let m = WhyMatch { via: "pid".clone() }
+    if pid == 0u32 {
+        m.invalid = true
+        m.note = "invalid pid 0".clone()
+        return m
+    }
+    match find_proc(procs, pid) {
+        .Some(_) => {
+            m.found = true
+            m.pids = [pid]
+        }
+        .None => ()
+    }
+    m
+}
+
+pub fn why_port_match(ports: [PortFact], port: u16) -> WhyMatch {
+    let m = WhyMatch { via: "port".clone() }
+    if port == 0u16 {
+        m.invalid = true
+        m.note = "invalid port 0".clone()
+        return m
+    }
+    for pf in ports {
+        if pf.port == port {
+            m.found = true
+            m.port = .Some(port)
+            match pf.pid {
+                .Some(pid) => m.pids = [pid],
+                .None => ()
+            }
+            return m
+        }
+    }
+    m
+}
+
+/// Processes the corpus facts report holding `path` open: exact path or anything
+/// under it (a query for a directory covers the files inside it).
+pub fn why_file_holders(corpus: Corpus, path: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    if path.trim().len() == 0u64 { return out }
+    for p in corpus.processes {
+        for f in p.open_files {
+            if path_under(f.clone(), path.clone()) {
+                add_pid(mut out, p.pid)
+                break
+            }
+        }
+    }
+    for d in corpus.disk {
+        let hit = path_under(d.path.clone(), path.clone()) || path_under(path.clone(), d.path.clone())
+        if hit {
+            for pid in d.file_holders { add_pid(mut out, pid) }
+        }
+    }
+    out
+}
+
+/// `--app <name>`: running processes of the app bundle. App records supply the
+/// running pids; when none are recorded, a process whose executable or command
+/// sits under `/<name>.app` is the app's process. Pids gone from the process
+/// table are dropped.
+pub fn why_app_match(corpus: Corpus, name: str) -> WhyMatch {
+    let m = WhyMatch { via: "app".clone() }
+    let needle = name.trim().clone()
+    if needle.len() == 0u64 {
+        m.invalid = true
+        m.note = "empty app name".clone()
+        return m
+    }
+    let pids = Vec.new<u32>()
+    for a in corpus.apps {
+        if a.name == needle || a.bundle_id == needle || a.bundle_path == needle {
+            for pid in a.running_pids { add_pid(mut pids, pid) }
+            m.found = true
+            m.note = "app ${a.name} (${a.bundle_path})".clone()
+        }
+    }
+    if !m.found {
+        for a in corpus.apps {
+            if a.name.contains(needle.clone()) {
+                for pid in a.running_pids { add_pid(mut pids, pid) }
+                m.found = true
+                m.note = "app ${a.name} (${a.bundle_path})".clone()
+            }
+        }
+    }
+    if pids.len() == 0u64 {
+        for p in corpus.processes {
+            let hay = if p.exe != "" { p.exe.clone() } else { p.command.clone() }
+            if hay.contains("/${needle}.app") || p.command.contains("/${needle}.app") {
+                add_pid(mut pids, p.pid)
+                m.found = true
+                if m.note == "" { m.note = "process under /${needle}.app".clone() }
+            }
+        }
+    }
+    let kept = Vec.new<u32>()
+    for pid in pids {
+        match find_proc(corpus.processes, pid) {
+            .Some(_) => kept.push(pid),
+            .None => ()
+        }
+    }
+    m.pids = kept
+    m
+}
+
+// ---------------------------------------------------------------- report
+
+fn verdict_name(v: Verdict) -> str {
+    match v {
+        .ClearNow => "ClearNow".clone(),
+        .Regenerable => "Regenerable".clone(),
+        .Review => "Review".clone(),
+        .Keep => "Keep".clone(),
+    }
+}
+
+pub fn why_source_kind_name(k: SourceType) -> str {
+    match k {
+        .Launchd => "launchd".clone(),
+        .Shell => "shell".clone(),
+        .Ssh => "ssh".clone(),
+        .Cron => "cron".clone(),
+        .Supervisor => "supervisor".clone(),
+        .Init => "init".clone(),
+        .Unknown => "unknown".clone(),
+    }
+}
+
+fn why_process_of(p: ProcFact) -> WhyProcess {
+    WhyProcess {
+        pid: p.pid, ppid: p.ppid, uid: p.uid, command: p.command.clone(), exe: p.exe.clone(),
+        cwd: p.cwd.clone(), start_time: p.start_time, age_secs: p.age_secs, rss_bytes: p.rss_bytes,
+        session_id: p.session_id.clone(), ports: p.ports.clone(), launchd_label: p.launchd_label.clone(),
+    }
+}
+
+/// Why-It-Exists chain root -> target for one pid (empty when the pid is not in
+/// the fact table; nothing is invented for a pid that is gone).
+pub fn why_ancestry(corpus: Corpus, pid: u32) -> Vec<ProcessRef> {
+    let ctx = context_of(corpus.meta.clone())
+    match find_proc(corpus.processes, pid) {
+        .Some(p) => walk_chain(corpus.processes, p, ctx).refs,
+        .None => Vec.new<ProcessRef>(),
+    }
+}
+
+fn holders_of(corpus: Corpus, pids: [u32]) -> Vec<WhyHolder> {
+    let out = Vec.new<WhyHolder>()
+    for pid in pids {
+        let cmd = match find_proc(corpus.processes, pid) {
+            .Some(p) => p.command.clone(),
+            .None => "".clone(),
+        }
+        out.push(WhyHolder { pid, command: cmd })
+    }
+    out
+}
+
+fn empty_context(verdict: str, rule: str, note: str, holders: Vec<WhyHolder>, ambiguous: [u32], notes: [str]) -> WhyContext {
+    let amb = Vec.new<u32>()
+    for a in ambiguous { amb.push(a) }
+    let ns = Vec.new<str>()
+    for n in notes { ns.push(n.clone()) }
+    WhyContext {
+        cwd: "".clone(), ports: Vec.new<u16>(), verdict: verdict.clone(), rule: rule.clone(), note: note.clone(),
+        file_holders: holders.clone(), ambiguous: amb, notes: ns,
+    }
+}
+
+/// Full report for one process. Everything comes from the same rules the scan
+/// uses (`decide_process`): chain, source, warnings, verdict, rule.
+pub fn why_report(corpus: Corpus, ask: WhyAsk) -> WhyReport {
+    let ctx = context_of(corpus.meta.clone())
+    let holders = holders_of(corpus.clone(), ask.holders)
+    let amb = Vec.new<u32>()
+    for a in ask.ambiguous {
+        if a != ask.pid { amb.push(a) }
+    }
+    let ns = Vec.new<str>()
+    for n in ask.notes { ns.push(n.clone()) }
+    match find_proc(corpus.processes, ask.pid) {
+        .Some(p) => {
+            let d = decide_process(p.clone(), corpus.processes, corpus.ports, ctx)
+            let ev = d.evidence.clone()
+            WhyReport {
+                target: ask.target.clone(),
+                process: .Some(why_process_of(p.clone())),
+                ancestry: ev.why_exists.clone(),
+                source: ev.source.clone(),
+                warnings: ev.warnings.clone(),
+                context: WhyContext {
+                    cwd: p.cwd.clone(),
+                    ports: p.ports.clone(),
+                    verdict: verdict_name(d.verdict),
+                    rule: d.rule.clone(),
+                    note: ev.note.clone(),
+                    file_holders: holders,
+                    ambiguous: amb,
+                    notes: ns,
+                },
+            }
+        }
+        .None => {
+            let note = "pid ${ask.pid} is not in the process table (nothing to guess)".clone()
+            WhyReport {
+                target: ask.target.clone(),
+                process: .None,
+                ancestry: Vec.new<ProcessRef>(),
+                source: unknown_source(note.clone()),
+                warnings: Vec.new<Warning>(),
+                context: empty_context("Unknown".clone(), "why.missing_process".clone(), note, holders, ask.ambiguous, ask.notes),
+            }
+        }
+    }
+}
+
+/// Report for a listening port: the port rule resolves the owner, the launchd
+/// socket-activated job (one job) or stays `launchd` (zero or two+ jobs claim it).
+pub fn why_report_port(corpus: Corpus, target: str, port: u16, ambiguous: [u32]) -> WhyReport {
+    let ctx = context_of(corpus.meta.clone())
+    let notes = Vec.new<str>()
+    let amb = Vec.new<u32>()
+    for a in ambiguous { amb.push(a) }
+    for pf in corpus.ports {
+        if pf.port == port {
+            let item = port_item(pf.clone(), corpus.processes, ctx.clone())
+            let ev = item.evidence.clone()
+            let proc: Option<WhyProcess> = match ev.pid {
+                .Some(pid) => match find_proc(corpus.processes, pid) {
+                    .Some(p) => .Some(why_process_of(p.clone())),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            let pid_for_chain = ev.pid
+            let ancestry = if ev.why_exists.len() > 0u64 {
+                ev.why_exists.clone()
+            } else {
+                match pid_for_chain {
+                    .Some(pid) => why_ancestry(corpus.clone(), pid),
+                    .None => Vec.new<ProcessRef>(),
+                }
+            }
+            let cwd = match proc.clone() {
+                .Some(q) => q.cwd.clone(),
+                .None => "".clone(),
+            }
+            if pf.socket_jobs.len() > 0u64 {
+                for j in pf.socket_jobs {
+                    notes.push("socket job claiming port ${port}: ${j.label} (${j.program})".clone())
+                }
+            }
+            return WhyReport {
+                target: target.clone(),
+                process: proc,
+                ancestry: ancestry,
+                source: ev.source.clone(),
+                warnings: ev.warnings.clone(),
+                context: WhyContext {
+                    cwd: cwd,
+                    ports: [port],
+                    verdict: verdict_name(item.verdict),
+                    rule: item.rule.clone(),
+                    note: ev.note.clone(),
+                    file_holders: Vec.new<WhyHolder>(),
+                    ambiguous: amb.clone(),
+                    notes: notes,
+                },
+            }
+        }
+    }
+    let note = "port ${port} is not a listening TCP port in this scan".clone()
+    WhyReport {
+        target: target.clone(),
+        process: .None,
+        ancestry: Vec.new<ProcessRef>(),
+        source: unknown_source(note.clone()),
+        warnings: Vec.new<Warning>(),
+        context: empty_context("Unknown".clone(), "why.missing_port".clone(), note, Vec.new<WhyHolder>(), ambiguous, Vec.new<str>()),
+    }
+}
+
+// ---------------------------------------------------------------- tree/short/warnings
+
+fn node_for(corpus: Corpus, pid: u32, ctx: ScanContext, depth: u64) -> Option<WhyNode> {
+    match find_proc(corpus.processes, pid) {
+        .Some(p) => {
+            let chain = walk_chain(corpus.processes, p.clone(), ctx.clone())
+            let src = resolve_source(p.clone(), chain.refs, corpus.processes, chain)
+            let ws = warnings_for(p.clone(), corpus.ports, chain, src.clone(), ctx.clone())
+            let codes = Vec.new<str>()
+            for w in ws { codes.push(w.code.clone()) }
+            let kids = if depth >= 8u64 {
+                Vec.new<WhyNode>()
+            } else {
+                why_children(corpus.clone(), pid, ctx.clone(), depth + 1u64)
+            }
+            .Some(WhyNode {
+                pid, command: p.command.clone(), source: why_source_kind_name(src.kind), warnings: codes, children: kids,
+            })
+        }
+        .None => .None
+    }
+}
+
+/// Descendant processes of `pid`, each with its own source and warning codes.
+pub fn why_children(corpus: Corpus, pid: u32, ctx: ScanContext, depth: u64) -> Vec<WhyNode> {
+    let out = Vec.new<WhyNode>()
+    if depth >= 8u64 { return out }
+    for p in corpus.processes {
+        if p.pid != pid && p.ppid == pid {
+            match node_for(corpus.clone(), p.pid, ctx.clone(), depth) {
+                .Some(n) => out.push(n),
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+pub fn why_tree(corpus: Corpus, target: str, pid: u32) -> WhyTree {
+    let ctx = context_of(corpus.meta.clone())
+    WhyTree {
+        target: target.clone(), ancestry: why_ancestry(corpus.clone(), pid),
+        children: why_children(corpus, pid, ctx, 0u64),
+    }
+}
+
+pub fn why_short_row(corpus: Corpus, pid: u32) -> Option<WhyShortRow> {
+    let ctx = context_of(corpus.meta.clone())
+    match find_proc(corpus.processes, pid) {
+        .Some(p) => {
+            let chain = walk_chain(corpus.processes, p.clone(), ctx)
+            .Some(WhyShortRow { pid, command: p.command.clone(), ppid: .Some(p.ppid), parent_exited: chain.parent_exited })
+        }
+        .None => .None
+    }
+}
+
+pub fn why_short_rows(corpus: Corpus, pids: [u32]) -> Vec<WhyShortRow> {
+    let out = Vec.new<WhyShortRow>()
+    for pid in pids {
+        match why_short_row(corpus.clone(), pid) {
+            .Some(r) => out.push(r),
+            .None => ()
+        }
+    }
+    out
+}
+
+/// `--warnings`: this process's review reasons (codes + text), never a verdict.
+pub fn why_warnings_row(corpus: Corpus, target: str, pid: u32) -> WhyWarningRow {
+    let r = why_report(corpus.clone(), WhyAsk {
+        target: target.clone(), pid, file: "".clone(), holders: Vec.new<u32>(),
+        ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+    })
+    let cmd = match find_proc(corpus.processes, pid) {
+        .Some(p) => p.command.clone(),
+        .None => "".clone(),
+    }
+    WhyWarningRow {
+        target: target.clone(), pid, process: basename(first_token(cmd.clone())), command: cmd, warnings: r.warnings.clone(),
+    }
+}
+
+// ---------------------------------------------------------------- exit codes
+
+/// 0 clean · 1 warnings/review · 3 permission (a parent exists but is unreadable)
+/// · 4 ambiguous/invalid · 6 cause unknown. 2 (not found) and 5 (internal) are
+/// decided by the caller before a report exists.
+pub fn why_exit_code(report: WhyReport, ambiguous: bool) -> u8 {
+    if ambiguous { return 4u8 }
+    for r in report.ancestry {
+        if r.unreadable { return 3u8 }
+    }
+    if report.warnings.len() > 0u64 { return 1u8 }
+    if report.context.verdict == "Review" { return 1u8 }
+    if report.source.kind is .Unknown { return 6u8 }
+    0u8
+}
