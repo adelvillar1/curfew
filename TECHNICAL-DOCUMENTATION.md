@@ -840,7 +840,7 @@ No root, no network, no notarization.
   bindings.
 - **Startup view (`views3.blood`)**: metrics, 7 filter chips, local search
   (`curfew.model.startup_view_indices`), inventory table (`startup_state_cell`), inspector,
-  actions gated by `curfew.app.startup_can_act`, BTM note + `Open Login Items settings`.
+  actions gated by `curfew.app.startup_can_act`, header `Open Login Items settings` button (N5b) + BTM note in the inspector.
 - **MCP view (`views3.blood`)**: metrics, 6 filter chips, local search
   (`curfew.model.mcp_view_indices`), server table with source-coded harness chips
   (`cfg`/`obs`/`cfg+obs`), inspector, review/unused panel (Configured idle listed apart and
@@ -854,7 +854,7 @@ No root, no network, no notarization.
   shortened with `pretty_any` (`<store>` / `~`).
 - **N5a modal fit fixes**: both modal bodies are wrapped in `v.scroll(..., max_h:
   modal_body_cap(win_h, 190.0))` so the title row and the footer buttons stay inside the
-  window at 1280×880 and 1024×768 (KI-87); the row estimate (`startup_body_rows` /
+  window at 1280×880 and 1024×768 (KI-87; at 1024 the fold can slice the next body line — KI-93); the row estimate (`startup_body_rows` /
   `mcp_body_rows`, 20 px line box) drives a hint line when the body is cut off. The Startup
   modal header takes kind/scope/state from the inventory item when the plan doc carries none
   (a refused preview) — never an invented `unloaded` — and a refused note wraps to 3 lines

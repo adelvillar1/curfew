@@ -46,12 +46,15 @@ Apps, Sweep (`⌘6` Startup, `⌘7` MCP; the Memory view is not built and will i
 10). Full visual spec in `DESIGN.md` §5.
 
 **Startup view.** Header state line (`N startup items need review`) and scope sentence, a
-BTM note (`Background Items list unavailable — open System Settings → General → Login Items`)
-with an `Open Login Items settings` button, four metric cards (Startup items, Running now,
-Holding, Need review), 7 filter chips (All / Login items / User agents / System-wide /
-Running / Review / Disabled) plus local search, the inventory table (Item + plist path,
-Type, Scope, State, Verdict), and a selected-item inspector (Trigger, Program, Holding,
-Scope, State, Runs, Last exit, Owner, Rule, why, notes, action buttons).
+BTM tag (`sfltool BTM unavailable`) with an `Open Login Items settings` button in the
+header (visible without scrolling at 1280 and 1024; the full BTM note
+`Background Items list unavailable: sfltool dumpbtm hung >20 s and is never invoked. Open
+System Settings → General → Login Items for Apple's view.` is in the inspector), four
+metric cards (Startup items, Running now, Holding, Need review), 7 filter chips (All /
+Login items / User agents / System-wide / Running / Review / Disabled) plus local search,
+the inventory table (Item + plist path, Type, Scope, State, Verdict), and a selected-item
+inspector (Trigger, Program, Holding, Scope, State, Runs, Last exit, Owner, Rule, why,
+notes, action buttons).
 
 **MCP view.** Header state line and scope sentence (`ps ancestry + config readers`,
 `N harnesses scanned`), four metric cards (Running servers, Harnesses, Review, Config
@@ -65,7 +68,9 @@ selected-server inspector (facts, `Which harness uses it`, rule, notes, review-q
 item/server facts, refusals with the code and reason and no enabled action, warnings,
 notes, reversibility, and (for MCP) numbered human plan steps — never a copy-paste shell
 block. The modal body scrolls when the preview is taller than the window, the footer
-buttons stay pinned, and a hint line says so (KI-87). In QA/fixture mode the confirm button
+buttons stay pinned, and a hint line says so (KI-87). The scroll viewport clips at pixel
+granularity, so at 1024×768 the fold can slice the top of the next line (KI-93; the
+header, hint and footer stay intact). In QA/fixture mode the confirm button
 reads `Preview only` and is disabled.
 
 ## How to read the verdicts
@@ -215,9 +220,10 @@ built**.
 Recorded with real output in `docs/plans/2026-12-23-startup-mcp-visibility.md` (Evidence N0–N4,
 N5a) and the KI ledger `docs/known-issues.md`.
 
-- **Tests:** `blood check` → `ok: check`; `blood test` → **189 passed, 0 failed** at `b1dbb22`
+- **Tests:** `blood check` → `ok: check`; `blood test` → **190 passed, 0 failed** at `dafdbcd`
   (Startup/MCP contributed startup, startup_exec, mcp, mcp_exec, startup_mcp_view, palette and
-  action_golden tests). Every mutation path is exercised with an injected runner
+  action_golden tests; N5b added the `(s)`-placeholder source guard over
+  `packages/curfew.app`). Every mutation path is exercised with an injected runner
   (`SimStartupTools`, `SimMcpTools`) in a TempDir — no real launchctl, System Events, config
   write or signal, and `sfltool` is never invoked (asserted by a source test).
 - **Goldens:** `fixtures/startup_contract.golden` (41 fixture items), `fixtures/mcp_contract.golden`
@@ -283,6 +289,9 @@ can miss wrapper-spawned servers; KI-77 unreachable `refused:not-orphaned` branc
 not resumable if the marker write fails; KI-80 textual JSON/TOML adapters; KI-81 canonical
 `$HOME` config paths only; KI-82 no crash replay for a half-applied multi-config uninstall;
 KI-83 first qualifying install-dir version wins; KI-84 no `--no-stop`; KI-85/86/87/88 fixed
-in N5a; KI-89 narrow treemap tiles drop the size; KI-90 modal scroll resets on re-plan;
+in N5a (KI-85 and KI-87 amended in N5b: remaining app `(s)` placeholders removed and
+source-guarded; the modal footer is pinned but at 1024 the scroll fold can slice the next
+line); KI-89 narrow treemap tiles drop the size; KI-90 modal scroll resets on re-plan;
 KI-91 `--help` prints the whole usage block on stderr; KI-92 action goldens normalize backup
-`Bytes`.
+`Bytes`; KI-93 modal scroll fold can slice the next line at 1024 (footer pinned); KI-94 `(s)`
+placeholders remain in `curfew.exec`/`curfew.model` note strings and CLI summaries.
