@@ -20,6 +20,9 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
     err("       curfew startup [--json] [--user|--system|--login|--review|--running]\n")
     err("                     [--fixtures DIR] [--store DIR]\n")
+    err("       curfew startup disable|enable|quarantine <label> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew startup login-remove <name> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew startup restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -798,15 +801,92 @@ fn run_apps(args: Args) -> u8 needs {
     if complete { 0u8 } else { 1u8 }
 }
 
+/// Bad flags for the action verbs (inventory flags are not accepted).
+fn startup_action_flags_bad(args: Args) -> bool {
+    args.use_fixtures || args.fresh || args.startup_filter != "" || args.ids.len() > 0u64
+        || args.apps.len() > 0u64 || args.pids.len() > 0u64 || args.ports.len() > 0u64
+        || args.files.len() > 0u64 || args.exact || args.short || args.tree || args.warnings
+        || args.listening || args.summary || args.sources.len() > 0u64 || args.since != ""
+        || args.parents.len() > 0u64 || args.once || args.interval != ""
+}
+
+/// `curfew startup disable|enable|quarantine <label> | login-remove <name> |
+/// restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]`. Dry-run is
+/// the default and writes no journal; `--yes` applies (preview -> journal
+/// intent -> act -> verify -> journal outcome). Exit codes 0-6.
+fn run_startup_action(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if args.rest.len() != 2u64 {
+        err("curfew startup action: expected `curfew startup <disable|enable|quarantine|login-remove|restore> <label|name|id> [--dry-run|--yes] [--json] [--store DIR]`\n")
+        usage()
+        return 4u8
+    }
+    if startup_action_flags_bad(args.clone()) {
+        err("curfew startup action: inventory flags (--fixtures/--fresh/--user/--system/--login/--review/--running/...) do not apply\n")
+        return 4u8
+    }
+    if args.dry_run && args.yes {
+        err("curfew startup action: choose one of --dry-run or --yes (dry-run is the default)\n")
+        return 4u8
+    }
+    let sub = args.rest[0].clone()
+    let target = args.rest[1].clone()
+    if target.trim().len() == 0u64 {
+        err("curfew startup action: target must not be empty\n")
+        return 4u8
+    }
+    let act = match curfew.exec.startup_act_parse(sub.clone()) {
+        .Some(a) => a,
+        .None => {
+            err("curfew startup: unknown action '${sub}' (expected disable|enable|quarantine|login-remove|restore)\n")
+            usage()
+            return 4u8
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/Users/unknown"
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    let uid = curfew.exec.startup_live_uid()
+    let ctx = curfew.model.ScanContext {
+        home: home.clone(), caller_uid: uid, current_cwd: "".clone(), temp_root: "/tmp".clone(),
+        captured_at: curfew.exec.now_secs(),
+    }
+    let roots = curfew.exec.startup_default_roots()
+    let apply = args.yes && !args.dry_run
+    let doc = provide { curfew.exec.LiveStartupTools } {
+        if apply {
+            curfew.exec.startup_apply(ctx.clone(), store.clone(), uid, act, target.clone(), roots.clone())
+        } else {
+            curfew.exec.startup_plan(ctx.clone(), store.clone(), uid, act, target.clone(), roots.clone())
+        }
+    }
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_startup_action(doc.clone()) { say("${l}\n") }
+    }
+    curfew.exec.startup_action_exit_code(doc)
+}
+
 /// `curfew startup [--json] [--user|--system|--login|--review|--running]
 /// [--fixtures DIR] [--store DIR]`: read-only startup inventory (Startup/MCP
 /// plan, N0 — inspect only, no actions, no root, no sfltool). Exit codes:
 /// 0 clean, 1 review items/errors (partial), 2 no matches, 3 login-items
 /// permission refusal, 4 invalid flags, 5 fixture load failure, 6 unregistered
-/// inspect-only labels.
+/// inspect-only labels. Action sub-verbs: see `run_startup_action`.
 fn run_startup(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
+    if args.rest.len() > 0u64 {
+        if curfew.exec.startup_act_parse(args.rest[0].clone()) is .Some(_) {
+            return run_startup_action(args)
+        }
+        err("curfew startup: unknown action '${args.rest[0]}' (expected disable|enable|quarantine|login-remove|restore)\n")
+        usage()
+        return 4u8
+    }
     if args.dry_run || args.yes || args.fresh || args.rest.len() > 0u64 || args.pids.len() > 0u64
         || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.apps.len() > 0u64
         || args.ids.len() > 0u64 || args.exact || args.short || args.tree || args.warnings

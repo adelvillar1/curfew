@@ -83,3 +83,79 @@ pub fn render_startup(doc: curfew.model.StartupDoc) -> Vec<str> {
     for n in doc.notes { out.push("  note: ${n}".clone()) }
     out
 }
+
+// ---- N1 action plan/outcome rendering ----
+
+fn sa_opt_pid(p: Option<u32>) -> str {
+    match p { .Some(v) => "${v}".clone(), .None => "-".clone() }
+}
+
+fn sa_opt_u64(v: Option<u64>) -> str {
+    match v { .Some(x) => "${x}".clone(), .None => "-".clone() }
+}
+
+fn sa_opt_i64(v: Option<i64>) -> str {
+    match v { .Some(x) => "${x}".clone(), .None => "-".clone() }
+}
+
+fn sa_lower_action(a: str) -> str {
+    if a == "Disable" { return "disable".clone() }
+    if a == "Enable" { return "enable".clone() }
+    if a == "Quarantine" { return "quarantine".clone() }
+    if a == "LoginRemove" { return "login-remove".clone() }
+    if a == "Restore" { return "restore".clone() }
+    a.clone()
+}
+
+/// Human output for one startup action preview or applied outcome (pure
+/// assembly; every value comes from the action doc).
+pub fn render_startup_action(doc: curfew.exec.StartupActionDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let verb = sa_lower_action(doc.action.clone())
+    if doc.refused {
+        out.push("startup ${verb}: ${doc.target} — ${doc.refusal}".clone())
+        if doc.reason.len() > 0u64 { out.push("  reason: ${doc.reason}".clone()) }
+    } else if doc.mode == "dry-run" {
+        out.push("startup ${verb}: ${doc.target} — dry-run (${doc.verdict} · ${doc.rule})".clone())
+    } else {
+        out.push("startup ${verb}: ${doc.target} — applied: ${doc.result} (verified=${doc.verified}, ok=${doc.ok})".clone())
+    }
+    let detail = doc.plist_path.len() > 0u64 || doc.kind.len() > 0u64 || doc.scope.len() > 0u64
+        || doc.verdict.len() > 0u64 || doc.program.len() > 0u64
+    if doc.label.len() > 0u64 { out.push("  label: ${doc.label}".clone()) }
+    if detail {
+        if doc.kind.len() > 0u64 || doc.scope.len() > 0u64 { out.push("  kind: ${doc.kind} · scope: ${doc.scope}".clone()) }
+        if doc.plist_path.len() > 0u64 { out.push("  plist: ${doc.plist_path}".clone()) }
+        if doc.program.len() > 0u64 {
+            let args_txt = std.text.join(doc.args.clone(), " ".clone())
+            if args_txt.len() > 0u64 { out.push("  program: ${doc.program} ${args_txt}".clone()) }
+            else { out.push("  program: ${doc.program}".clone()) }
+        }
+        out.push("  state: loaded=${doc.loaded} running=${doc.running} pid=${sa_opt_pid(doc.pid.clone())} rss=${curfew.exec.fmt_bytes(doc.rss_bytes)} runs=${sa_opt_u64(doc.runs.clone())} exit=${sa_opt_i64(doc.last_exit.clone())} disabled=${doc.disabled} run_at_load=${doc.run_at_load}".clone())
+        if doc.verdict.len() > 0u64 { out.push("  verdict: ${doc.verdict} (${doc.rule})".clone()) }
+        if doc.warning.len() > 0u64 { out.push("  warn: ${doc.warning}".clone()) }
+        if doc.commands.len() > 0u64 {
+            out.push("  commands:".clone())
+            for c in doc.commands.clone() { out.push("    ${c}".clone()) }
+        } else {
+            out.push("  commands: none".clone())
+        }
+        let rev = if doc.reversible { "yes" } else { "no" }
+        if doc.reversible_by.len() > 0u64 { out.push("  reversible: ${rev} — ${doc.reversible_by}".clone()) }
+        else { out.push("  reversible: ${rev}".clone()) }
+    }
+    for w in doc.warnings.clone() {
+        if w != doc.warning { out.push("  warning: ${w}".clone()) }
+    }
+    for n in doc.notes.clone() { out.push("  note: ${n}".clone()) }
+    if doc.qid.len() > 0u64 { out.push("  quarantine id: ${doc.qid}".clone()) }
+    if doc.stored_path.len() > 0u64 { out.push("  stored: ${doc.stored_path}".clone()) }
+    if doc.journal_id.len() > 0u64 { out.push("  journal id: ${doc.journal_id}".clone()) }
+    for e in doc.errors.clone() { out.push("  error: ${e}".clone()) }
+    if doc.mode == "dry-run" && !doc.refused {
+        out.push("dry-run: no journal written (${doc.journal})".clone())
+    } else if doc.mode == "applied" && doc.journal_id.len() > 0u64 {
+        out.push("journal: ${doc.journal}".clone())
+    }
+    out
+}
