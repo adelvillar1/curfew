@@ -1083,3 +1083,38 @@ Read-only check: no `~/Library/Application Support/Curfew/v2` created (`No such 
 - `--tree` (without `--summary`) emits the `Tree` document; the brief/spec listed `Tree` only under `--summary --tree`, so both share one shape (decision 4).
 - Exit code 3 cannot be produced live on this Mac so far (no matched chain with an unreadable parent in the sample runs); it is pinned by a synthetic-corpus test.
 - `all` adds fields beyond the spec's minimum (`AllProcessRow` has 16 fields), additive per §7.2.1.
+
+**M5b1 witness — 2026-12-23 — commits `7905f96` (core), `0eb2198` (UI + tests); base `5ae8738`. Plan stays `status: active` (M5b2 packaging/docs/close-out pending).**
+
+### 1. What shipped
+
+- `packages/curfew.witness` — `curfew witness [--interval SECS] [--once] [--json] [--store DIR]`: ps/launchctl/lsof/cwd sampler, harness root signatures (Hermes/Codex/Claude/OpenCode/ZCode/omp/DSH, topmost-of-signature), observed descent, orphan-candidate derivation, JSONL + ledger, 7-day file/ledger prune, 8 MiB/day cap check; loop/once; read-only.
+- `packages/curfew.scan/witness.blood` — ledger→scan bridge: `apply_witness` marks Observed flags/root-child-exit evidence only from observed entries; sessions get witness events/live; no-witness stays inferred/unknown; omp daemon remains Review.
+- CLI `witness` verb; `why` light collector sees witness attribution.
+- App: rail reads ledger (`Witness armed · N samples`, stale/not-started), Sessions shows witness events/Ancestry ledger and `History` (enabled from ledger); no layout/token changes.
+- `tests/witness_tests.blood` (5): parsers, Observed orphan chain vs no-witness, omp Review, retention prune/cap, real spawn root→child→kill e2e. 101 tests total.
+
+### 2. Verification (real output)
+
+```text
+$ ~/.blood/bin/blood check → ok
+$ ~/.blood/bin/blood test → picked=101 passed=101 failed=0 refused=0
+$ ~/.blood/bin/blood build curfew.main -o build/curfew → ok
+$ python3 .../scratch/m5b1/capture.py (TempDir store; no real v2 store)
+root pid 78851 (codex shell) → tail pid 78852
+sample1: Samples 1 Tracked 28 Roots 7 Orphans 0 Appended true Bytes 10602
+sample2 after root kill: Samples 2 Tracked 27 Roots 6 Orphans 1 Bytes 20904
+root exited record: pid 78851 alive=False; tail seen: ppid=1 root_pid=78851 present=True
+real store v2 exists before/after: False False
+```
+
+Captures: `~/.hermes/profiles/builder/cache/scratch/m5b1/m5b1-{sessions,overview,sessions-notstarted}.png` (vision-read). Sessions: rail **Witness armed · 2 samples**, **last 2s ago · 1 orphan candidate(s)**, Sessions header witness armed/2 samples, Witness events **Ancestry ledger** rows marked observed, selected session witness events 3/logged 2; Overview rail shows armed · 2 samples · last 14s; no overlap; long paths ellipsized and ledger clipped at scroll edge (KI-19/32 family). Not-started store renders the not-started state.
+
+### 3. Gaps / KIs
+
+- KI-44/45 resolved by `0eb2198` (UI wired; 5 witness tests); update rows filed.
+- KI-46 remains: root detection still classifies a Hermes osascript helper + bare omp processes as roots; `FILE_MAX_BYTES` cap untested; sample stores tracked subset (25–27 procs), not full 700-row table.
+- KI-47 remains: `curfew scan` has no `--store`/witness override (app reads `CURFEW_STORE`; CLI needs `HOME`); fix in M5b2 or document.
+- KI-48: `why --pid <QA tail>` after root exit returned exit 2 in the capture while scan/app showed the Observed orphan candidate; why's light collector witness join for a witness-only orphan not confirmed — investigate M5b2.
+- `witness --interval` loop/signal stop not e2e-exercised (once twice only); retention prune/cap now covered by unit test, cap path still not.
+- No M5b2 packaging/docs/close-out; no real-machine store writes; no root/network/Jev; no contract/mockup edits.
