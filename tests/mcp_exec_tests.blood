@@ -656,11 +656,14 @@ test "mcp uninstall orphan: --stop only for a verified Orphaned server; no confi
             assert mx_proc_command(e.sim.clone(), "1416".clone()).len() > 0u64
             let jl = mx_journal(e.store.clone())
             assert jl.ok && jl.records.len() == 2u64 && jl.records[0].action == "McpUninstall" && jl.records[1].result == "uninstalled"
-            assert doc.qid.len() > 0u64
-            // nothing to restore: the journal record exists but no config backup was made
-            let rr = curfew.exec.mcp_restore_apply(e.store.clone(), doc.qid.clone())
+            assert doc.qid == "" && doc.journal_id.starts_with("mcp:uninstall:") && !doc.reversible
+            // nothing was stored: no quarantine dir, no qid, restore by id refuses
+            let qnull = curfew.exec.mcp_restore_plan(e.store.clone(), doc.qid.clone())
+            assert qnull.refused && qnull.refusal == "refused:invalid-id"
+            let rr = curfew.exec.mcp_restore_plan(e.store.clone(), doc.journal_id.clone())
             assert !rr.ok && rr.result == "failed:missing-quarantine"
             assert curfew.exec.mcp_action_exit_code(rr.clone()) == 5u8
+            assert mx_dir_count("${e.store.root}".clone()) == 1u64 // only journal.jsonl
         }
     }
 }

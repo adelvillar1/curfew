@@ -1087,9 +1087,12 @@ pub fn mcp_uninstall_apply(cap: curfew.model.McpCapture, store: Store, req: McpU
     let qdir = mcp_q_dir(store.clone(), now_s, qid.clone())
     let (plan_doc, state) = mcp_plan_build(cap.clone(), store.clone(), req.clone(), qid.clone(), qdir.clone())
     let doc = plan_doc
+    let need_quar = state.backups.len() > 0u64 || state.install_selected
     doc.mode = "applied".clone()
     if doc.refused { return doc }
-    doc.qid = qid.clone()
+    // A quarantine id exists only when something was quarantined (config backup
+    // or install dir); an orphan stop stores nothing and prints no qid.
+    doc.qid = if need_quar { qid.clone() } else { "".clone() }
     let entry_id = "mcp:uninstall:${qid}".clone()
     doc.journal_id = entry_id.clone()
     let action = "McpUninstall".clone()
@@ -1105,7 +1108,6 @@ pub fn mcp_uninstall_apply(cap: curfew.model.McpCapture, store: Store, req: McpU
     // 1. quarantine dirs 0700 + backups 0600 (fail closed before any edit).
     // Nothing is stored when there is no config backup and no install dir to
     // move (orphan stop only): no quarantine dir, no metadata, not reversible.
-    let need_quar = state.backups.len() > 0u64 || state.install_selected
     let mut_backups = Vec.new<McpBackupState>()
     if need_quar {
         if !mcp_ensure_q_dirs(store.clone(), now_s, qdir.clone(), state.install_selected) {
@@ -1573,15 +1575,15 @@ pub fn mcp_action_exit_code(doc: McpActionDoc) -> u8 {
         if doc.refusal == "refused:permission-denied" { return 3u8 }
         return 4u8
     }
+    if doc.result == "journal-unreadable" || doc.result == "journal-intent-failed" || doc.result == "journal-outcome-failed" { return 5u8 }
+    if doc.result == "failed:quarantine-dir-mode" || doc.result == "failed:quarantine-meta" || doc.result == "failed:backup"
+        || doc.result == "failed:backup-invalid" || doc.result == "failed:missing-quarantine" || doc.result == "failed:manifest-unreadable" { return 5u8 }
     if doc.mode == "dry-run" {
-        if doc.result == "journal-unreadable" { return 5u8 }
         if doc.ok { return 0u8 }
         return 1u8
     }
     if doc.result == "already-restored" { return 0u8 }
-    if doc.result == "journal-unreadable" || doc.result == "journal-intent-failed" || doc.result == "journal-outcome-failed" { return 5u8 }
-    if doc.result == "failed:quarantine-dir-mode" || doc.result == "failed:quarantine-meta" || doc.result == "failed:backup"
-        || doc.result == "failed:backup-invalid" || doc.result == "failed:missing-quarantine" || doc.result == "failed:manifest-unreadable" { return 5u8 }
+    if doc.result == "failed:config-changed-during-apply" { return 4u8 }
     if doc.result.starts_with("refused:") || doc.result.starts_with("conflict:") { return 4u8 }
     if doc.result.starts_with("partial:") || doc.result.starts_with("failed:") { return 1u8 }
     if doc.ok && doc.verified { return 0u8 }
