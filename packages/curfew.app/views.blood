@@ -111,6 +111,18 @@ fn selected_index(cur: u64, n: u64) -> u64 {
     if cur < n { cur } else { 0u64 }
 }
 
+/// The bucket the atlas shows as selected: the chosen one when it has bytes, else the
+/// largest non-empty bucket (so the detail strip always describes a visible tile).
+fn active_bucket(dg: Digest, sel: u64) -> u64 {
+    if sel < dg.buckets.len() && dg.buckets[sel].bytes > 0u64 { return sel }
+    let best = 0u64
+    let best_bytes = 0u64
+    for i in 0..dg.buckets.len() {
+        if dg.buckets[i].bytes > best_bytes { best = i }
+    }
+    best
+}
+
 // ---------------------------------------------------------------- Overview
 
 fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: f32, wide: bool) {
@@ -126,10 +138,12 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     let title = if mut_orphans > 0u64 { "Something is left behind." }
         else if ts.len() > 0u64 { "The house is still warm." }
         else { "The house is quiet." }
+    let clear_txt = if dg.disk_clear > 0u64 { "${fmt_bytes(dg.disk_clear)} is clear to reclaim" } else { "Nothing is clear to reclaim right now".clone() }
+    let regen_txt = if dg.disk_regen > 0u64 { "${fmt_bytes(dg.disk_regen)} of cache can be regenerated" } else { "no cache is offered as regenerable".clone() }
     let body = if ts.len() > 0u64 {
-        "${ts.len()} session trees are live with ${helpers} helpers recorded. ${mut_orphans} orphan candidate(s) right now. ${fmt_bytes(dg.disk_clear)} is clear to reclaim; ${fmt_bytes(dg.disk_regen)} of cache can be regenerated; ${fmt_bytes(dg.disk_review)} needs a look."
+        "${ts.len()} ${plural(ts.len(), "session tree")} live with ${helpers} helpers recorded. ${mut_orphans} orphan candidate(s) right now. ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
     } else {
-        "No live agent session tree is recorded. ${mut_orphans} orphan candidate(s). ${fmt_bytes(dg.disk_clear)} is clear to reclaim; ${fmt_bytes(dg.disk_regen)} of cache can be regenerated; ${fmt_bytes(dg.disk_review)} needs a look."
+        "No live agent session tree is recorded. ${mut_orphans} orphan candidate(s). ${clear_txt}; ${regen_txt}; ${fmt_bytes(dg.disk_review)} needs a look."
     }
     let body_chars = ((cw - 260.0) / 6.3).to_u64()
     v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }) { mut v =>
@@ -161,8 +175,7 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
     let lw = if wide { (cw - 18.0) * 0.587 } else { cw }
     let rw = if wide { cw - 18.0 - lw } else { cw }
     let tiles = bucket_tiles(dg)
-    let mut_tile = s.selected_tile
-    if mut_tile >= dg.buckets.len() { mut_tile = 0u64 }
+    let mut_tile = active_bucket(dg, s.selected_tile)
 
     if wide {
         v.row("grid2", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
@@ -224,21 +237,23 @@ fn atlas_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, til
 fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts: Vec<u64>, rw: f32, orphans: u64) {
     let _ = dg
     let pan = panel_st(mut v, p)
-    let n = if ts.len() > 3u64 { 3u64 } else { ts.len() }
+    let n = if ts.len() > 4u64 { 4u64 } else { ts.len() }
     let sel = selected_index(s.selected_tree, n)
     v.col("trees", ui.Box { style: pan, w: .Fixed(rw), h: .Hug, gap: 0.0 }) { mut v =>
         v.row("th", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 15.0, top: 12.0, right: 15.0, bottom: 8.0 } }) { mut v =>
             v.text("t", "Session trees", sk.h2)
             v.space()
-            v.text("m", "${ts.len()} sessions · ${orphans} orphans", sk.mono_muted)
+            let shown_note = if ts.len() > n { "showing ${n} · " } else { "".clone() }
+            v.text("m", "${ts.len()} sessions · ${shown_note}${orphans} orphans", sk.mono_muted)
         }
         if n == 0u64 {
             v.col("tempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
                 v.text("e", "No live agent session tree is recorded on this scan. A tree appears when a harness root process is live.", sk.small_muted)
             }
         } else {
-            let tw = (rw - 24.0 - 12.0 * (n.to_f32() - 1.0)) / n.to_f32()
-            v.row("trow", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+                    let tw = (rw - 24.0 - 12.0 * (n.to_f32() - 1.0)) / n.to_f32()
+                    let tchars = if (tw / 6.2).to_u64() < 10u64 { 10u64 } else { (tw / 6.2).to_u64() }
+                    v.row("trow", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
                 for i in 0..n {
                     let it = s.report.items[ts[i]]
                     let hps = session_helpers(s.report, ts[i])
@@ -250,14 +265,17 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
                     let rss = session_rss(s.report, ts[i])
                     let root_pid = match it.evidence.pid { .Some(v) => v, .None => 0u32 }
                     let broken = it.evidence.parent_exited
+                    let l1 = ellip(harness_name(it.origin.clone()), tchars)
+                    let l2 = ellip("${session_state(it)} · root ${root_pid}", tchars)
+                    let l3 = ellip("${hps.len()} ${plural(hps.len(), "helper")} · ${fmt_bytes(rss)}", tchars)
                     v.col("tr${i}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
                         v.on_click(msg(.PickTree, i))
                         v.canvas("tree", ui.Size { w: tw, h: 92.0 }) { mut c, _ =>
                             paint_tree(mut c, p, tw, 92.0, weights.clone(), root_pid != 0u32 || hps.len() > 0u64, broken)
                         }
-                        v.text("nm", harness_name(it.origin.clone()), sk.body_bold)
-                        v.text("sb", "${session_state(it)} · root ${root_pid}", sk.tiny_muted)
-                        v.text("ct", "${hps.len()} helpers · ${fmt_bytes(rss)}", sk.mono_tiny)
+                        v.text("nm", l1, sk.body_bold)
+                        v.text("sb", l2, sk.tiny_muted)
+                        v.text("ct", l3, sk.mono_tiny)
                     }
                 }
             }
@@ -323,8 +341,8 @@ fn start_here(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
             let st_r = v.style(ui.Style { hover_bg: .Some(p.panel) })
             v.grid("srow_${i}", ui.Box { style: st_r, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(2.0, 7.0) }, cols) { mut v =>
                 v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                    v.text("t", ellip(cat_name(c.clone()), if title_w < 30u64 { 30u64 } else { title_w }), sk.body_bold)
-                    v.text("s", ellip(c.path.clone(), if title_w < 30u64 { 30u64 } else { title_w }), sk.mono_tiny)
+                    v.text("t", ellip(c.name.clone(), if title_w < 30u64 { 30u64 } else { title_w }), sk.body_bold)
+                    v.text("s", ellip(if c.source is .SessionStore { c.path.clone() } else { c.path.clone() }, if title_w < 30u64 { 30u64 } else { title_w }), sk.mono_tiny)
                 }
                 v.text("c1", origin, sk.small_muted)
                 v.text_box("c2", fmt_bytes(c.bytes), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))

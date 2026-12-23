@@ -6,10 +6,17 @@ namespace curfew.app
 @derive(Copy, Eq)
 pub enum Win { Main }
 
+/// `int chdir(const char *)` — the app has no shell cwd; launched from Finder/open its
+/// inherited cwd is `/`, which the model's current-session-cwd protection treats as an
+/// ancestor of every path. The window sets its cwd to the user's home before scanning.
+pub shareable extern service AppSys {
+    fn chdir(path: std.ffi.CStr) -> i32 = "chdir"
+}
+
 fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     sh.window_with(Win.Main, "Curfew — residue", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(1280.0, 880.0)
+            initial_size: ui.app.Size.new(s.win_w, s.win_h)
             min: .Some(ui.app.Size.new(1024.0, 720.0))
         }
         theme: if s.paper { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
@@ -19,15 +26,55 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
 }
 
 pub fn main() -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
 } {
+    // chdir to the user's home: a GUI app launched from Finder/open has cwd `/`, which the
+    // model's current-session-cwd protection treats as an ancestor of every path (all disk
+    // roots become Keep). Adopted M3 mitigation; the rule-side fix is KI-15.
+    let home = curfew.scan.home_dir()
+    provide { std.mem.Arena } {
+        provide { curfew.app.AppSys } {
+            try {
+                let c = std.ffi.CStr.from_str(home)?
+                let _ = AppSys.chdir(c)
+            } catch { _ => () }
+        }
+    }
     let state = State {
         scanning: true,
         want_scan: true,
         scan_painted: false,
         now: curfew.scan.now_secs(),
     }
+    // QA / capture overrides (no mutation verbs): CURFEW_THEME=paper, CURFEW_VIEW=<view>,
+    // CURFEW_DRILL=<bucket key>, CURFEW_SIZE=1024x768.
+    if std.sys.Env.var_non_empty("CURFEW_THEME") is .Some(t) {
+        if t == "paper" { state.paper = true }
+    }
+    if std.sys.Env.var_non_empty("CURFEW_VIEW") is .Some(v) {
+        if v == "processes" { state.view = .Processes }
+        else if v == "ports" { state.view = .Ports }
+        else if v == "disk" { state.view = .Disk }
+        else if v == "sessions" { state.view = .Sessions }
+        else if v == "apps" { state.view = .Apps }
+        else if v == "sweep" { state.view = .Sweep }
+    }
+    if std.sys.Env.var_non_empty("CURFEW_DRILL") is .Some(d) { state.disk_drill = d.clone() }
+    if std.sys.Env.var_non_empty("CURFEW_SIZE") is .Some(sz) {
+        let parts = std.text.split(sz, "x")
+        if parts.len() == 2u64 {
+            let w = curfew.scan.num(parts[0].clone())
+            let h = curfew.scan.num(parts[1].clone())
+            if w >= 1024u64 && h >= 720u64 {
+                state.win_w = w.to_f32()
+                state.win_h = h.to_f32()
+            }
+        }
+    }
     provide { ui.WindowHost } {
+        // The window opens on the scanning state; the first read-only scan runs between
+        // turns as soon as `ui.app.Runner.next` returns (it blocks in its event poll between
+        // turns with the window live). Scan results replace the report and wake the frame.
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let running = true
@@ -40,17 +87,13 @@ pub fn main() -> u8 needs {
             if state.want_scan {
                 state.want_scan = false
                 state.scanning = true
-                if !state.scan_painted {
-                    state.scan_painted = true
-                    let more = ui.app.Runner.next(mut r, mut state, shell, draw, on)
-                    if !more {
-                        running = false
-                        break
-                    }
-                }
+                let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str("curfew: scan start\n")) ?? ())
+                let timer = std.time.Timer.start()
                 let rep = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
                     curfew.model.build_report(curfew.scan.collect(false))
                 }
+                let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str("curfew: scan done ${timer.elapsed_ms()} ms\n")) ?? ())
+                state.last_scan_ms = timer.elapsed_ms()
                 state.now = curfew.scan.now_secs()
                 state.report = rep
                 state.loaded = true

@@ -9,5 +9,5 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["getattrlistbulk"] }
+    ffi: Ffi { symbols: ["getattrlistbulk", "chdir"] }
 }
