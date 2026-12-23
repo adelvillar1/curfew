@@ -1,0 +1,5 @@
+{
+  "Label": "com.example.admin-disabled",
+  "Program": "/Library/Application Support/Microsoft/Defender/uninstall/install_helper",
+  "Disabled": true
+}

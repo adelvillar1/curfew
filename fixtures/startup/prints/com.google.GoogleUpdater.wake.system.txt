@@ -1,0 +1,11 @@
+gui/501/com.google.GoogleUpdater.wake.system = {
+	active count = 1
+	state = not running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 79
+	last exit code = 0
+}

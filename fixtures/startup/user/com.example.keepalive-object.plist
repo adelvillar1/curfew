@@ -1,0 +1,11 @@
+{
+  "Label": "com.example.keepalive-object",
+  "ProgramArguments": [
+    "/opt/homebrew/bin/node",
+    "/Users/owner/Projects/dsh-salvage/scripts/brain-loop.mjs"
+  ],
+  "RunAtLoad": true,
+  "KeepAlive": {
+    "SuccessfulExit": false
+  }
+}

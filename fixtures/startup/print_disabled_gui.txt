@@ -1,0 +1,5 @@
+
+	disabled services = {
+		"local.launchctl-disabled" => disabled
+		"local.unloaded-agent" => enabled
+	}

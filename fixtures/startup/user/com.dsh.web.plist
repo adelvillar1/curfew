@@ -1,0 +1,14 @@
+{
+  "Label": "com.dsh.web",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/Projects/dsh-salvage/scripts/dsh-web-agent.sh"
+  ],
+  "RunAtLoad": true,
+  "KeepAlive": true,
+  "ThrottleInterval": 15,
+  "EnvironmentVariables": {
+    "PATH": "/opt/homebrew/bin:/usr/bin:/bin"
+  },
+  "StandardOutPath": "/Users/owner/Library/Logs/dsh-web.log"
+}

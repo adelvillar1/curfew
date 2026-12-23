@@ -1,0 +1,8 @@
+{
+  "Label": "local.launchctl-disabled",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "RunAtLoad": true
+}

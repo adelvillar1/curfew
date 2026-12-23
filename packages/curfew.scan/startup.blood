@@ -1,0 +1,1103 @@
+/// Startup / launchd collector (Startup/MCP plan, N0): a read-only inventory of
+/// `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`,
+/// System Events login items and loaded launchd labels with no plist.
+///
+/// Safety: every external tool is invoked by absolute path with a bounded
+/// timeout; no root; no network. The Background Items (BTM) tool is NEVER
+/// invoked — its dump hung >20 s on this host — BTM stays a note in
+/// `curfew.model.BTM_REASON` with a System Settings link. No startup item or
+/// login item is modified: N0 is inspect-only.
+namespace curfew.scan
+
+pub const TIMEOUT_SHORT_NS: u64 = 3000000000u64
+pub const TIMEOUT_PLUTIL_NS: u64 = 4000000000u64
+pub const TIMEOUT_OSASCRIPT_NS: u64 = 5000000000u64
+pub const PRINT_CAP: u64 = 140u64
+
+struct ToolBound {
+    out: ToolOut
+    timed_out: bool = false
+}
+
+fn tool_out_of(out: std.sys.Output, program: str) -> ToolOut {
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    let se = out.stderr.clone()
+    if out.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+    ToolOut { ok, code, stdout: out.stdout.clone(), stderr: se, ms: out.elapsed_ms }
+}
+
+/// Run one tool with a bounded timeout (`std.sys.timeout`). A timeout or spawn
+/// failure is reported as `ok=false` with code 255/254, never a hang.
+pub fn run_tool_bounded(program: str, args: Vec<str>, timeout_ns: u64) -> ToolOut needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    tool_out_of(out, program.clone())
+}
+
+/// Concurrent bounded batch (`std.sys.run_capture_batch`; KI-50: `run_argvs`
+/// returns empty stdout in Blood 0.0.19).
+pub fn run_tools_batch_bounded(program: str, arg_lists: Vec<Vec<str>>, width: u64, timeout_ns: u64) -> Vec<ToolOut> needs { std.sys.Process } {
+    let cmds = Vec.new<std.sys.Command>()
+    for args in arg_lists {
+        let cmd = std.sys.command(program.clone())
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, timeout_ns)
+        cmds.push(cmd.clone())
+    }
+    let outs = try { std.sys.run_capture_batch(cmds, width)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.BytesOutput>()
+    }
+    let res = Vec.new<ToolOut>()
+    for o in outs {
+        let ok = false
+        let code = 254u64
+        match o.status {
+            std.sys.Exit.Code { code: c } => { ok = c == 0u8; code = c.to_u64() }
+            std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+            std.sys.Exit.Unknown => { code = 254u64 }
+        }
+        let so = try { std.bytes.to_str(o.stdout.clone())? } catch { std.Malformed { .. } => "".clone() }
+        let se = try { std.bytes.to_str(o.stderr.clone())? } catch { std.Malformed { .. } => "".clone() }
+        if o.timed_out { ok = false; code = 255u64; se = "timed out: ${program}" }
+        res.push(ToolOut { ok, code, stdout: so, stderr: se, ms: o.elapsed_ms })
+    }
+    res
+}
+
+// ---- pure parsers (recorded / fixture text) ----
+
+pub struct LctlRow {
+    pid: Option<u32> = .None
+    last_exit: Option<i64> = .None
+    label: str = ""
+}
+
+/// `/bin/launchctl list`: `PID\tStatus\tLabel` (`-` pid = loaded, not running).
+pub fn parse_launchctl_rows(text: str) -> Vec<LctlRow> {
+    let out = Vec.new<LctlRow>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 || l.starts_with("PID") { continue }
+        let parts = l.split("\t")
+        if parts.len() < 3u64 { continue }
+        let pid_s = parts[0].trim().clone()
+        let st_s = parts[1].trim().clone()
+        let label = parts[2].trim().clone()
+        if label.len() == 0u64 { continue }
+        let pid: Option<u32> = if pid_s == "-" || pid_s.len() == 0u64 { .None } else { .Some(num32(pid_s.clone())) }
+        let last_exit: Option<i64> = if st_s == "-" || st_s.len() == 0u64 { .None } else { parse_i64_prefix(st_s.clone()) }
+        out.push(LctlRow { pid, last_exit, label })
+    }
+    out
+}
+
+fn parse_i64_prefix(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.len() == 0u64 { return .None }
+    let neg = t.byte(0u64) == 45u8
+    let start = if neg { 1u64 } else { 0u64 }
+    let v = 0u64
+    let got = false
+    loop (i: u64 = start) {
+        if i >= t.len() { break }
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        got = true
+        continue(i + 1u64)
+    }
+    if !got { return .None }
+    if neg { return .Some(0i64 - v.to_i64()) }
+    .Some(v.to_i64())
+}
+
+pub struct PrintInfo {
+    runs: Option<u64> = .None
+    last_exit: Option<i64> = .None
+    pid: Option<u32> = .None
+    state: str = ""
+    path: str = ""
+}
+
+/// `/bin/launchctl print <domain>/<label>`: only `state`, `runs`, `pid`,
+/// `last exit code` and `path` are read; environment blocks are never parsed.
+pub fn parse_launchctl_print(text: str) -> PrintInfo {
+    let info = PrintInfo {}
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("state = ") && info.state.len() == 0u64 {
+            info.state = l[8u64..].trim().clone()
+        } else if l.starts_with("runs = ") {
+            info.runs = .Some(num(l[7u64..].trim()))
+        } else if l.starts_with("pid = ") {
+            let v = num(l[6u64..].trim())
+            if v > 0u64 { info.pid = .Some(num32(l[6u64..].trim())) }
+        } else if l.starts_with("last exit code = ") {
+            let rest = l[17u64..].trim().clone()
+            if rest.starts_with("(") { info.last_exit = .None } else { info.last_exit = parse_i64_prefix(rest.clone()) }
+        } else if l.starts_with("path = ") && info.path.len() == 0u64 {
+            info.path = l[7u64..].trim().clone()
+        }
+    }
+    info
+}
+
+/// `/bin/launchctl print-disabled <domain>`: `"label" => disabled|enabled`.
+pub fn parse_print_disabled(text: str) -> Vec<(str, bool)> {
+    let out = Vec.new<(str, bool)>()
+    for line in text.lines() {
+        let l = line.trim()
+        if !l.starts_with("\"") { continue }
+        let end = try { std.text.find(l.clone(), "\" => ")? } catch { NotFound { .. } => 0u64 }
+        if end < 2u64 { continue }
+        let label = l[1u64..end].clone()
+        let rest = l[end + 5u64..].trim().clone()
+        out.push((label.clone(), rest == "disabled"))
+    }
+    out
+}
+
+pub struct LoginRaw {
+    name: str = ""
+    path: str = ""
+    path_reported: bool = false
+    hidden: bool = false
+}
+
+/// System Events login items: `name\tpath\thidden` per line; `missing value`
+/// (or an empty field) means the path was not reported.
+pub fn parse_login_items(text: str) -> Vec<LoginRaw> {
+    let out = Vec.new<LoginRaw>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0u64 { continue }
+        let parts = l.split("\t")
+        if parts.len() < 2u64 { continue }
+        let name = parts[0].trim().clone()
+        if name.len() == 0u64 { continue }
+        let raw_path = parts[1].trim().clone()
+        let reported = raw_path != "missing value" && raw_path.len() > 0u64
+        let path = if reported { raw_path.clone() } else { "".clone() }
+        let hidden = if parts.len() >= 3u64 { parts[2].trim() == "true" } else { false }
+        out.push(LoginRaw { name: name.clone(), path: path.clone(), path_reported: reported, hidden })
+    }
+    out
+}
+
+pub struct PlistStartup {
+    label: str = ""
+    program: str = ""
+    args: Vec<str> = []
+    run_at_load: bool = false
+    keep_alive: bool = false
+    interval: u64 = 0
+    calendar: str = ""
+    watch_paths: bool = false
+    queue_dirs: bool = false
+    mach_services: bool = false
+    sockets: bool = false
+    disabled_flag: bool = false
+    bundles: Vec<str> = []
+    empty: bool = false
+    parse_error: bool = false
+}
+
+fn cur_str(c: std.json.Cursor, key: str) -> str {
+    let v: std.Option<str> = try { c.opt_str(key.clone())? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    match v {
+        .Some(s) => s,
+        .None => "".clone(),
+    }
+}
+
+fn cur_has(c: std.json.Cursor, key: str) -> bool {
+    let v: std.Option<std.json.Cursor> = try { c.opt_field(key.clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+    v is .Some(_)
+}
+
+fn cur_bool_def(c: std.json.Cursor, key: str) -> bool {
+    let v: std.Option<bool> = try { c.opt_bool(key.clone())? } catch { std.json.Bad { .. } => std.Option<bool>.None }
+    match v {
+        .Some(b) => b,
+        .None => false,
+    }
+}
+
+fn cur_keep_alive(c: std.json.Cursor) -> bool {
+    let b: std.Option<bool> = try { c.opt_bool("KeepAlive".clone())? } catch { std.json.Bad { .. } => std.Option<bool>.None }
+    match b {
+        .Some(v) => v,
+        .None => {
+            let f: std.Option<std.json.Cursor> = try { c.opt_field("KeepAlive".clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+            f is .Some(_)
+        }
+    }
+}
+
+fn cur_u64_def(c: std.json.Cursor, key: str) -> u64 {
+    let v: std.Option<u64> = try { c.opt_u64(key.clone())? } catch { std.json.Bad { .. } => std.Option<u64>.None }
+    match v {
+        .Some(n) => n,
+        .None => 0u64,
+    }
+}
+
+fn cur_str_arr(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let at: std.Option<std.json.Cursor> = try { c.opt_field(key.clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+    match at {
+        .Some(arr) => {
+            loop (i: u64 = 0u64) {
+                let el: std.Option<std.json.Cursor> = try { .Some(arr.index(i)?) } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+                match el {
+                    .Some(cur) => {
+                        let s: std.Option<str> = try { .Some(cur.as_str()?) } catch { std.json.Bad { .. } => std.Option<str>.None }
+                        match s {
+                            .Some(v) => out.push(v),
+                            .None => ()
+                        }
+                        continue(i + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+fn pad2(v: u64) -> str {
+    if v < 10u64 { "0${v}".clone() } else { "${v}".clone() }
+}
+
+fn cur_calendar_obj(cur: std.json.Cursor) -> str {
+    let h: std.Option<u64> = try { cur.opt_u64("Hour".clone())? } catch { std.json.Bad { .. } => std.Option<u64>.None }
+    let m: std.Option<u64> = try { cur.opt_u64("Minute".clone())? } catch { std.json.Bad { .. } => std.Option<u64>.None }
+    let w: std.Option<u64> = try { cur.opt_u64("Weekday".clone())? } catch { std.json.Bad { .. } => std.Option<u64>.None }
+    if h is .None && m is .None && w is .None { return "".clone() }
+    let hh = match h { .Some(v) => v, .None => 0u64 }
+    let mm = match m { .Some(v) => v, .None => 0u64 }
+    let base = "${pad2(hh)}:${pad2(mm)}".clone()
+    match w {
+        .Some(d) => "${base} (weekday ${d})".clone(),
+        .None => base,
+    }
+}
+
+fn cur_calendar(c: std.json.Cursor) -> str {
+    let f: std.Option<std.json.Cursor> = try { c.opt_field("StartCalendarInterval".clone())? } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+    match f {
+        .None => "".clone(),
+        .Some(obj) => {
+            let s = cur_calendar_obj(obj)
+            if s.len() > 0u64 { return s }
+            let first: std.Option<std.json.Cursor> = try { .Some(obj.index(0u64)?) } catch { std.json.Bad { .. } => std.Option<std.json.Cursor>.None }
+            match first {
+                .Some(g) => cur_calendar_obj(g),
+                .None => "".clone(),
+            }
+        }
+    }
+}
+
+/// Parse one `plutil -convert json -o - <plist>` body. Never guesses: an empty
+/// dictionary (`{}`, Google Keystone placeholders) is `empty` with the filename
+/// label; anything that is not a JSON object is `parse_error`.
+pub fn parse_startup_plist(json_text: str, filename_label: str) -> PlistStartup {
+    let t = json_text.trim()
+    if t.len() == 0u64 || !t.starts_with("{") {
+        return PlistStartup { label: filename_label.clone(), parse_error: true }
+    }
+    if t == "{}" {
+        return PlistStartup { label: filename_label.clone(), empty: true }
+    }
+    let c = std.json.Cursor.new(std.bytes.of_str(t.clone()))
+    let label = cur_str(c, "Label")
+    let prog_field = cur_str(c, "Program")
+    let argv = cur_str_arr(c, "ProgramArguments")
+    let program = if prog_field.len() > 0u64 { prog_field.clone() } else if argv.len() > 0u64 { argv[0].clone() } else { "".clone() }
+    let args = Vec.new<str>()
+    if prog_field.len() > 0u64 {
+        for i in 0..argv.len() {
+            if i == 0u64 && argv[0] == prog_field { continue }
+            args.push(argv[i].clone())
+        }
+    } else {
+        for i in 1..argv.len() { args.push(argv[i].clone()) }
+    }
+    PlistStartup {
+        label: if label.len() > 0u64 { label } else { filename_label.clone() },
+        program,
+        args,
+        run_at_load: cur_bool_def(c, "RunAtLoad"),
+        keep_alive: cur_keep_alive(c),
+        interval: cur_u64_def(c, "StartInterval"),
+        calendar: cur_calendar(c),
+        watch_paths: cur_has(c, "WatchPaths"),
+        queue_dirs: cur_has(c, "QueueDirectories"),
+        mach_services: cur_has(c, "MachServices"),
+        sockets: cur_has(c, "Sockets"),
+        disabled_flag: cur_bool_def(c, "Disabled"),
+        bundles: cur_str_arr(c, "AssociatedBundleIdentifiers"),
+        empty: false,
+        parse_error: false,
+    }
+}
+
+// ---- assembly (measured raw inputs -> facts) ----
+
+pub struct StartupPlistFile {
+    reported_path: str = ""
+    json_text: str = ""
+    dir_kind: str = ""         // "user" | "sys_agent" | "sys_daemon"
+    filename_label: str = ""
+    read_error: str = ""
+}
+
+pub struct StartupCaptureInput {
+    home: str = ""
+    uid: u32 = 501
+    launchctl_list: str = ""
+    disabled_gui: str = ""
+    disabled_system: str = ""
+    prints: Map<str, str> = Map.new<str, str>()
+    plists: Vec<StartupPlistFile> = []
+    user_entries: u64 = 0
+    user_plists: u64 = 0
+    user_stray: u64 = 0
+    sys_agent_entries: u64 = 0
+    sys_agent_stray: u64 = 0
+    sys_daemon_entries: u64 = 0
+    sys_daemon_stray: u64 = 0
+    apple_hidden: u64 = 0
+    login_items: Vec<LoginRaw> = []
+    login_denied: bool = false
+    ps_text: str = ""
+    lsof_listen: str = ""
+    /// `.None` = check the real filesystem; `.Some(paths)` = fixture manifest.
+    exists: Option<Vec<str>> = .None
+    notes: Vec<str> = []
+    errors: Vec<str> = []
+    captured_at: u64 = 0
+    hostname: str = ""
+}
+
+fn startup_path_exists(exists: Option<Vec<str>>, p: str) -> bool needs { std.sys.Fs } {
+    if p.len() == 0u64 { return false }
+    match exists {
+        .Some(list) => list.contains(p.clone()),
+        .None => try { std.sys.Fs.exists(p.clone())? } catch { std.sys.IoError { .. } => false },
+    }
+}
+
+fn sort_strs(items: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= items.len() { break }
+        let best = 0u64
+        let have = false
+        for i in 0..items.len() {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else if std.text.cmp(items[i].clone(), items[best].clone()) is .Less {
+                best = i
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(items[best].clone())
+        continue(n + 1u64)
+    }
+    out
+}
+
+fn holding_for(pid: u32, rss_by_pid: Map<u32, u64>, ppids: Vec<(u32, u32)>, listeners: Vec<PortOwner>) -> (Vec<u32>, u64, Vec<u16>) {
+    let pids = Vec.new<u32>()
+    if pid == 0u32 { return (pids, 0u64, Vec.new<u16>()) }
+    pids.push(pid)
+    loop (round: u64 = 0u64) {
+        if round >= 8u64 || pids.len() >= 64u64 { break }
+        let added = false
+        for (cp, pp) in ppids.clone() {
+            if (pp == pid || pids.contains(pp)) && !pids.contains(cp) && pids.len() < 64u64 {
+                pids.push(cp)
+                added = true
+            }
+        }
+        if !added { break }
+        continue(round + 1u64)
+    }
+    let rss = 0u64
+    for p in pids.clone() { rss += rss_by_pid.lookup(p.clone()) ?? 0u64 }
+    let ports = Vec.new<u16>()
+    for l in listeners.clone() {
+        if pids.contains(l.pid) && !ports.contains(l.port) { ports.push(l.port) }
+    }
+    (pids, rss, ports)
+}
+
+fn is_apple_label(label: str) -> bool {
+    label.starts_with("com.apple.") || label.starts_with("application.com.apple.")
+}
+
+fn bundle_of_login_path(path: str) -> str {
+    curfew.model.app_bundle_of(path.clone())
+}
+
+/// Turn measured inputs into `StartupFact`s + counts (no verdicts here; the
+/// model owns every rule). All file reads for target existence use `Fs`.
+pub fn assemble_startup(inp: StartupCaptureInput) -> curfew.model.StartupCapture needs { std.sys.Fs } {
+    let out = curfew.model.StartupCapture {}
+    out.home = inp.home.clone()
+    out.uid = inp.uid
+    out.captured_at = inp.captured_at
+    out.hostname = inp.hostname.clone()
+    out.login_denied = inp.login_denied
+    for n in inp.notes.clone() { out.notes.push(n.clone()) }
+    for e in inp.errors.clone() { out.errors.push(e.clone()) }
+
+    let list_rows = parse_launchctl_rows(inp.launchctl_list.clone())
+    let list_by_label = Map.new<str, LctlRow>()
+    for r in list_rows.clone() { list_by_label.insert(r.label.clone(), r.clone()) }
+    let dis_gui = Map.new<str, bool>()
+    for (l, d) in parse_print_disabled(inp.disabled_gui.clone()) { dis_gui.insert(l.clone(), d) }
+    let dis_sys = Map.new<str, bool>()
+    for (l, d) in parse_print_disabled(inp.disabled_system.clone()) { dis_sys.insert(l.clone(), d) }
+
+    let ps = parse_ps(inp.ps_text.clone(), 0u64)
+    let rss_by_pid = Map.new<u32, u64>()
+    let ppids = Vec.new<(u32, u32)>()
+    for p in ps.procs.clone() {
+        rss_by_pid.insert(p.pid, p.rss_bytes)
+        ppids.push((p.pid, p.ppid))
+    }
+    let listeners = parse_lsof_listen(inp.lsof_listen.clone())
+
+    let facts = Vec.new<curfew.model.StartupFact>()
+    let plist_labels = Vec.new<str>()
+
+    for pf in inp.plists.clone() {
+        let dir_kind = pf.dir_kind.clone()
+        let scope = if dir_kind == "user" { "user".clone() } else { "system".clone() }
+        let kind = if dir_kind == "sys_daemon" { "daemon".clone() } else { "agent".clone() }
+        let pj = parse_startup_plist(pf.json_text.clone(), pf.filename_label.clone())
+        let parse_error = pj.parse_error || pf.read_error.len() > 0u64
+        let label = if pj.label.len() > 0u64 { pj.label.clone() } else { pf.filename_label.clone() }
+        plist_labels.push(label.clone())
+        plist_labels.push(pf.filename_label.clone())
+        let row_opt = list_by_label.lookup(label.clone())
+        let print_text = inp.prints.lookup(label.clone()) ?? ""
+        let pinfo = parse_launchctl_print(print_text.clone())
+        let mut_loaded = false
+        let mut_pid: Option<u32> = .None
+        let mut_last_exit: Option<i64> = .None
+        if kind == "daemon" {
+            if pinfo.state.len() > 0u64 { mut_loaded = true }
+            mut_pid = pinfo.pid
+            mut_last_exit = pinfo.last_exit
+        } else {
+            match row_opt {
+                .Some(row) => {
+                    mut_loaded = true
+                    mut_pid = row.pid
+                    mut_last_exit = row.last_exit
+                }
+                .None => ()
+            }
+            let _ = row_opt
+            match pinfo.pid {
+                .Some(p) => { if mut_pid is .None { mut_pid = .Some(p) } }
+                .None => ()
+            }
+            match mut_last_exit {
+                .Some(_) => ()
+                .None => { mut_last_exit = pinfo.last_exit }
+            }
+        }
+        let mut_disabled = pj.disabled_flag
+        let mut_disabled_source = if pj.disabled_flag { "plist".clone() } else { "".clone() }
+        if !mut_disabled {
+            let dis_opt = if kind == "daemon" { dis_sys.lookup(label.clone()) } else { dis_gui.lookup(label.clone()) }
+            match dis_opt {
+                .Some(d) => { if d { mut_disabled = true; mut_disabled_source = "launchctl".clone() } }
+                .None => ()
+            }
+        }
+        let program = pj.program.clone()
+        let args = pj.args.clone()
+        let script = curfew.model.startup_script_target(program.clone(), args.clone())
+        let program_ok = if program.len() == 0u64 { false } else { startup_path_exists(inp.exists.clone(), program.clone()) }
+        let script_ok = if script.len() == 0u64 { true } else { startup_path_exists(inp.exists.clone(), script.clone()) }
+        let owner = curfew.model.startup_owner(label.clone(), program.clone(), pj.bundles.clone())
+        let owner_app = curfew.model.app_bundle_of(program.clone())
+        let mut_holding_pids = Vec.new<u32>()
+        let mut_holding_rss = 0u64
+        let mut_holding_ports = Vec.new<u16>()
+        match mut_pid {
+            .Some(p) => {
+                if p > 0u32 {
+                    let h = holding_for(p, rss_by_pid.clone(), ppids.clone(), listeners.clone())
+                    mut_holding_pids = h.0.clone()
+                    mut_holding_rss = h.1.clone()
+                    mut_holding_ports = h.2.clone()
+                }
+            }
+            .None => ()
+        }
+        let notes = Vec.new<str>()
+        if pf.read_error.len() > 0u64 { notes.push("plist read failed: ${pf.read_error.clone()}".clone()) }
+        if !mut_loaded { notes.push("not loaded in launchd (no matching job)".clone()) }
+        if row_opt is .None && kind != "daemon" && pinfo.state.len() == 0u64 && print_text.len() > 0u64 {
+            // print failed or empty: nothing extra to claim
+        }
+        let _ = row_opt
+        facts.push(curfew.model.StartupFact {
+            kind: kind.clone(),
+            scope: scope.clone(),
+            plist_path: pf.reported_path.clone(),
+            label: label.clone(),
+            name: label.clone(),
+            program: program.clone(),
+            args: args.clone(),
+            script_target: script.clone(),
+            program_exists: program_ok,
+            script_exists: script_ok,
+            loaded: mut_loaded,
+            pid: mut_pid,
+            disabled: mut_disabled,
+            disabled_source: mut_disabled_source.clone(),
+            last_exit: mut_last_exit,
+            runs: pinfo.runs,
+            run_at_load: pj.run_at_load,
+            keep_alive: pj.keep_alive,
+            interval: pj.interval,
+            calendar: pj.calendar.clone(),
+            watch_paths: pj.watch_paths,
+            queue_dirs: pj.queue_dirs,
+            mach_services: pj.mach_services,
+            sockets: pj.sockets,
+            login_item: false,
+            login_path_reported: false,
+            owner: owner.clone(),
+            bundle_ids: pj.bundles.clone(),
+            owner_app: owner_app.clone(),
+            plist_empty: pj.empty,
+            plist_parse_error: parse_error,
+            holding_pids: mut_holding_pids.clone(),
+            holding_rss_bytes: mut_holding_rss,
+            holding_ports: mut_holding_ports.clone(),
+            notes: notes.clone(),
+        })
+    }
+
+    // Loaded labels with no plist in the scanned dirs (inspect only).
+    let unregistered = Vec.new<str>()
+    let apple_labels_hidden = 0u64
+    for r in list_rows.clone() {
+        let label = r.label.clone()
+        if plist_labels.contains(label.clone()) { continue }
+        if is_apple_label(label.clone()) {
+            apple_labels_hidden += 1u64
+            continue
+        }
+        if unregistered.contains(label.clone()) { continue }
+        unregistered.push(label.clone())
+        let print_text = inp.prints.lookup(label.clone()) ?? ""
+        let pinfo = parse_launchctl_print(print_text.clone())
+        let pid: Option<u32> = match r.pid { .Some(p) => .Some(p), .None => pinfo.pid }
+        let mut_holding_pids = Vec.new<u32>()
+        let mut_holding_rss = 0u64
+        let mut_holding_ports = Vec.new<u16>()
+        match pid {
+            .Some(p) => {
+                if p > 0u32 {
+                    let h = holding_for(p, rss_by_pid.clone(), ppids.clone(), listeners.clone())
+                    mut_holding_pids = h.0.clone()
+                    mut_holding_rss = h.1.clone()
+                    mut_holding_ports = h.2.clone()
+                }
+            }
+            .None => ()
+        }
+        let owner = curfew.model.startup_owner(label.clone(), "".clone(), Vec.new<str>())
+        facts.push(curfew.model.StartupFact {
+            kind: "unregistered".clone(),
+            scope: "user".clone(),
+            plist_path: "".clone(),
+            label: label.clone(),
+            name: label.clone(),
+            program: "".clone(),
+            args: Vec.new<str>(),
+            script_target: "".clone(),
+            program_exists: true,
+            script_exists: true,
+            loaded: true,
+            pid: pid,
+            disabled: false,
+            disabled_source: "".clone(),
+            last_exit: r.last_exit,
+            runs: pinfo.runs,
+            run_at_load: false,
+            keep_alive: false,
+            interval: 0u64,
+            calendar: "".clone(),
+            watch_paths: false,
+            queue_dirs: false,
+            mach_services: false,
+            sockets: false,
+            login_item: false,
+            login_path_reported: false,
+            owner: owner.clone(),
+            bundle_ids: Vec.new<str>(),
+            owner_app: "".clone(),
+            plist_empty: false,
+            plist_parse_error: false,
+            holding_pids: mut_holding_pids.clone(),
+            holding_rss_bytes: mut_holding_rss,
+            holding_ports: mut_holding_ports.clone(),
+            notes: Vec.new<str>(),
+        })
+    }
+
+    // System Events login items (name, path, hidden).
+    let login_n = inp.login_items.len()
+    for li in inp.login_items.clone() {
+        let name = li.name.clone()
+        let reported = li.path_reported
+        let program = if reported { li.path.clone() } else { "".clone() }
+        let program_ok = if reported { startup_path_exists(inp.exists.clone(), li.path.clone()) } else { true }
+        let resolved = if reported {
+            bundle_of_login_path(li.path.clone())
+        } else {
+            let found = ""
+            for cand in ["/Applications/${name}.app".clone(), "${inp.home}/Applications/${name}.app".clone(), "/System/Applications/${name}.app".clone()] {
+                if found.len() == 0u64 && startup_path_exists(inp.exists.clone(), cand.clone()) { found = cand.clone() }
+            }
+            found
+        }
+        let owner_src = if reported { program.clone() } else { resolved.clone() }
+        let owner = curfew.model.startup_owner("".clone(), owner_src.clone(), Vec.new<str>())
+        let notes = Vec.new<str>()
+        if stored_path_missing(reported, program_ok) { notes.push("reported path missing: ${program.clone()}".clone()) }
+        facts.push(curfew.model.StartupFact {
+            kind: "login_item".clone(),
+            scope: "login".clone(),
+            plist_path: "".clone(),
+            label: name.clone(),
+            name: name.clone(),
+            program: program.clone(),
+            args: Vec.new<str>(),
+            script_target: "".clone(),
+            program_exists: program_ok,
+            script_exists: true,
+            loaded: true,
+            pid: .None,
+            disabled: false,
+            disabled_source: "".clone(),
+            last_exit: .None,
+            runs: .None,
+            run_at_load: false,
+            keep_alive: false,
+            interval: 0u64,
+            calendar: "".clone(),
+            watch_paths: false,
+            queue_dirs: false,
+            mach_services: false,
+            sockets: false,
+            login_item: true,
+            login_path_reported: reported,
+            owner: owner.clone(),
+            bundle_ids: Vec.new<str>(),
+            owner_app: resolved.clone(),
+            plist_empty: false,
+            plist_parse_error: false,
+            holding_pids: Vec.new<u32>(),
+            holding_rss_bytes: 0u64,
+            holding_ports: Vec.new<u16>(),
+            notes: notes.clone(),
+        })
+    }
+
+    // Counts: directory entries vs plists vs stray, login, unregistered, apple.
+    out.counts = curfew.model.StartupCounts {
+        user: inp.user_entries,
+        user_plists: if inp.user_plists > 0u64 { inp.user_plists } else { 0u64 },
+        user_stray: inp.user_stray,
+        system_agents: inp.sys_agent_entries,
+        system_agents_stray: inp.sys_agent_stray,
+        system_daemons: inp.sys_daemon_entries,
+        system_daemons_stray: inp.sys_daemon_stray,
+        login: login_n,
+        unregistered: unregistered.len(),
+        apple_hidden: inp.apple_hidden,
+        total: facts.len(),
+    }
+    out.facts = facts
+    out.notes.push("startup inventory: user ${inp.user_entries} entries (${inp.user_plists} plist, ${inp.user_stray} stray), /Library agents ${inp.sys_agent_entries}, /Library daemons ${inp.sys_daemon_entries}, login items ${login_n}, unregistered loaded labels ${unregistered.len()}, apple hidden ${inp.apple_hidden}".clone())
+    if apple_labels_hidden > 0u64 {
+        out.notes.push("apple loaded labels with no local plist hidden: ${apple_labels_hidden} (com.apple.* / application.com.apple.*)".clone())
+    }
+    out
+}
+
+fn stored_path_missing(reported: bool, exists: bool) -> bool {
+    reported && !exists
+}
+
+// ---- live collection ----
+
+fn list_dir_entries(dir: str) -> (bool, Vec<std.sys.DirEntry>) needs { std.sys.Fs } {
+    let e = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => return (false, Vec.new<std.sys.DirEntry>()) }
+    (true, e)
+}
+
+fn dir_split(names: Vec<str>, entries: u64) -> (u64, u64) {
+    let plists = 0u64
+    for n in names { if n.ends_with(".plist") { plists += 1u64 } }
+    let stray = if entries >= plists { entries - plists } else { 0u64 }
+    (plists, stray)
+}
+
+const LOGIN_SCRIPT: str = r#"tell application "System Events"
+set n to name of every login item
+set p to path of every login item
+set h to hidden of every login item
+set out to ""
+repeat with i from 1 to count of n
+set out to out & (item i of n) & tab & (item i of p) & tab & (item i of h) & linefeed
+end repeat
+return out
+end tell"#;
+
+/// Live inventory of this Mac. Read-only: no item is loaded, unloaded,
+/// disabled, enabled, removed or created; `store` is accepted for QA isolation
+/// and nothing is written to it in N0.
+pub fn collect_startup(store: str) -> curfew.model.StartupCapture needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock
+} {
+    let timer = std.time.Timer.start()
+    let home = home_dir()
+    let uid = caller_uid()
+    let now = now_secs()
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "".clone() }
+    let inp = StartupCaptureInput { home: home.clone(), uid, captured_at: now, hostname: host.clone() }
+    if store.len() > 0u64 {
+        inp.notes.push("store override: ${store} (startup N0 is read-only and writes no state)".clone())
+    }
+
+    // Plist dirs: user, /Library agents, /Library daemons.
+    let dir_kinds = Vec.new<str>()
+    let dir_paths = Vec.new<str>()
+    dir_kinds.push("user".clone()); dir_paths.push("${home}/Library/LaunchAgents".clone())
+    dir_kinds.push("sys_agent".clone()); dir_paths.push("/Library/LaunchAgents".clone())
+    dir_kinds.push("sys_daemon".clone()); dir_paths.push("/Library/LaunchDaemons".clone())
+
+    let plist_paths = Vec.new<str>()
+    let plist_reported = Vec.new<str>()
+    let plist_kinds = Vec.new<str>()
+    let plist_label_files = Vec.new<str>()
+    for i in 0..dir_kinds.len() {
+        let dir = dir_paths[i].clone()
+        let (ok, entries) = list_dir_entries(dir.clone())
+        if !ok {
+            inp.errors.push("launchd plist dir unreadable: ${dir}".clone())
+        }
+        let names = Vec.new<str>()
+        for e in entries.clone() { names.push(e.name.clone()) }
+        let plist_names = Vec.new<str>()
+        for n in names.clone() { if n.ends_with(".plist") { plist_names.push(n.clone()) } }
+        let sorted = sort_strs(plist_names.clone())
+        for n in sorted {
+            let path = "${dir}/${n}"
+            plist_paths.push(path.clone())
+            plist_reported.push(path.clone())
+            plist_kinds.push(dir_kinds[i].clone())
+            plist_label_files.push(n[0u64..n.len() - 6u64].clone())
+        }
+        let entries_n = entries.len()
+        let plists_n = names_plist_count(names.clone())
+        let stray_n = if entries_n >= plists_n { entries_n - plists_n } else { 0u64 }
+        if dir_kinds[i] == "user" {
+            inp.user_entries = entries_n
+            inp.user_plists = plists_n
+            inp.user_stray = stray_n
+        } else if dir_kinds[i] == "sys_agent" {
+            inp.sys_agent_entries = entries_n
+            inp.sys_agent_stray = stray_n
+        } else {
+            inp.sys_daemon_entries = entries_n
+            inp.sys_daemon_stray = stray_n
+        }
+    }
+
+    // Apple /System jobs: counted only, never parsed or listed.
+    for adir in ["/System/Library/LaunchAgents".clone(), "/System/Library/LaunchDaemons".clone()] {
+        let (ok, entries) = list_dir_entries(adir.clone())
+        if ok {
+            let n = names_plist_count(names_of(entries.clone()))
+            inp.apple_hidden += n
+        }
+    }
+
+    // One bounded plutil batch for every plist.
+    let plutil_args = Vec.new<Vec<str>>()
+    for p in plist_paths.clone() {
+        let a = Vec.new<str>()
+        a.push("-convert".clone()); a.push("json".clone()); a.push("-o".clone()); a.push("-".clone()); a.push(p.clone())
+        plutil_args.push(a.clone())
+    }
+    let plutil_out = run_tools_batch_bounded("/usr/bin/plutil", plutil_args, 12u64, TIMEOUT_PLUTIL_NS)
+    for i in 0..plist_paths.len() {
+        let out_o = if i < plutil_out.len() { plutil_out[i].clone() } else { ToolOut { ok: false, code: 255u64, stdout: "".clone(), stderr: "plutil result missing".clone(), ms: 0u64 } }
+        let read_err = if out_o.ok { "".clone() } else { "plutil failed (${out_o.code}): ${out_o.stderr.trim()}".clone() }
+        inp.plists.push(StartupPlistFile {
+            reported_path: plist_reported[i].clone(),
+            json_text: out_o.stdout.clone(),
+            dir_kind: plist_kinds[i].clone(),
+            filename_label: plist_label_files[i].clone(),
+            read_error: read_err.clone(),
+        })
+    }
+
+    // launchctl list + print-disabled (gui + system).
+    let lc = run_tool_bounded("/bin/launchctl", ["list".clone()], TIMEOUT_SHORT_NS)
+    if lc.ok {
+        inp.launchctl_list = lc.stdout.clone()
+    } else {
+        inp.errors.push("launchctl list failed (${lc.code}): ${lc.stderr.trim()}".clone())
+    }
+    let dis_args = Vec.new<Vec<str>>()
+    let dg = Vec.new<str>(); dg.push("print-disabled".clone()); dg.push("gui/${uid}".clone()); dis_args.push(dg.clone())
+    let ds = Vec.new<str>(); ds.push("print-disabled".clone()); ds.push("system".clone()); dis_args.push(ds.clone())
+    let dis_out = run_tools_batch_bounded("/bin/launchctl", dis_args, 2u64, TIMEOUT_SHORT_NS)
+    if dis_out.len() >= 1u64 && dis_out[0].ok { inp.disabled_gui = dis_out[0].stdout.clone() } else { inp.errors.push("launchctl print-disabled gui/${uid} failed".clone()) }
+    if dis_out.len() >= 2u64 && dis_out[1].ok { inp.disabled_system = dis_out[1].stdout.clone() } else { inp.errors.push("launchctl print-disabled system failed".clone()) }
+
+    // launchctl print for each known label + unregistered candidates (bounded).
+    let known = Vec.new<str>()
+    let domains = Vec.new<str>()
+    for i in 0..inp.plists.len() {
+        let pj = parse_startup_plist(inp.plists[i].json_text.clone(), inp.plists[i].filename_label.clone())
+        let label = if pj.label.len() > 0u64 { pj.label.clone() } else { inp.plists[i].filename_label.clone() }
+        if !known.contains(label.clone()) {
+            known.push(label.clone())
+            domains.push(if inp.plists[i].dir_kind == "sys_daemon" { "system".clone() } else { "gui/${uid}".clone() })
+        }
+    }
+    for r in parse_launchctl_rows(inp.launchctl_list.clone()) {
+        let label = r.label.clone()
+        if known.contains(label.clone()) { continue }
+        if is_apple_label(label.clone()) { continue }
+        known.push(label.clone())
+        domains.push("gui/${uid}".clone())
+    }
+    let print_args = Vec.new<Vec<str>>()
+    let print_labels = Vec.new<str>()
+    let capped = 0u64
+    for i in 0..known.len() {
+        if print_labels.len() >= PRINT_CAP {
+            capped += 1u64
+            continue
+        }
+        let a = Vec.new<str>()
+        a.push("print".clone())
+        a.push("${domains[i]}/${known[i]}".clone())
+        print_args.push(a.clone())
+        print_labels.push(known[i].clone())
+    }
+    if capped > 0u64 { inp.notes.push("launchctl print capped at ${PRINT_CAP} labels (${capped} label(s) skipped)".clone()) }
+    let print_out = run_tools_batch_bounded("/bin/launchctl", print_args, 12u64, TIMEOUT_SHORT_NS)
+    let timed_out_prints = 0u64
+    for i in 0..print_labels.len() {
+        if i >= print_out.len() { break }
+        let o = print_out[i].clone()
+        if o.ok || o.stdout.trim().len() > 0u64 {
+            inp.prints.insert(print_labels[i].clone(), o.stdout.clone())
+        } else if o.code == 255u64 {
+            timed_out_prints += 1u64
+        }
+    }
+    if timed_out_prints > 0u64 { inp.errors.push("launchctl print timed out for ${timed_out_prints} label(s)".clone()) }
+
+    // One ps snapshot (RSS/ancestry) + listening ports.
+    let psout = run_tool_bounded("/bin/ps", ["-axo".clone(), "pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command=".clone(), "-ww".clone()], TIMEOUT_SHORT_NS)
+    if psout.ok { inp.ps_text = psout.stdout.clone() } else { inp.errors.push("ps failed (${psout.code}): ${psout.stderr.trim()}".clone()) }
+    let lsof = run_tool_bounded("/usr/sbin/lsof", ["-nP".clone(), "-F".clone(), "pcn".clone(), "-iTCP".clone(), "-sTCP:LISTEN".clone()], TIMEOUT_SHORT_NS)
+    inp.lsof_listen = lsof.stdout.clone()
+    if !lsof.ok && lsof.stdout.trim().len() == 0u64 && lsof.code != 1u64 {
+        inp.errors.push("lsof listen failed (${lsof.code}): ${lsof.stderr.trim()}".clone())
+    }
+
+    // Login items via System Events (never guesses a missing path).
+    let osa = run_tool_bounded("/usr/bin/osascript", ["-e".clone(), LOGIN_SCRIPT.clone()], TIMEOUT_OSASCRIPT_NS)
+    if osa.ok {
+        inp.login_items = parse_login_items(osa.stdout.clone())
+    } else {
+        let se = osa.stderr.trim().clone()
+        if osa.code == 255u64 {
+            inp.login_denied = true
+            inp.notes.push("login items: osascript timed out — System Events did not answer".clone())
+        } else if se.contains("Not authorized") || se.contains("not allowed") || se.contains("1743") || se.contains("Assistive") || se.contains("errAEEventNotPermitted") || se.contains("(-1743)") {
+            inp.login_denied = true
+            inp.notes.push("login items: Apple Events denied — grant Automation access to read login items: ${se}".clone())
+        } else {
+            inp.errors.push("login items query failed (${osa.code}): ${se}".clone())
+        }
+    }
+
+    let cap = assemble_startup(inp)
+    cap.notes.push("capture: ${timer.elapsed_ms()} ms — /bin/launchctl (list, print-disabled, print), /usr/bin/plutil, /bin/ps, /usr/sbin/lsof, /usr/bin/osascript; every call bounded; no root; no network; sfltool never invoked".clone())
+    cap
+}
+
+fn names_of(entries: Vec<std.sys.DirEntry>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for e in entries { out.push(e.name.clone()) }
+    out
+}
+
+fn names_plist_count(names: Vec<str>) -> u64 {
+    let n = 0u64
+    for name in names { if name.ends_with(".plist") { n += 1u64 } }
+    n
+}
+
+// ---- deterministic fixture collection (no subprocesses, no host facts) ----
+
+fn fixture_text(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let p = "${dir}/${name}"
+    try { std.sys.Fs.read_text(p.clone())? } catch { std.sys.IoError { .. } => "".clone(), std.Malformed { .. } => "".clone() }
+}
+
+fn fixture_has(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists("${dir}/${name}".clone())? } catch { std.sys.IoError { .. } => false }
+}
+
+fn fixture_lines(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() > 0u64 { out.push(l.clone()) }
+    }
+    out
+}
+
+/// Fixture capture: layouts `user/`, `library-agents/`, `library-daemons/`,
+/// `launchctl_list.txt`, `print_disabled_gui.txt`, `print_disabled_system.txt`,
+/// `prints/<label>.txt`, `login_items.txt`, `ps.txt`, `lsof_listen.txt`,
+/// `exists.txt`, `meta.txt` (`key=value`). Every fact comes from the fixture;
+/// nothing on the host is consulted and no subprocess is spawned.
+pub fn collect_startup_fixture(dir: str) -> curfew.model.StartupCapture needs { std.sys.Fs } {
+    let meta = fixture_text(dir.clone(), "meta.txt".clone())
+    let home = "/Users/owner".clone()
+    let uid = 501u32
+    let host = "curfew-fixture-mac".clone()
+    let captured_at = 1797940800u64
+    let apple_hidden = 0u64
+    for line in meta.lines() {
+        let l = line.trim()
+        if !l.contains("=") { continue }
+        let parts = l.split("=")
+        if parts.len() < 2u64 { continue }
+        let k = parts[0].trim().clone()
+        let v = parts[1].trim().clone()
+        if k == "home" { home = v.clone() }
+        else if k == "uid" { uid = num32(v.clone()) }
+        else if k == "host" { host = v.clone() }
+        else if k == "captured_at" { captured_at = num(v.clone()) }
+        else if k == "apple_hidden" { apple_hidden = num(v.clone()) }
+    }
+    let inp = StartupCaptureInput { home: home.clone(), uid, captured_at, hostname: host.clone(), apple_hidden }
+    inp.notes.push("capture: fixture ${dir} (no subprocesses; sfltool never invoked)".clone())
+
+    // plist dirs
+    let kinds = Vec.new<str>()
+    let subdirs = Vec.new<str>()
+    let reported_dirs = Vec.new<str>()
+    kinds.push("user".clone()); subdirs.push("user".clone()); reported_dirs.push("${home}/Library/LaunchAgents".clone())
+    kinds.push("sys_agent".clone()); subdirs.push("library-agents".clone()); reported_dirs.push("/Library/LaunchAgents".clone())
+    kinds.push("sys_daemon".clone()); subdirs.push("library-daemons".clone()); reported_dirs.push("/Library/LaunchDaemons".clone())
+    for i in 0..kinds.len() {
+        let (ok, entries) = list_dir_entries("${dir}/${subdirs[i]}".clone())
+        let names = names_of(entries.clone())
+        let plists_n = names_plist_count(names.clone())
+        let entries_n = entries.len()
+        let stray_n = if entries_n >= plists_n { entries_n - plists_n } else { 0u64 }
+        if kinds[i] == "user" {
+            inp.user_entries = entries_n
+            inp.user_plists = plists_n
+            inp.user_stray = stray_n
+        } else if kinds[i] == "sys_agent" {
+            inp.sys_agent_entries = entries_n
+            inp.sys_agent_stray = stray_n
+        } else {
+            inp.sys_daemon_entries = entries_n
+            inp.sys_daemon_stray = stray_n
+        }
+        if !ok { continue }
+        let plist_names = sort_strs(plists_of(names.clone()))
+        for n in plist_names {
+            let json = fixture_text("${dir}/${subdirs[i]}".clone(), n.clone())
+            inp.plists.push(StartupPlistFile {
+                reported_path: "${reported_dirs[i]}/${n}".clone(),
+                json_text: json.clone(),
+                dir_kind: kinds[i].clone(),
+                filename_label: n[0u64..n.len() - 6u64].clone(),
+                read_error: "".clone(),
+            })
+        }
+    }
+
+    inp.launchctl_list = fixture_text(dir.clone(), "launchctl_list.txt".clone())
+    inp.disabled_gui = fixture_text(dir.clone(), "print_disabled_gui.txt".clone())
+    inp.disabled_system = fixture_text(dir.clone(), "print_disabled_system.txt".clone())
+    inp.ps_text = fixture_text(dir.clone(), "ps.txt".clone())
+    inp.lsof_listen = fixture_text(dir.clone(), "lsof_listen.txt".clone())
+
+    // prints/<label>.txt
+    let (pok, pentries) = list_dir_entries("${dir}/prints".clone())
+    if pok {
+        for n in sort_strs(names_of(pentries.clone())) {
+            if !n.ends_with(".txt") { continue }
+            let label = n[0u64..n.len() - 4u64].clone()
+            inp.prints.insert(label.clone(), fixture_text("${dir}/prints".clone(), n.clone()))
+        }
+    }
+
+    // exists.txt manifest: exactly these paths exist for target checks.
+    let exists_list = fixture_lines(fixture_text(dir.clone(), "exists.txt".clone()))
+    inp.exists = .Some(exists_list)
+
+    // login items (optional refusal fixture: login_error.txt -> denied)
+    if fixture_has(dir.clone(), "login_error.txt".clone()) {
+        inp.login_denied = true
+        let e = fixture_text(dir.clone(), "login_error.txt".clone())
+        inp.notes.push("login items: Apple Events denied — ${e.trim()}".clone())
+    } else {
+        inp.login_items = parse_login_items(fixture_text(dir.clone(), "login_items.txt".clone()))
+    }
+    assemble_startup(inp)
+}
+
+fn plists_of(names: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for n in names { if n.ends_with(".plist") { out.push(n.clone()) } }
+    out
+}

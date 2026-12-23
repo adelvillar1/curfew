@@ -1,0 +1,8 @@
+{
+  "Label": "com.dsh.orphan-script",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/Projects/missing-script.sh"
+  ],
+  "RunAtLoad": true
+}

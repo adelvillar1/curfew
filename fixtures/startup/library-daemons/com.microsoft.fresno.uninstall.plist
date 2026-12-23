@@ -1,0 +1,12 @@
+{
+  "Label": "com.microsoft.fresno.uninstall",
+  "ProgramArguments": [
+    "/Library/Application Support/Microsoft/Defender/uninstall/install_helper",
+    "execute",
+    "--path",
+    "/Library/Application Support/Microsoft/Defender/uninstall/uninstall"
+  ],
+  "WatchPaths": [
+    "/Applications/Microsoft Defender.app"
+  ]
+}

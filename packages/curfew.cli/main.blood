@@ -18,6 +18,8 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]\n")
     err("                  [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]\n")
     err("       curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
+    err("       curfew startup [--json] [--user|--system|--login|--review|--running]\n")
+    err("                     [--fixtures DIR] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -52,6 +54,7 @@ struct Args {
     parents: Vec<str> = []
     once: bool = false
     interval: str = ""
+    startup_filter: str = ""
     ok: bool = true
     rest: Vec<str> = []
 }
@@ -84,6 +87,9 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.summary = true
                 } else if v == "--once" {
                     a.once = true
+                } else if v == "--user" || v == "--system" || v == "--login" || v == "--review" || v == "--running" {
+                    let f = if v == "--user" { "user".clone() } else if v == "--system" { "system".clone() } else if v == "--login" { "login".clone() } else if v == "--review" { "review".clone() } else { "running".clone() }
+                    if a.startup_filter != "" && a.startup_filter != f { a.ok = false } else { a.startup_filter = f.clone() }
                 } else if v == "--interval" {
                     match std.sys.Env.arg(i + 1u64) {
                         .Some(x) => if curfew.scan.is_digits(x.clone()) && x.len() > 0u64 {
@@ -527,6 +533,10 @@ fn run_why(args: Args) -> u8 needs {
 } {
     let modes = (if args.short { 1u64 } else { 0u64 }) + (if args.tree { 1u64 } else { 0u64 })
         + (if args.warnings { 1u64 } else { 0u64 })
+    if args.startup_filter != "" {
+        err("curfew why: startup filter flags (--user/--system/--login/--review/--running) do not apply\n")
+        return 4u8
+    }
     if modes > 1u64 {
         err("curfew why: choose one of --short, --tree, --warnings\n")
         return 4u8
@@ -697,7 +707,7 @@ fn run_all(args: Args) -> u8 needs {
         return 4u8
     }
     if args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.fresh
-        || args.once || args.interval != ""
+        || args.once || args.interval != "" || args.startup_filter != ""
         || args.rest.len() > 0u64 || args.exact || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 {
         err("curfew all: read-only; --dry-run/--yes/--id/--app/--fresh/--exact/--pid/--port/--file/--once/--interval do not apply (--store DIR reads a QA store)\n")
         return 4u8
@@ -766,7 +776,7 @@ fn run_apps(args: Args) -> u8 needs {
         || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.exact
         || args.short || args.tree || args.warnings || args.listening || args.summary
         || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
-        || args.once || args.interval != "" {
+        || args.once || args.interval != "" || args.startup_filter != "" {
         err("curfew apps: usage is curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
         return 4u8
     }
@@ -786,6 +796,44 @@ fn run_apps(args: Args) -> u8 needs {
         for l in curfew.cli.render_apps(doc) { say("${l}\n") }
     }
     if complete { 0u8 } else { 1u8 }
+}
+
+/// `curfew startup [--json] [--user|--system|--login|--review|--running]
+/// [--fixtures DIR] [--store DIR]`: read-only startup inventory (Startup/MCP
+/// plan, N0 — inspect only, no actions, no root, no sfltool). Exit codes:
+/// 0 clean, 1 review items/errors (partial), 2 no matches, 3 login-items
+/// permission refusal, 4 invalid flags, 5 fixture load failure, 6 unregistered
+/// inspect-only labels.
+fn run_startup(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.dry_run || args.yes || args.fresh || args.rest.len() > 0u64 || args.pids.len() > 0u64
+        || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.apps.len() > 0u64
+        || args.ids.len() > 0u64 || args.exact || args.short || args.tree || args.warnings
+        || args.listening || args.summary || args.sources.len() > 0u64 || args.since != ""
+        || args.parents.len() > 0u64 || args.once || args.interval != "" {
+        err("curfew startup: usage is curfew startup [--json] [--user|--system|--login|--review|--running] [--fixtures DIR] [--store DIR]\n")
+        return 4u8
+    }
+    let filter = if args.startup_filter.len() > 0u64 { args.startup_filter.clone() } else { "all".clone() }
+    let cap = if args.use_fixtures {
+        let dir = if args.fixtures.len() > 0u64 { args.fixtures.clone() } else { "fixtures/startup".clone() }
+        let present = try { std.sys.Fs.exists(dir.clone())? } catch { std.sys.IoError { .. } => false }
+        if !present {
+            err("curfew startup: cannot read fixture dir ${dir}\n")
+            return 5u8
+        }
+        curfew.scan.collect_startup_fixture(dir.clone())
+    } else {
+        curfew.scan.collect_startup(args.store.clone())
+    }
+    let doc = curfew.model.startup_doc(cap.clone(), filter.clone())
+    if args.json {
+        say("${std.json.encode(doc)}\n")
+    } else {
+        for l in curfew.cli.render_startup(doc.clone()) { say("${l}\n") }
+    }
+    curfew.model.startup_exit_code(doc, cap.login_denied)
 }
 
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
@@ -844,17 +892,20 @@ pub fn main() -> u8 needs {
     if args.verb == "apps" {
         return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_apps(args) }
     }
+    if args.verb == "startup" {
+        return run_startup(args)
+    }
     let is_scan = args.verb == "scan"
     let is_sweep = args.verb == "sweep"
     if !is_scan && !is_sweep {
         usage()
         return 4u8
     }
-    if is_scan && (args.once || args.interval != "" || args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
+    if is_scan && (args.once || args.interval != "" || args.dry_run || args.yes || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.rest.len() > 0u64 || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64 || args.startup_filter != "") {
         usage()
         return 4u8
     }
-    if is_sweep && (args.once || args.interval != "" || args.rest.len() > 0u64 || (args.dry_run && args.yes) || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64) {
+    if is_sweep && (args.once || args.interval != "" || args.rest.len() > 0u64 || (args.dry_run && args.yes) || args.exact || args.short || args.tree || args.warnings || args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.listening || args.summary || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64 || args.startup_filter != "") {
         usage()
         return 4u8
     }

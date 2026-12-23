@@ -1,0 +1,5 @@
+host=curfew-fixture-mac
+home=/Users/owner
+uid=501
+captured_at=1797940800
+apple_hidden=42

@@ -1,0 +1,5 @@
+{
+  "Label": "com.example.missing-program",
+  "Program": "/Users/owner/bin/nope",
+  "RunAtLoad": true
+}

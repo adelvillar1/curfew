@@ -1,0 +1,5 @@
+
+	disabled services = {
+		"com.example.admin-disabled" => disabled
+		"com.google.GoogleUpdater.wake.system" => enabled
+	}

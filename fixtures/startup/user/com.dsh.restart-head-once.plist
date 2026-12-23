@@ -1,0 +1,10 @@
+{
+  "Label": "com.dsh.restart-head-once",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/tmp/dsh-restart-head-once.sh"
+  ],
+  "RunAtLoad": true,
+  "StandardOutPath": "/tmp/dsh-restart.log",
+  "StandardErrorPath": "/tmp/dsh-restart.log"
+}

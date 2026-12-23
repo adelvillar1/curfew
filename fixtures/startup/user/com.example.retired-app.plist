@@ -1,0 +1,7 @@
+{
+  "Label": "com.example.retired-app",
+  "ProgramArguments": [
+    "/Users/owner/Applications/Curfew-legacy-0.2.1.app/Contents/MacOS/Curfew"
+  ],
+  "RunAtLoad": true
+}

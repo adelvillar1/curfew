@@ -1,0 +1,12 @@
+{
+  "Label": "local.calendar-weekday",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "StartCalendarInterval": {
+    "Weekday": 1,
+    "Hour": 9,
+    "Minute": 0
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "Label": "dev.curfew.self",
+  "ProgramArguments": [
+    "/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew",
+    "--menubar"
+  ],
+  "RunAtLoad": true
+}

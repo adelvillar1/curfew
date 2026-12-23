@@ -1,0 +1,840 @@
+/// Startup items & launchd model (Startup/MCP plan, milestones N0):
+/// pure rules over measured facts. The collector (`curfew.scan.startup`) only
+/// observes; every verdict, state, trigger label and redaction rule lives here.
+///
+/// Verdict precedence (first match wins, plan Scope A):
+///   Protected (Apple / Hermes / Curfew v2 self)
+///   → Retired app (plist/label from a retired app or legacy version)
+///   → Restart loop (last exit != 0 and runs >= 3)
+///   → Orphaned (program or interpreter script target missing)
+///   → Admin required (/Library third-party)
+///   → Disabled (Disabled flag or launchctl disabled)
+///   → App-managed (current app / vendor / harness owned)
+///   → Normal
+/// No model calls, no network, no root: closed-set rules over measured fields.
+namespace curfew.model
+
+// ---- verdicts (display strings are the JSON contract) ----
+pub const SV_PROTECTED: str = "Protected"
+pub const SV_RETIRED: str = "Retired app"
+pub const SV_RESTART_LOOP: str = "Restart loop"
+pub const SV_ORPHANED: str = "Orphaned"
+pub const SV_ADMIN: str = "Admin required"
+pub const SV_DISABLED: str = "Disabled"
+pub const SV_APP_MANAGED: str = "App-managed"
+pub const SV_NORMAL: str = "Normal"
+
+/// The one documented flag the legacy Curfew 0.2.1 LaunchAgent occupies, and
+/// the current v2 bundle id (v2 does not use any LaunchAgent label).
+pub const LEGACY_CURFEW_LABEL: str = "com.adelvillar1.curfew-menubar"
+pub const CURFEW_V2_BUNDLE_ID: str = "dev.curfew.app"
+pub const BTM_SETTINGS_URL: str = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+pub const BTM_REASON: str = "Background Items list unavailable: /usr/bin/sfltool dumpbtm hung >20 s on this host and is never invoked; open System Settings → General → Login Items"
+
+/// Measured startup item facts (collector output, no verdicts).
+/// `program_ok` / `script_ok` are existence checks the collector performed;
+/// `.None` existence means "not checked / not reported" and never counts as
+/// missing (login items without a reported path).
+pub struct StartupFact {
+    kind: str = ""              // agent | daemon | login_item | unregistered
+    scope: str = ""             // user | system | login | apple
+    plist_path: str = ""
+    label: str = ""
+    name: str = ""              // login item name (also label for login items)
+    program: str = ""           // executable (Program or ProgramArguments[0])
+    args: Vec<str> = []         // argv after the executable (raw; redacted on display)
+    script_target: str = ""     // interpreter script path that must exist ("" = inline/none)
+    program_exists: bool = true // false = verified missing (or no program at all)
+    script_exists: bool = true  // false = verified missing script target
+    loaded: bool = false
+    pid: Option<u32> = .None
+    disabled: bool = false
+    disabled_source: str = ""   // "plist" | "launchctl" | ""
+    last_exit: Option<i64> = .None
+    runs: Option<u64> = .None
+    run_at_load: bool = false
+    keep_alive: bool = false
+    interval: u64 = 0
+    calendar: str = ""
+    watch_paths: bool = false
+    queue_dirs: bool = false
+    mach_services: bool = false
+    sockets: bool = false
+    login_item: bool = false
+    login_path_reported: bool = false
+    owner: str = ""
+    bundle_ids: Vec<str> = []
+    owner_app: str = ""
+    plist_empty: bool = false
+    plist_parse_error: bool = false
+    holding_pids: Vec<u32> = []
+    holding_rss_bytes: u64 = 0
+    holding_ports: Vec<u16> = []
+    notes: Vec<str> = []        // measured notes (collector facts)
+}
+
+@derive(std.Json)
+pub struct StartupHolding {
+    @std.Json(rename: "Processes")
+    processes: Vec<u32>
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64
+    @std.Json(rename: "Ports")
+    ports: Vec<u16>
+}
+
+@derive(std.Json)
+pub struct StartupItem {
+    @std.Json(rename: "Kind")
+    kind: str
+    @std.Json(rename: "Scope")
+    scope: str
+    @std.Json(rename: "PlistPath")
+    plist_path: str
+    @std.Json(rename: "Label")
+    label: str
+    @std.Json(rename: "Name")
+    name: str
+    @std.Json(rename: "Program")
+    program: str
+    @std.Json(rename: "Args")
+    args: Vec<str>
+    @std.Json(rename: "Trigger")
+    trigger: str
+    @std.Json(rename: "State")
+    state: str
+    @std.Json(rename: "Loaded")
+    loaded: bool
+    @std.Json(rename: "Running")
+    running: bool
+    @std.Json(rename: "PID")
+    pid: Option<u32>
+    @std.Json(rename: "RSSBytes")
+    rss_bytes: u64
+    @std.Json(rename: "Runs")
+    runs: Option<u64>
+    @std.Json(rename: "LastExit")
+    last_exit: Option<i64>
+    @std.Json(rename: "Disabled")
+    disabled: bool
+    @std.Json(rename: "Owner")
+    owner: str
+    @std.Json(rename: "OwnerApp")
+    owner_app: str
+    @std.Json(rename: "BundleIDs")
+    bundle_ids: Vec<str>
+    @std.Json(rename: "Holding")
+    holding: StartupHolding
+    @std.Json(rename: "Verdict")
+    verdict: str
+    @std.Json(rename: "Rule")
+    rule: str
+    @std.Json(rename: "Review")
+    review: bool
+    @std.Json(rename: "InspectOnly")
+    inspect_only: bool
+    @std.Json(rename: "Warning")
+    warning: str
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct StartupCounts {
+    /// `~/Library/LaunchAgents` directory entries (plists + stray files/dirs)
+    @std.Json(rename: "User")
+    user: u64 = 0
+    @std.Json(rename: "UserPlists")
+    user_plists: u64 = 0
+    @std.Json(rename: "UserStray")
+    user_stray: u64 = 0
+    /// `/Library/LaunchAgents` directory entries
+    @std.Json(rename: "SystemAgents")
+    system_agents: u64 = 0
+    @std.Json(rename: "SystemAgentsStray")
+    system_agents_stray: u64 = 0
+    /// `/Library/LaunchDaemons` directory entries
+    @std.Json(rename: "SystemDaemons")
+    system_daemons: u64 = 0
+    @std.Json(rename: "SystemDaemonsStray")
+    system_daemons_stray: u64 = 0
+    @std.Json(rename: "Login")
+    login: u64 = 0
+    @std.Json(rename: "Unregistered")
+    unregistered: u64 = 0
+    /// `/System/Library/LaunchAgents` + `/System/Library/LaunchDaemons` plists
+    /// (protected, counted only — never in the inventory)
+    @std.Json(rename: "AppleHidden")
+    apple_hidden: u64 = 0
+    /// every inventory item before filtering (plists + login + unregistered)
+    @std.Json(rename: "Total")
+    total: u64 = 0
+}
+
+@derive(std.Json)
+pub struct StartupSummary {
+    @std.Json(rename: "Protected")
+    protected: u64 = 0
+    @std.Json(rename: "RetiredApp")
+    retired_app: u64 = 0
+    @std.Json(rename: "RestartLoop")
+    restart_loop: u64 = 0
+    @std.Json(rename: "Orphaned")
+    orphaned: u64 = 0
+    @std.Json(rename: "AdminRequired")
+    admin_required: u64 = 0
+    @std.Json(rename: "Disabled")
+    disabled: u64 = 0
+    @std.Json(rename: "AppManaged")
+    app_managed: u64 = 0
+    @std.Json(rename: "Normal")
+    normal: u64 = 0
+    @std.Json(rename: "Total")
+    total: u64 = 0
+}
+
+@derive(std.Json)
+pub struct StartupBTM {
+    @std.Json(rename: "Available")
+    available: bool
+    @std.Json(rename: "Reason")
+    reason: str
+    @std.Json(rename: "SettingsURL")
+    settings_url: str
+}
+
+@derive(std.Json)
+pub struct StartupDoc {
+    @std.Json(rename: "CapturedAt")
+    captured_at: u64
+    @std.Json(rename: "Hostname")
+    hostname: str
+    @std.Json(rename: "Version")
+    version: str
+    @std.Json(rename: "Home")
+    home: str
+    @std.Json(rename: "UID")
+    uid: u32
+    @std.Json(rename: "Filter")
+    filter: str
+    @std.Json(rename: "Count")
+    count: u64
+    @std.Json(rename: "Counts")
+    counts: StartupCounts
+    @std.Json(rename: "Summary")
+    summary: StartupSummary
+    @std.Json(rename: "Items")
+    items: Vec<StartupItem>
+    @std.Json(rename: "BTM")
+    btm: StartupBTM
+    @std.Json(rename: "Errors")
+    errors: Vec<str>
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+/// What the collector hands to the model: measured facts + counts + errors.
+pub struct StartupCapture {
+    facts: Vec<StartupFact> = []
+    counts: StartupCounts = StartupCounts {}
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+    login_denied: bool = false
+    captured_at: u64 = 0
+    hostname: str = ""
+    home: str = ""
+    uid: u32 = 501
+}
+
+// ---- program / script target resolution ----
+
+fn is_shell_name(base: str) -> bool {
+    base == "bash" || base == "sh" || base == "zsh" || base == "dash" || base == "ksh"
+}
+
+/// True when `a` looks like an absolute path with no shell metacharacters or
+/// whitespace (a `zsh -lc /path/to/script.sh` command that is just the script).
+fn is_plain_abs_path(a: str) -> bool {
+    let t = a.trim()
+    if !t.starts_with("/") || t.len() < 2u64 { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 59u8 || b == 38u8 || b == 124u8 || b == 62u8 || b == 60u8 || b == 34u8 || b == 39u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Script path an interpreter invocation must be able to open, or "" when the
+/// program is not an interpreter or runs inline code (`-e`, `-c`, `-m`).
+/// This is how `com.dsh.restart-head-once` (`/bin/bash <missing script>`) is
+/// caught even though `/bin/bash` exists.
+pub fn startup_script_target(program: str, args: Vec<str>) -> str {
+    if program.len() == 0u64 { return "".clone() }
+    let base = basename(program.clone())
+    let shell = is_shell_name(base.clone())
+    let osa = base == "osascript"
+    let node = base == "node" || base == "nodejs"
+    let py = base == "python" || base == "python3" || base.starts_with("python3.") || base.starts_with("python2.")
+    if !shell && !osa && !node && !py { return "".clone() }
+    let n = args.len()
+    let mut_i = 0u64
+    loop {
+        if mut_i >= n { break }
+        let a = args[mut_i].clone()
+        if a.len() == 0u64 { mut_i = mut_i + 1u64; continue }
+        // inline command / eval switches
+        if shell && (a == "-c" || a == "-lc" || a == "-ec" || a == "-xec" || a == "-cxe") {
+            if mut_i + 1u64 < n {
+                let cmd = args[mut_i + 1u64].clone()
+                if is_plain_abs_path(cmd.clone()) { return cmd }
+            }
+            return "".clone()
+        }
+        if shell && a.starts_with("-") && a.contains("c") {
+            // combined short flags with -c, e.g. `-lc`, `-elc`
+            if mut_i + 1u64 < n {
+                let cmd = args[mut_i + 1u64].clone()
+                if is_plain_abs_path(cmd.clone()) { return cmd }
+            }
+            return "".clone()
+        }
+        if shell {
+            if a.starts_with("-") { mut_i = mut_i + 1u64; continue }
+            return a
+        }
+        if osa {
+            if a == "-e" { return "".clone() }
+            if a == "-l" || a == "-s" {
+                if a == "-l" && mut_i + 1u64 < n && args[mut_i + 1u64] == "JavaScript" && mut_i + 2u64 < n && args[mut_i + 2u64] == "-e" {
+                    return "".clone()
+                }
+                mut_i = mut_i + 2u64
+                continue
+            }
+            if a.starts_with("-") { mut_i = mut_i + 1u64; continue }
+            return a
+        }
+        if node {
+            if a == "-e" || a == "--eval" || a == "-p" || a == "--print" { return "".clone() }
+            if a == "-r" || a == "--require" || a == "--import" {
+                mut_i = mut_i + 2u64
+                continue
+            }
+            if a.starts_with("-") { mut_i = mut_i + 1u64; continue }
+            return a
+        }
+        if py {
+            if a == "-c" { return "".clone() }
+            if a == "-m" { return "".clone() }
+            if a == "-W" || a == "-X" {
+                mut_i = mut_i + 2u64
+                continue
+            }
+            if a.starts_with("-") { mut_i = mut_i + 1u64; continue }
+            return a
+        }
+        mut_i = mut_i + 1u64
+    }
+    "".clone()
+}
+
+// ---- secret-safe argument display ----
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Case-insensitive ASCII substring test against a lowercase needle.
+fn contains_ci(s: str, lower_needle: str) -> bool {
+    let n = lower_needle.len()
+    if n == 0u64 || s.len() < n { return false }
+    for i in 0..s.len() - n + 1u64 {
+        let hit = true
+        for j in 0..n {
+            if ascii_lower(s.byte(i + j)) != lower_needle.byte(j) {
+                hit = false
+                break
+            }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+fn has_secret_word(s: str) -> bool {
+    for w in ["token".clone(), "secret".clone(), "password".clone(), "passwd".clone(), "api_key".clone(), "apikey".clone(), "api-key".clone(), "auth".clone(), "cookie".clone(), "credential".clone(), "bearer".clone()] {
+        if contains_ci(s.clone(), w.clone()) { return true }
+    }
+    false
+}
+
+fn simple_key(key: str) -> bool {
+    if key.len() == 0u64 || key.len() > 64u64 { return false }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Display redaction for one argv entry: env-like `KEY=value` with a secret
+/// word in the key becomes `KEY=***`; any other secret-bearing or oversized
+/// argument becomes `…(redacted N bytes)`. EnvironmentVariables are never read.
+pub fn startup_redact_arg(arg: str) -> str {
+    let raw = arg.trim()
+    if raw.len() == 0u64 { return "".clone() }
+    let secret = has_secret_word(raw.clone())
+    let eq = 0u64
+    let has_eq = false
+    for i in 0..raw.len() {
+        if raw.byte(i) == 61u8 { eq = i; has_eq = true; break }
+    }
+    if has_eq && eq > 0u64 {
+        let key = raw[0u64..eq].clone()
+        if secret && simple_key(key.clone()) {
+            return "${key}=***".clone()
+        }
+    }
+    if secret {
+        return "…(redacted ${raw.len()} bytes)".clone()
+    }
+    if raw.len() > 120u64 {
+        let cut = std.text.floor_char_boundary(raw.clone(), 64u64)
+        return "${raw[0u64..cut]}…(${raw.len()} bytes redacted)".clone()
+    }
+    raw.clone()
+}
+
+// ---- owner / vendor ----
+
+fn owner_from_label(label: str) -> str {
+    if label.starts_with("com.apple.") || label.starts_with("application.com.apple.") { return "apple".clone() }
+    if label.starts_with("ai.hermes.") || label.starts_with("com.nousresearch.hermes") || label.starts_with("application.com.nousresearch.hermes") { return "hermes".clone() }
+    if label.starts_with("dev.curfew.") || label == "dev.curfew.app" { return "curfew".clone() }
+    if label.starts_with("com.adelvillar1.curfew") { return "curfew".clone() }
+    if label.starts_with("com.dsh.") || label.starts_with("dev.dsh.") || label.starts_with("com.deepseek.dsh") { return "dsh".clone() }
+    if label.starts_with("com.google.") || label.starts_with("com.google.GoogleUpdater") { return "google".clone() }
+    if label.starts_with("com.microsoft.") || label.starts_with("application.com.microsoft.") { return "microsoft".clone() }
+    if label.starts_with("us.zoom.") { return "zoom".clone() }
+    if label.starts_with("dev.kiri.") { return "kiri".clone() }
+    if label.starts_with("so.stencil.tern.") || label.starts_with("application.so.stencil.tern.") { return "tern".clone() }
+    if label.starts_with("ai.perplexity.") { return "perplexity".clone() }
+    if label.starts_with("com.opencodex.") { return "opencodex".clone() }
+    if label.starts_with("com.workbuddy.") { return "workbuddy".clone() }
+    if label.starts_with("com.opera.") || label.starts_with("application.com.operasoftware.") { return "opera".clone() }
+    if label.starts_with("com.ollama.") { return "ollama".clone() }
+    if label.starts_with("dev.zcode.") { return "zcode".clone() }
+    if label.starts_with("homebrew.mxcl.") || label.starts_with("sh.brew.") || label.starts_with("sh.jobhound.") || label.starts_with("sh.riderscout.") || label.starts_with("com.github.") { return "homebrew".clone() }
+    if label.starts_with("com.fleet.") || label.starts_with("local.fleet-") { return "fleet".clone() }
+    if label.starts_with("com.cruisingintelligence.") { return "cruisingintelligence".clone() }
+    if label.starts_with("com.alejandrodelvillar.") || label.starts_with("com.adelvillar1.") || label.starts_with("com.second-brain.") { return "custom".clone() }
+    if label.starts_with("local.") { return "local".clone() }
+    if label.starts_with("application.") { return "app-scoped".clone() }
+    "".clone()
+}
+
+fn owner_from_bundles(bundles: Vec<str>) -> str {
+    for b in bundles {
+        let o = owner_from_label(b.clone())
+        if o != "" && o != "custom" && o != "local" && o != "app-scoped" { return o }
+    }
+    "".clone()
+}
+
+/// App bundle path when the program lives inside an installed `.app`/`.xpc`
+/// bundle (`.../Foo.app/Contents/...` or the bundle path itself), else "".
+pub fn app_bundle_of(path: str) -> str {
+    if path.len() == 0u64 { return "".clone() }
+    let marks = [".app/".clone(), ".xpc/".clone()]
+    for m in marks {
+        let at = try { std.text.find(path.clone(), m.clone())? } catch { NotFound { .. } => 0u64 }
+        if at > 0u64 {
+            let end = at + m.len() - 1u64
+            return path[0u64..end].clone()
+        }
+    }
+    // A login item whose path is the bundle itself (`/Applications/Foo.app`).
+    if path.ends_with(".app") || path.ends_with(".xpc") { return path.clone() }
+    "".clone()
+}
+
+/// Owner key resolution: label prefix first, then associated bundle ids, then
+/// the `.app` bundle the program lives in.
+pub fn startup_owner(label: str, program: str, bundles: Vec<str>) -> str {
+    let o = owner_from_label(label.clone())
+    if o != "" && o != "custom" && o != "local" && o != "app-scoped" { return o }
+    let bl = owner_from_bundles(bundles.clone())
+    if bl != "" { return bl }
+    let app = app_bundle_of(program.clone())
+    if app.len() > 0u64 {
+        let base = basename(app.clone())
+        let stem = if base.ends_with(".app") || base.ends_with(".xpc") { base[0u64..base.len() - 4u64].clone() } else { base.clone() }
+        if contains_ci(stem.clone(), "hermes".clone()) { return "hermes".clone() }
+        if contains_ci(stem.clone(), "curfew".clone()) { return "curfew".clone() }
+        if contains_ci(stem.clone(), "google".clone()) { return "google".clone() }
+        if contains_ci(stem.clone(), "microsoft".clone()) || contains_ci(stem.clone(), "onedrive".clone()) || contains_ci(stem.clone(), "defender".clone()) { return "microsoft".clone() }
+        if contains_ci(stem.clone(), "zoom".clone()) { return "zoom".clone() }
+        if contains_ci(stem.clone(), "kiri".clone()) { return "kiri".clone() }
+        if contains_ci(stem.clone(), "tern".clone()) { return "tern".clone() }
+        if contains_ci(stem.clone(), "perplexity".clone()) { return "perplexity".clone() }
+        if contains_ci(stem.clone(), "opera".clone()) { return "opera".clone() }
+        if contains_ci(stem.clone(), "ollama".clone()) { return "ollama".clone() }
+        if contains_ci(stem.clone(), "zcode".clone()) { return "zcode".clone() }
+        if contains_ci(stem.clone(), "opencodex".clone()) { return "opencodex".clone() }
+        if contains_ci(stem.clone(), "workbuddy".clone()) { return "workbuddy".clone() }
+        if contains_ci(stem.clone(), "dsh".clone()) { return "dsh".clone() }
+        return "".clone()
+    }
+    o
+}
+
+// ---- classification rules ----
+
+pub fn startup_is_apple(f: StartupFact) -> bool {
+    f.scope == "apple" || f.plist_path.starts_with("/System/Library/")
+        || f.label.starts_with("com.apple.") || f.label.starts_with("application.com.apple.")
+        || f.owner == "apple"
+}
+
+pub fn startup_is_hermes(f: StartupFact) -> bool {
+    f.owner == "hermes" || f.label.starts_with("ai.hermes.") || f.label.starts_with("com.nousresearch.hermes")
+        || f.label.starts_with("application.com.nousresearch.hermes")
+        || f.program.contains("/.hermes/") || f.program.contains("Hermes Agent.app")
+}
+
+/// Curfew v2 self: the current app's labels only (`dev.curfew.*`). The legacy
+/// `com.adelvillar1.curfew-menubar` plist points at the installed v2 binary but
+/// is a retired 0.2.1 label — it is Retired app, not Protected self, and a
+/// retired `Curfew-legacy-*.app` path is Retired app too. Matching on the
+/// program path here would misclassify both as Protected.
+pub fn startup_is_curfew_self(f: StartupFact) -> bool {
+    f.label.starts_with("dev.curfew.") || f.label == CURFEW_V2_BUNDLE_ID
+}
+
+pub fn startup_is_retired(f: StartupFact) -> bool {
+    if f.label == LEGACY_CURFEW_LABEL || f.label.starts_with("com.adelvillar1.curfew") { return true }
+    if f.program.contains("Curfew-legacy") || f.program.contains(".app.previous-") || f.program.contains("Curfew-prev.app") { return true }
+    if f.owner_app.contains("Curfew-legacy") || f.owner_app.contains(".app.previous-") { return true }
+    false
+}
+
+/// App-managed: current app / vendor / harness owned (running under an app
+/// bundle, a known harness owner, an app-scoped `application.*` label, or a
+/// login item that resolves to an installed app).
+pub fn startup_is_app_managed(f: StartupFact) -> bool {
+    if f.kind == "login_item" {
+        if f.owner_app.len() > 0u64 { return true }
+        if f.program.contains(".app/") || f.program.contains(".xpc/") { return true }
+        return false
+    }
+    if f.kind == "unregistered" && f.label.starts_with("application.") { return true }
+    if f.owner_app.len() > 0u64 { return true }
+    if f.program.contains(".app/") || f.program.contains(".xpc/") { return true }
+    f.owner == "dsh" || f.owner == "kiri" || f.owner == "tern" || f.owner == "perplexity"
+        || f.owner == "opencodex" || f.owner == "hermes" || f.owner == "curfew"
+        || f.owner == "google" || f.owner == "microsoft" || f.owner == "zoom"
+        || f.owner == "opera" || f.owner == "ollama" || f.owner == "zcode"
+}
+
+/// Program + interpreter script target both resolvable. Unknown targets
+/// (unregistered labels, login items with no reported path, unparseable
+/// plists) count as not-missing: only verified absence marks Orphaned.
+pub fn startup_target_ok(f: StartupFact) -> bool {
+    if f.plist_parse_error { return true }
+    if f.kind == "unregistered" { return true }
+    if f.kind == "login_item" && f.program.len() == 0u64 { return true }
+    if f.program.len() == 0u64 { return false }
+    f.program_exists && (f.script_target.len() == 0u64 || f.script_exists)
+}
+
+pub struct StartupVerdict {
+    verdict: str = ""
+    rule: str = ""
+}
+
+pub fn startup_verdict(f: StartupFact) -> StartupVerdict {
+    if startup_is_apple(f.clone()) { return StartupVerdict { verdict: SV_PROTECTED.clone(), rule: "startup.protected_apple".clone() } }
+    if startup_is_hermes(f.clone()) { return StartupVerdict { verdict: SV_PROTECTED.clone(), rule: "startup.protected_hermes".clone() } }
+    if startup_is_curfew_self(f.clone()) { return StartupVerdict { verdict: SV_PROTECTED.clone(), rule: "startup.protected_curfew".clone() } }
+    if startup_is_retired(f.clone()) { return StartupVerdict { verdict: SV_RETIRED.clone(), rule: "startup.retired_app".clone() } }
+    let exited_nonzero = match f.last_exit { .Some(e) => e != 0i64, .None => false }
+    let runs_n = match f.runs { .Some(r) => r, .None => 0u64 }
+    if exited_nonzero && runs_n >= 3u64 { return StartupVerdict { verdict: SV_RESTART_LOOP.clone(), rule: "startup.restart_loop".clone() } }
+    if !startup_target_ok(f.clone()) { return StartupVerdict { verdict: SV_ORPHANED.clone(), rule: "startup.orphaned".clone() } }
+    if f.scope == "system" { return StartupVerdict { verdict: SV_ADMIN.clone(), rule: "startup.admin_required".clone() } }
+    if f.disabled { return StartupVerdict { verdict: SV_DISABLED.clone(), rule: "startup.disabled".clone() } }
+    if startup_is_app_managed(f.clone()) { return StartupVerdict { verdict: SV_APP_MANAGED.clone(), rule: "startup.app_managed".clone() } }
+    StartupVerdict { verdict: SV_NORMAL.clone(), rule: "startup.normal".clone() }
+}
+
+pub fn startup_is_review(v: str) -> bool {
+    v == SV_RETIRED || v == SV_RESTART_LOOP || v == SV_ORPHANED
+}
+
+pub fn startup_state(f: StartupFact) -> str {
+    let running = match f.pid { .Some(p) => p > 0u32, .None => false }
+    if running { return "running".clone() }
+    if f.disabled { return "disabled".clone() }
+    if !startup_target_ok(f.clone()) { return "missing program".clone() }
+    if f.kind == "login_item" { return "login item".clone() }
+    if f.loaded { return "loaded idle".clone() }
+    "unloaded".clone()
+}
+
+pub fn startup_trigger(f: StartupFact) -> str {
+    if f.login_item { return "Login item".clone() }
+    if f.kind == "unregistered" { return "loaded label (no plist)".clone() }
+    let out = "".clone()
+    if f.run_at_load { out = "RunAtLoad".clone() }
+    if f.keep_alive {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}KeepAlive".clone()
+    }
+    if f.interval > 0u64 {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}StartInterval ${f.interval}s".clone()
+    }
+    if f.calendar.len() > 0u64 {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}StartCalendarInterval ${f.calendar}".clone()
+    }
+    if f.watch_paths {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}WatchPaths".clone()
+    }
+    if f.queue_dirs {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}QueueDirectories".clone()
+    }
+    if f.mach_services {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}MachServices".clone()
+    }
+    if f.sockets {
+        if out.len() > 0u64 { out = "${out} · ".clone() }
+        out = "${out}Sockets".clone()
+    }
+    if out.len() == 0u64 { return "None (on demand)".clone() }
+    out
+}
+
+fn redact_args(args: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for a in args { out.push(startup_redact_arg(a.clone())) }
+    out
+}
+
+fn legacy_curfew_warning(f: StartupFact) -> str {
+    if f.label != LEGACY_CURFEW_LABEL { return "".clone() }
+    let run_txt = match f.pid {
+        .Some(p) => if p > 0u32 { "running pid ${p}".clone() } else { "not running".clone() },
+        .None => "not running".clone(),
+    }
+    "legacy 0.2.1 label; this plist now points at the installed Curfew.app with --background; v2 does not use it; ${run_txt}.".clone()
+}
+
+/// Classify one measured fact into the JSON item (verdict, state, notes).
+pub fn startup_classify(f: StartupFact) -> StartupItem {
+    let v = startup_verdict(f.clone())
+    let running = match f.pid { .Some(p) => p > 0u32, .None => false }
+    let review = startup_is_review(v.verdict.clone())
+    let inspect_only = v.verdict == SV_PROTECTED || v.verdict == SV_ADMIN || f.kind == "unregistered" || f.scope == "apple"
+    let notes = Vec.new<str>()
+    for n in f.notes.clone() { notes.push(sanitize_text(n.clone())) }
+    if f.plist_empty { notes.push("empty plist dictionary (placeholder: no Label/Program) — no runnable target".clone()) }
+    if f.plist_parse_error { notes.push("plist could not be parsed (plutil failed) — facts limited to filename label".clone()) }
+    if f.kind == "unregistered" { notes.push("loaded launchd label with no plist in the scanned dirs — inspect only".clone()) }
+    if v.verdict == SV_ADMIN { notes.push("/Library job — Admin required (visible; Curfew never uses root)".clone()) }
+    if f.disabled {
+        if f.disabled_source == "launchctl" { notes.push("disabled via launchctl print-disabled".clone()) }
+        else if f.disabled_source == "plist" { notes.push("Disabled flag set in plist".clone()) }
+    }
+    if f.kind == "login_item" && !f.login_path_reported && f.program.len() == 0u64 { notes.push("path not reported by System Events".clone()) }
+    if f.kind == "login_item" && f.program.len() > 0u64 && f.owner_app.len() > 0u64 { notes.push("resolved app: ${f.owner_app.clone()}".clone()) }
+    if !f.program_exists && f.program.len() > 0u64 { notes.push("program missing: ${f.program.clone()}".clone()) }
+    if !f.script_exists && f.script_target.len() > 0u64 { notes.push("interpreter script target missing: ${f.script_target.clone()}".clone()) }
+    if f.program.len() == 0u64 && !f.plist_empty && !f.plist_parse_error && f.kind != "login_item" && f.kind != "unregistered" {
+        notes.push("no Program or ProgramArguments in plist".clone())
+    }
+    if f.scope == "apple" { notes.push("Apple job — protected, never actionable".clone()) }
+    if v.verdict == SV_PROTECTED && !f.plist_path.starts_with("/System/Library/") && f.scope != "apple" {
+        notes.push("protected: ${v.rule.clone()}".clone())
+    }
+    let warning = sanitize_text(legacy_curfew_warning(f.clone()))
+    let trigger = startup_trigger(f.clone())
+    let state = startup_state(f.clone())
+    let display_name = if f.name.len() > 0u64 { f.name.clone() } else { f.label.clone() }
+    let prog = sanitize_text(f.program.clone())
+    let label = sanitize_text(if f.label.len() > 0u64 { f.label.clone() } else { display_name.clone() })
+    StartupItem {
+        kind: sanitize_text(f.kind.clone()),
+        scope: sanitize_text(f.scope.clone()),
+        plist_path: sanitize_text(f.plist_path.clone()),
+        label: label.clone(),
+        name: sanitize_text(display_name.clone()),
+        program: prog.clone(),
+        args: redact_args(f.args.clone()),
+        trigger: sanitize_text(trigger.clone()),
+        state: state.clone(),
+        loaded: f.loaded,
+        running,
+        pid: f.pid,
+        rss_bytes: f.holding_rss_bytes,
+        runs: f.runs,
+        last_exit: f.last_exit,
+        disabled: f.disabled,
+        owner: sanitize_text(f.owner.clone()),
+        owner_app: sanitize_text(f.owner_app.clone()),
+        bundle_ids: f.bundle_ids.clone(),
+        holding: StartupHolding {
+            processes: f.holding_pids.clone(),
+            rss_bytes: f.holding_rss_bytes,
+            ports: f.holding_ports.clone(),
+        },
+        verdict: v.verdict.clone(),
+        rule: v.rule.clone(),
+        review,
+        inspect_only,
+        warning,
+        notes,
+    }
+}
+
+fn scope_rank(s: str) -> u64 {
+    if s == "user" { return 0u64 }
+    if s == "system" { return 1u64 }
+    if s == "login" { return 2u64 }
+    if s == "apple" { return 3u64 }
+    4u64
+}
+
+fn kind_rank(k: str) -> u64 {
+    if k == "agent" { return 0u64 }
+    if k == "daemon" { return 1u64 }
+    if k == "login_item" { return 2u64 }
+    if k == "unregistered" { return 3u64 }
+    4u64
+}
+
+fn item_before(a: StartupItem, b: StartupItem) -> bool {
+    let sa = scope_rank(a.scope.clone())
+    let sb = scope_rank(b.scope.clone())
+    if sa != sb { return sa < sb }
+    let ka = kind_rank(a.kind.clone())
+    let kb = kind_rank(b.kind.clone())
+    if ka != kb { return ka < kb }
+    std.text.cmp(a.label.clone(), b.label.clone()) is .Less
+}
+
+/// Deterministic item order: scope (user, system, login), kind (agent,
+/// daemon, login_item, unregistered), label. Selection sort (N ≈ 80).
+pub fn startup_sort_items(items: Vec<StartupItem>) -> Vec<StartupItem> {
+    let out = Vec.new<StartupItem>()
+    let taken = Vec.new<u64>()
+    loop (n: u64 = 0u64) {
+        if n >= items.len() { break }
+        let best = 0u64
+        let have = false
+        for i in 0..items.len() {
+            if taken.contains(i) { continue }
+            if !have {
+                best = i
+                have = true
+            } else if item_before(items[i].clone(), items[best].clone()) {
+                best = i
+            }
+        }
+        if !have { break }
+        taken.push(best)
+        out.push(items[best].clone())
+        continue(n + 1u64)
+    }
+    out
+}
+
+/// Filter names are a closed set; "" is invalid (never match-all).
+pub fn parse_startup_filter(raw: str) -> str {
+    let t = raw.trim()
+    if t == "" || t == "all" { return "all".clone() }
+    if t == "user" || t == "system" || t == "login" || t == "review" || t == "running" { return t.clone() }
+    "".clone()
+}
+
+pub fn startup_item_matches(it: StartupItem, filter: str) -> bool {
+    if filter == "" || filter == "all" { return true }
+    if filter == "user" { return it.scope == "user" && it.kind == "agent" }
+    if filter == "system" { return it.scope == "system" }
+    if filter == "login" { return it.kind == "login_item" }
+    if filter == "review" { return it.review }
+    if filter == "running" { return it.running }
+    false
+}
+
+pub fn startup_summary(items: Vec<StartupItem>) -> StartupSummary {
+    let s = StartupSummary {}
+    for it in items {
+        s.total += 1u64
+        if it.verdict == SV_PROTECTED { s.protected += 1u64 }
+        else if it.verdict == SV_RETIRED { s.retired_app += 1u64 }
+        else if it.verdict == SV_RESTART_LOOP { s.restart_loop += 1u64 }
+        else if it.verdict == SV_ORPHANED { s.orphaned += 1u64 }
+        else if it.verdict == SV_ADMIN { s.admin_required += 1u64 }
+        else if it.verdict == SV_DISABLED { s.disabled += 1u64 }
+        else if it.verdict == SV_APP_MANAGED { s.app_managed += 1u64 }
+        else if it.verdict == SV_NORMAL { s.normal += 1u64 }
+    }
+    s
+}
+
+pub fn startup_btm() -> StartupBTM {
+    StartupBTM { available: false, reason: BTM_REASON.clone(), settings_url: BTM_SETTINGS_URL.clone() }
+}
+
+/// Final JSON document: counts are the whole capture; Items/Summary/Count are
+/// the selected filter. Items are sorted deterministically.
+pub fn startup_doc(cap: StartupCapture, filter: str) -> StartupDoc {
+    let all = Vec.new<StartupItem>()
+    for f in cap.facts.clone() { all.push(startup_classify(f.clone())) }
+    let sorted = startup_sort_items(all)
+    let selected = Vec.new<StartupItem>()
+    for it in sorted { if startup_item_matches(it.clone(), filter.clone()) { selected.push(it.clone()) } }
+    let summary = startup_summary(selected.clone())
+    let notes = Vec.new<str>()
+    for n in cap.notes.clone() { notes.push(n.clone()) }
+    notes.push("btm: Background Items list unavailable — open System Settings → General → Login Items; sfltool dumpbtm was not invoked (hung >20 s on this host)".clone())
+    StartupDoc {
+        captured_at: cap.captured_at,
+        hostname: cap.hostname.clone(),
+        version: "2.0.0-startup-n0".clone(),
+        home: cap.home.clone(),
+        uid: cap.uid,
+        filter: filter.clone(),
+        count: selected.len(),
+        counts: cap.counts.clone(),
+        summary,
+        items: selected,
+        btm: startup_btm(),
+        errors: cap.errors.clone(),
+        notes,
+    }
+}
+
+/// Exit codes (same 0–6 scheme as the rest of the CLI):
+/// 3 permission (login items refused), 2 no matches, 1 review items or
+/// collection errors (partial), 6 unknowns only (unregistered labels), 0 clean.
+pub fn startup_exit_code(doc: StartupDoc, login_denied: bool) -> u8 {
+    if login_denied { return 3u8 }
+    if doc.count == 0u64 { return 2u8 }
+    let mut_review = false
+    let unregistered = 0u64
+    for it in doc.items.clone() {
+        if it.review { mut_review = true }
+        if it.kind == "unregistered" { unregistered += 1u64 }
+    }
+    if mut_review || doc.errors.len() > 0u64 { return 1u8 }
+    if unregistered > 0u64 { return 6u8 }
+    0u8
+}

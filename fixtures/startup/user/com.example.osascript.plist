@@ -1,0 +1,11 @@
+{
+  "Label": "com.example.osascript",
+  "ProgramArguments": [
+    "/usr/bin/osascript",
+    "-l",
+    "JavaScript",
+    "-e",
+    "42"
+  ],
+  "RunAtLoad": true
+}

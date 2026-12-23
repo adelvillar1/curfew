@@ -1,0 +1,12 @@
+{
+  "Label": "local.agent-config-backup",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "StartCalendarInterval": {
+    "Hour": 9,
+    "Minute": 0
+  },
+  "StandardErrorPath": "/Users/owner/Library/Logs/agent-config-backup.err"
+}

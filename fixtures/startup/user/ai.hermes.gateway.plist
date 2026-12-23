@@ -1,0 +1,20 @@
+{
+  "Label": "ai.hermes.gateway",
+  "ProgramArguments": [
+    "/usr/bin/osascript",
+    "-l",
+    "JavaScript",
+    "-e",
+    "ObjC.import(\"stdlib\"); const status=$.system(\"exec hermes gateway run --external-supervisor\"); $.exit(0);"
+  ],
+  "RunAtLoad": true,
+  "KeepAlive": {
+    "SuccessfulExit": false
+  },
+  "StandardOutPath": "/Users/owner/.hermes/logs/gateway.log",
+  "StandardErrorPath": "/Users/owner/.hermes/logs/gateway.error.log",
+  "EnvironmentVariables": {
+    "HERMES_HOME": "/Users/owner/.hermes",
+    "API_TOKEN": "FAKE-ENV-SECRET"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "Label": "us.zoom.updater",
+  "ProgramArguments": [
+    "/Applications/zoom.us.app/Contents/Library/LaunchAgents/ZoomUpdater.app/Contents/MacOS/ZoomUpdater",
+    "--update"
+  ],
+  "RunAtLoad": false,
+  "KeepAlive": false,
+  "StartInterval": 3600,
+  "AssociatedBundleIdentifiers": [
+    "us.zoom.xos"
+  ]
+}

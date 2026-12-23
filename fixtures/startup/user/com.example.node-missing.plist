@@ -1,0 +1,8 @@
+{
+  "Label": "com.example.node-missing",
+  "ProgramArguments": [
+    "/opt/homebrew/bin/node",
+    "/Users/owner/Projects/dsh-salvage/scripts/missing-tool.mjs"
+  ],
+  "RunAtLoad": true
+}

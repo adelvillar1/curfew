@@ -1,0 +1,627 @@
+/// Startup items (N0): fixture inventory + golden, verdict precedence table,
+/// program/script target resolution, login items, unregistered labels, secret
+/// redaction, filters, exit codes, sfltool never invoked, read-only --store.
+namespace curfew.tests
+
+fn su_fact(label: str) -> curfew.model.StartupFact {
+    curfew.model.StartupFact {
+        label: label.clone(),
+        name: label.clone(),
+        kind: "agent".clone(),
+        scope: "user".clone(),
+        program: "/bin/bash".clone(),
+        args: ["/Users/owner/.local/bin/agent-config-backup".clone()],
+        program_exists: true,
+        script_exists: true,
+    }
+}
+
+fn su_verdict(f: curfew.model.StartupFact) -> (str, str) {
+    let v = curfew.model.startup_verdict(f.clone())
+    (v.verdict.clone(), v.rule.clone())
+}
+
+fn su_fixture_capture() -> curfew.model.StartupCapture needs { std.sys.Fs } {
+    curfew.scan.collect_startup_fixture("fixtures/startup".clone())
+}
+
+fn su_item(doc: curfew.model.StartupDoc, label: str) -> Option<curfew.model.StartupItem> {
+    for it in doc.items {
+        if it.label == label { return .Some(it.clone()) }
+    }
+    .None
+}
+
+fn su_fixture_item(label: str) -> curfew.model.StartupItem needs { std.sys.Fs } fails { MissingItem } {
+    let doc = curfew.model.startup_doc(su_fixture_capture().clone(), "all".clone())
+    match su_item(doc, label.clone()) {
+        .Some(it) => it,
+        .None => fail MissingItem {},
+    }
+}
+
+// ---- fixture inventory, counts, golden ----
+
+test "startup fixture: counts, golden, round trip, no secrets, BTM unavailable" {
+    provide { std.sys.SystemFs } {
+        let cap = su_fixture_capture()
+        let doc = curfew.model.startup_doc(cap.clone(), "all".clone())
+        let got = std.json.encode(doc.clone())
+        assert got == std.sys.Fs.read_text("fixtures/startup_contract.golden")?.trim()
+        for k in ["\"CapturedAt\":1797940800", "\"Hostname\":\"curfew-fixture-mac\"", "\"Version\":\"2.0.0-startup-n0\"",
+                  "\"Counts\":{", "\"Items\":[", "\"Summary\":{", "\"BTM\":{", "\"Errors\":[]", "\"Notes\":[",
+                  "\"Verdict\":", "\"Rule\":", "\"Trigger\":", "\"State\":", "\"Holding\":", "\"Review\":", "\"InspectOnly\":",
+                  "\"SettingsURL\":\"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""] {
+            assert got.contains(k.clone())
+        }
+        let dec = std.json.decode<curfew.model.StartupDoc>(got.clone())?
+        assert std.json.encode(dec) == got
+
+        // counts: 23 user plists + 2 stray entries (1 file, 1 dir), 3 /Library
+        // agents, 3 /Library daemons, 8 login items, 4 unregistered labels,
+        // 42 Apple jobs hidden (fixture meta), 41 items total
+        let c = doc.counts.clone()
+        assert c.user == 25u64 && c.user_plists == 23u64 && c.user_stray == 2u64
+        assert c.system_agents == 3u64 && c.system_agents_stray == 0u64
+        assert c.system_daemons == 3u64 && c.system_daemons_stray == 0u64
+        assert c.login == 8u64 && c.unregistered == 4u64 && c.apple_hidden == 42u64
+        assert c.total == 41u64 && doc.count == 41u64 && doc.items.len() == 41u64
+
+        // summary reconciles with the rows
+        let s = doc.summary.clone()
+        assert s.total == doc.count
+        assert s.protected + s.retired_app + s.restart_loop + s.orphaned + s.admin_required + s.disabled + s.app_managed + s.normal == doc.count
+        assert s.protected == 5u64 && s.retired_app == 2u64 && s.restart_loop == 1u64 && s.orphaned == 5u64
+        assert s.admin_required == 6u64 && s.disabled == 2u64 && s.app_managed == 4u64 && s.normal == 16u64
+
+        // BTM unavailable note + settings link; never claims BTM data
+        assert !doc.btm.available
+        assert doc.btm.settings_url == curfew.model.BTM_SETTINGS_URL
+        assert doc.btm.reason.contains("Login Items")
+        let has_btm_note = false
+        for n in doc.notes.clone() {
+            if n.contains("sfltool dumpbtm was not invoked") && n.contains("Background Items list unavailable") { has_btm_note = true }
+        }
+        assert has_btm_note
+
+        // no secret ever reaches the JSON (plist EnvironmentVariables + args)
+        assert !got.contains("FAKE-ENV-SECRET") && !got.contains("FAKE-SECRET") && !got.contains("FAKE-BEARER") && !got.contains("synthetic")
+        assert !got.contains("HERMES_HOME") && !got.contains("API_TOKEN =>")
+    }
+}
+
+test "startup named items: legacy Curfew, restart loop, DSH web, Hermes, backup job, /Library" {
+    provide { std.sys.SystemFs } {
+        // com.adelvillar1.curfew-menubar: legacy 0.2.1 label, plist points at the
+        // installed v2 binary with --background, loaded but NOT running ->
+        // Retired app with the exact warning (never claims memory use)
+        let menubar = su_fixture_item("com.adelvillar1.curfew-menubar".clone())?
+        assert menubar.verdict == "Retired app" && menubar.rule == "startup.retired_app"
+        assert menubar.state == "loaded idle" && !menubar.running && menubar.pid is .None
+        assert menubar.loaded && menubar.rss_bytes == 0u64 && menubar.review && !menubar.inspect_only
+        assert menubar.program == "/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew"
+        assert menubar.args == ["--background".clone()]
+        assert menubar.owner == "curfew" && menubar.owner_app == "/Users/owner/Applications/Curfew.app"
+        assert menubar.warning == "legacy 0.2.1 label; this plist now points at the installed Curfew.app with --background; v2 does not use it; not running."
+        assert menubar.runs is std.Option.Some(1u64) && menubar.last_exit is std.Option.Some(0i64)
+        assert menubar.trigger == "RunAtLoad"
+
+        // com.dsh.restart-head-once: bash exists, /tmp script missing, exit 127,
+        // runs 14 -> Restart loop (precedence over Orphaned)
+        let restart = su_fixture_item("com.dsh.restart-head-once".clone())?
+        assert restart.verdict == "Restart loop" && restart.rule == "startup.restart_loop"
+        assert restart.state == "missing program"
+        assert restart.program == "/bin/bash" && restart.args == ["/tmp/dsh-restart-head-once.sh".clone()]
+        assert restart.runs is std.Option.Some(14u64) && restart.last_exit is std.Option.Some(127i64)
+        assert restart.trigger == "RunAtLoad" && restart.owner == "dsh" && restart.review
+        let script_missing_note = false
+        for n in restart.notes.clone() { if n.contains("script target missing: /tmp/dsh-restart-head-once.sh") { script_missing_note = true } }
+        assert script_missing_note
+
+        // com.dsh.web: KeepAlive, running pid 1146 -> App-managed; holding has
+        // the job + child and its listening port; RSS is summed
+        let web = su_fixture_item("com.dsh.web".clone())?
+        assert web.verdict == "App-managed" && web.rule == "startup.app_managed"
+        assert web.state == "running" && web.running && web.pid is std.Option.Some(1146u32)
+        assert web.trigger == "RunAtLoad · KeepAlive"
+        assert web.rss_bytes == 5242880u64
+        assert web.holding.processes == [1146u32, 1200u32]
+        assert web.holding.rss_bytes == 5242880u64 && web.holding.ports == [8787u16]
+        assert web.notes.len() == 0u64
+
+        // ai.hermes.gateway: running pid 87719, last exit 75 -> Protected Hermes
+        let hermes = su_fixture_item("ai.hermes.gateway".clone())?
+        assert hermes.verdict == "Protected" && hermes.rule == "startup.protected_hermes"
+        assert hermes.inspect_only && !hermes.review
+        assert hermes.running && hermes.pid is std.Option.Some(87719u32) && hermes.rss_bytes == 20971520u64
+        assert hermes.last_exit is std.Option.Some(75i64) && hermes.runs is std.Option.Some(3u64)
+        assert hermes.owner == "hermes" && hermes.trigger == "RunAtLoad · KeepAlive"
+        assert hermes.args[0] == "-l" && hermes.args[1] == "JavaScript" && hermes.args[2] == "-e"
+
+        // local.agent-config-backup: calendar 09:00, script exists, loaded idle -> Normal
+        let backup = su_fixture_item("local.agent-config-backup".clone())?
+        assert backup.verdict == "Normal" && backup.rule == "startup.normal"
+        assert backup.state == "loaded idle" && !backup.running
+        assert backup.trigger == "StartCalendarInterval 09:00"
+        assert backup.program == "/bin/bash" && backup.args == ["/Users/owner/.local/bin/agent-config-backup".clone()]
+
+        // /Library third-party jobs: Admin required, inspect only (never root)
+        let updater = su_fixture_item("com.microsoft.OneDriveStandaloneUpdater".clone())?
+        assert updater.verdict == "Admin required" && updater.rule == "startup.admin_required"
+        assert updater.scope == "system" && updater.kind == "agent" && updater.inspect_only && !updater.review
+        assert updater.owner == "microsoft" && updater.trigger == "RunAtLoad · StartInterval 86400s"
+        let daemon = su_fixture_item("com.microsoft.fresno.uninstall".clone())?
+        assert daemon.verdict == "Admin required" && daemon.kind == "daemon" && daemon.scope == "system"
+        assert daemon.trigger == "WatchPaths" && daemon.runs is std.Option.Some(0u64)
+        assert daemon.last_exit is .None
+    }
+}
+
+// ---- verdict precedence table ----
+
+test "startup precedence: Protected beats Retired/Restart/Orphaned/Disabled; first match wins" {
+    // Protected · Apple beats a missing program, Disabled, restart-loop fields
+    let apple = curfew.model.StartupFact { label: "com.apple.some-agent".clone(), program_exists: false, disabled: true, runs: .Some(99u64), last_exit: .Some(1i64), scope: "user".clone() }
+    assert su_verdict(apple) == ("Protected".clone(), "startup.protected_apple".clone())
+    let apple_scope = curfew.model.StartupFact { label: "whatever".clone(), scope: "apple".clone(), program_exists: false }
+    assert su_verdict(apple_scope) == ("Protected".clone(), "startup.protected_apple".clone())
+
+    // Protected · Hermes
+    let hermes = curfew.model.StartupFact { label: "ai.hermes.gateway".clone(), program_exists: false, runs: .Some(9u64), last_exit: .Some(75i64), disabled: true }
+    assert su_verdict(hermes) == ("Protected".clone(), "startup.protected_hermes".clone())
+
+    // Protected · Curfew v2 self (label based only)
+    let self_item = curfew.model.StartupFact { label: "dev.curfew.app".clone(), program_exists: false }
+    assert su_verdict(self_item) == ("Protected".clone(), "startup.protected_curfew".clone())
+
+    // Retired app beats Restart loop and Orphaned (legacy label, missing program)
+    let legacy = curfew.model.StartupFact { label: "com.adelvillar1.curfew-menubar".clone(), program_exists: false, runs: .Some(14u64), last_exit: .Some(127i64) }
+    assert su_verdict(legacy) == ("Retired app".clone(), "startup.retired_app".clone())
+    let retired_path = curfew.model.StartupFact { label: "com.example.old".clone(), program: "/Users/owner/Applications/Curfew-legacy-0.2.1.app/Contents/MacOS/Curfew".clone(), program_exists: false }
+    assert su_verdict(retired_path) == ("Retired app".clone(), "startup.retired_app".clone())
+
+    // Restart loop beats Orphaned (bash exists, script missing, exit 127, runs 14)
+    let loop_1 = curfew.model.StartupFact { label: "com.dsh.restart-head-once".clone(), program: "/bin/bash".clone(), script_target: "/tmp/dsh-restart-head-once.sh".clone(), script_exists: false, runs: .Some(14u64), last_exit: .Some(127i64) }
+    assert su_verdict(loop_1) == ("Restart loop".clone(), "startup.restart_loop".clone())
+    // runs 2 with exit 127 is not a loop -> Orphaned
+    let loop_2 = curfew.model.StartupFact { label: "com.example.short".clone(), program: "/bin/bash".clone(), script_target: "/tmp/x.sh".clone(), script_exists: false, runs: .Some(2u64), last_exit: .Some(127i64) }
+    assert su_verdict(loop_2) == ("Orphaned".clone(), "startup.orphaned".clone())
+    // exit 0 with runs 99 is not a loop -> Normal
+    let loop_3 = curfew.model.StartupFact { label: "local.ok".clone(), program: "/bin/bash".clone(), program_exists: true, runs: .Some(99u64), last_exit: .Some(0i64) }
+    assert su_verdict(loop_3) == ("Normal".clone(), "startup.normal".clone())
+    // no runs known (unregistered / never loaded) with nonzero exit is not a loop
+    let loop_4 = curfew.model.StartupFact { label: "local.unknown".clone(), program: "/bin/bash".clone(), program_exists: true, last_exit: .Some(78i64) }
+    assert su_verdict(loop_4) == ("Normal".clone(), "startup.normal".clone())
+
+    // Orphaned beats Admin required (a /Library job with a missing program)
+    let admin_orphan = curfew.model.StartupFact { label: "com.microsoft.example".clone(), scope: "system".clone(), program: "/Library/nope".clone(), program_exists: false }
+    assert su_verdict(admin_orphan) == ("Orphaned".clone(), "startup.orphaned".clone())
+
+    // Admin required beats Disabled (a /Library job with Disabled true)
+    let admin_disabled = curfew.model.StartupFact { label: "com.example.admin-disabled".clone(), scope: "system".clone(), program: "/Library/tool".clone(), program_exists: true, disabled: true }
+    assert su_verdict(admin_disabled) == ("Admin required".clone(), "startup.admin_required".clone())
+
+    // Disabled beats App-managed
+    let disabled_dsh = curfew.model.StartupFact { label: "com.dsh.paused".clone(), owner: "dsh".clone(), program: "/bin/bash".clone(), program_exists: true, disabled: true, disabled_source: "plist".clone() }
+    assert su_verdict(disabled_dsh) == ("Disabled".clone(), "startup.disabled".clone())
+    // Disabled flag vs launchctl print-disabled source notes
+    let disabled_item = curfew.model.startup_classify(disabled_dsh.clone())
+    assert disabled_item.state == "disabled" && disabled_item.disabled
+    let mut_plist_note = false
+    for n in disabled_item.notes.clone() { if n.contains("Disabled flag set in plist") { mut_plist_note = true } }
+    assert mut_plist_note
+
+    // App-managed: harness owner, app bundle, own bundle path, login item app
+    let dsh = curfew.model.StartupFact { label: "com.dsh.web".clone(), owner: "dsh".clone(), program: "/bin/bash".clone(), program_exists: true, pid: .Some(1146u32) }
+    assert su_verdict(dsh) == ("App-managed".clone(), "startup.app_managed".clone())
+    let bundle = curfew.model.StartupFact { label: "com.example.app".clone(), program: "/Applications/Foo.app/Contents/MacOS/Foo".clone(), program_exists: true }
+    assert su_verdict(bundle) == ("App-managed".clone(), "startup.app_managed".clone())
+    let unreg = curfew.model.StartupFact { label: "application.io.open-design.desktop.1.2".clone(), kind: "unregistered".clone(), loaded: true, program: "".clone() }
+    assert su_verdict(unreg) == ("App-managed".clone(), "startup.app_managed".clone())
+    let login_app = curfew.model.StartupFact { label: "Google Drive".clone(), name: "Google Drive".clone(), kind: "login_item".clone(), scope: "login".clone(), login_item: true, program: "/Applications/Google Drive.app".clone(), owner_app: "/Applications/Google Drive.app".clone(), program_exists: true }
+    assert su_verdict(login_app) == ("App-managed".clone(), "startup.app_managed".clone())
+
+    // Normal: custom script, no earlier rule matches
+    let normal = curfew.model.StartupFact { label: "local.agent-config-backup".clone(), owner: "local".clone(), program: "/bin/bash".clone(), program_exists: true, runs: .Some(5u64), last_exit: .Some(0i64) }
+    assert su_verdict(normal) == ("Normal".clone(), "startup.normal".clone())
+
+    // Unparseable plist keeps its facts limited; never Orphaned by missing facts
+    let unparsed = curfew.model.StartupFact { label: "com.example.broken".clone(), plist_parse_error: true, program_exists: false }
+    assert su_verdict(unparsed) == ("Normal".clone(), "startup.normal".clone())
+
+    // Empty plist (no program) is Orphaned with the placeholder note
+    let empty = curfew.model.StartupFact { label: "com.google.keystone.agent".clone(), plist_empty: true, program: "".clone(), program_exists: false }
+    assert su_verdict(empty) == ("Orphaned".clone(), "startup.orphaned".clone())
+    let empty_item = curfew.model.startup_classify(empty.clone())
+    assert empty_item.state == "missing program"
+    let mut_empty_note = false
+    for n in empty_item.notes.clone() { if n.contains("empty plist dictionary") { mut_empty_note = true } }
+    assert mut_empty_note
+}
+
+// ---- program / script target resolution ----
+
+test "startup program target: interpreters resolve their script target; inline code does not" {
+    // shells: script arg, inline -c (simple path command or complex string)
+    assert curfew.model.startup_script_target("/bin/bash".clone(), ["/tmp/a.sh".clone()]) == "/tmp/a.sh"
+    assert curfew.model.startup_script_target("/bin/bash".clone(), ["-e".clone(), "/tmp/a.sh".clone()]) == "/tmp/a.sh"
+    assert curfew.model.startup_script_target("/bin/zsh".clone(), ["-lc".clone(), "/Users/owner/.local/bin/agent-config-backup".clone()]) == "/Users/owner/.local/bin/agent-config-backup"
+    assert curfew.model.startup_script_target("/bin/zsh".clone(), ["-lc".clone(), "/bin/zsh -lc \"/Users/owner/x/watchdog.sh\"".clone()]) == ""
+    assert curfew.model.startup_script_target("/bin/sh".clone(), ["-c".clone(), "echo hi".clone()]) == ""
+    assert curfew.model.startup_script_target("/opt/homebrew/bin/zsh".clone(), ["script.sh".clone()]) == "script.sh"
+
+    // osascript: -e inline code (with or without -l JavaScript) has no script target
+    assert curfew.model.startup_script_target("/usr/bin/osascript".clone(), ["-l".clone(), "JavaScript".clone(), "-e".clone(), "42".clone()]) == ""
+    assert curfew.model.startup_script_target("/usr/bin/osascript".clone(), ["-e".clone(), "const x = 1".clone()]) == ""
+    assert curfew.model.startup_script_target("/usr/bin/osascript".clone(), ["/tmp/a.js".clone()]) == "/tmp/a.js"
+
+    // node / python: file arg resolved, -e / -m / -c inline
+    assert curfew.model.startup_script_target("/opt/homebrew/bin/node".clone(), ["/Users/owner/x.mjs".clone()]) == "/Users/owner/x.mjs"
+    assert curfew.model.startup_script_target("node".clone(), ["-e".clone(), "1+1".clone()]) == ""
+    assert curfew.model.startup_script_target("node".clone(), ["-r".clone(), "mod".clone(), "/Users/owner/x.mjs".clone()]) == "/Users/owner/x.mjs"
+    assert curfew.model.startup_script_target("/opt/homebrew/bin/node".clone(), ["--require".clone(), "mod".clone(), "/x/a.mjs".clone()]) == "/x/a.mjs"
+    assert curfew.model.startup_script_target("/usr/bin/python3".clone(), ["/Users/owner/cron.py".clone()]) == "/Users/owner/cron.py"
+    assert curfew.model.startup_script_target("/usr/bin/python3".clone(), ["-m".clone(), "http.server".clone()]) == ""
+    assert curfew.model.startup_script_target("python3".clone(), ["-c".clone(), "print(1)".clone()]) == ""
+    assert curfew.model.startup_script_target("/Users/owner/.venv/bin/python".clone(), ["-u".clone(), "/Users/owner/x.py".clone()]) == "/Users/owner/x.py"
+
+    // non-interpreters have no script target
+    assert curfew.model.startup_script_target("/opt/homebrew/bin/uvicorn".clone(), ["service.main:app".clone()]) == ""
+    assert curfew.model.startup_script_target("/bin/echo".clone(), ["hi".clone()]) == ""
+
+    // a missing script target makes the item Orphaned (fixture: node + python)
+    provide { std.sys.SystemFs } {
+        let node_missing = su_fixture_item("com.example.node-missing".clone())?
+        assert node_missing.verdict == "Orphaned" && node_missing.state == "missing program"
+        assert node_missing.program == "/opt/homebrew/bin/node"
+        let py_missing = su_fixture_item("com.example.python-missing".clone())?
+        assert py_missing.verdict == "Orphaned"
+        let osa = su_fixture_item("com.example.osascript".clone())?
+        assert osa.verdict == "Normal" && osa.args == ["-l".clone(), "JavaScript".clone(), "-e".clone(), "42".clone()]
+        let osa_hermes = su_fixture_item("ai.hermes.gateway".clone())?
+        assert osa_hermes.verdict == "Protected"
+    }
+}
+
+// ---- plist parser facts ----
+
+test "startup plist parser: triggers, KeepAlive bool/object, calendar, empty, invalid" {
+    let empty = curfew.scan.parse_startup_plist("{}".clone(), "com.google.keystone.agent".clone())
+    assert empty.empty && !empty.parse_error && empty.label == "com.google.keystone.agent" && empty.program == ""
+    let bad = curfew.scan.parse_startup_plist("not json".clone(), "com.example.bad".clone())
+    assert bad.parse_error && !bad.empty
+    let blank = curfew.scan.parse_startup_plist("".clone(), "com.example.blank".clone())
+    assert blank.parse_error
+
+    let ka_obj = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"KeepAlive\":{\"SuccessfulExit\":false},\"RunAtLoad\":true,\"ProgramArguments\":[\"/bin/bash\",\"/tmp/a.sh\"]}".clone(), "x".clone())
+    assert ka_obj.keep_alive && ka_obj.run_at_load && !ka_obj.parse_error
+    assert ka_obj.program == "/bin/bash" && ka_obj.args == ["/tmp/a.sh".clone()]
+    let ka_false = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"KeepAlive\":false,\"RunAtLoad\":true}".clone(), "x".clone())
+    assert !ka_false.keep_alive && ka_false.run_at_load
+    let ka_true = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"KeepAlive\":true}".clone(), "x".clone())
+    assert ka_true.keep_alive
+
+    let prog = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"Program\":\"/Applications/A.app/Contents/MacOS/A\",\"ProgramArguments\":[\"/Applications/A.app/Contents/MacOS/A\",\"--flag\"]}".clone(), "x".clone())
+    assert prog.program == "/Applications/A.app/Contents/MacOS/A" && prog.args == ["--flag".clone()]
+
+    let cal = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"StartCalendarInterval\":{\"Hour\":9,\"Minute\":0}}".clone(), "x".clone())
+    assert cal.calendar == "09:00"
+    let cal_arr = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"StartCalendarInterval\":[{\"Hour\":8,\"Minute\":58}]}".clone(), "x".clone())
+    assert cal_arr.calendar == "08:58"
+    let cal_wd = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"StartCalendarInterval\":{\"Weekday\":1,\"Hour\":9,\"Minute\":0}}".clone(), "x".clone())
+    assert cal_wd.calendar == "09:00 (weekday 1)"
+    let interval = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"StartInterval\":3600,\"Disabled\":true,\"WatchPaths\":[\"/tmp/w\"],\"AssociatedBundleIdentifiers\":[\"com.google.GoogleUpdater\"]}".clone(), "x".clone())
+    assert interval.interval == 3600u64 && interval.disabled_flag && interval.watch_paths
+    assert interval.bundles == ["com.google.GoogleUpdater".clone()]
+
+    let sockets = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"Sockets\":{\"L\":{\"SockPathName\":\"/tmp/s\"}},\"MachServices\":{\"m\":true}}".clone(), "x".clone())
+    assert sockets.sockets && sockets.mach_services
+    let queue = curfew.scan.parse_startup_plist("{\"Label\":\"x\",\"QueueDirectories\":[\"/tmp/q\"]}".clone(), "x".clone())
+    assert queue.queue_dirs
+}
+
+test "startup launchctl parsers: list rows, print info, print-disabled, login items" {
+    let rows = curfew.scan.parse_launchctl_rows("PID\tStatus\tLabel\n87719\t75\tai.hermes.gateway\n-\t0\tlocal.agent-config-backup\n-\t127\tcom.dsh.restart-head-once\n1146\t0\tcom.dsh.web\n-\t-9\tcom.example.signal\n".clone())
+    assert rows.len() == 5u64
+    assert rows[0].label == "ai.hermes.gateway" && rows[0].pid == std.Option.Some(87719u32) && rows[0].last_exit == std.Option.Some(75i64)
+    assert rows[1].pid is .None && rows[1].last_exit is std.Option.Some(0i64)
+    assert rows[2].last_exit is std.Option.Some(127i64)
+    assert rows[4].last_exit is std.Option.Some(-9i64)
+
+    let pinfo = curfew.scan.parse_launchctl_print("gui/501/x = {\n\tstate = running\n\tstate = active\n\truns = 14\n\tpid = 1146\n\tlast exit code = 75: EX_TEMPFAIL\n\tpath = /Users/owner/Library/LaunchAgents/x.plist\n\tenvironment = {\n\t\tAPI_TOKEN => ***\n\t}\n}\n".clone())
+    assert pinfo.state == "running" && pinfo.runs is std.Option.Some(14u64)
+    assert pinfo.pid is std.Option.Some(1146u32) && pinfo.last_exit is std.Option.Some(75i64)
+    assert pinfo.path == "/Users/owner/Library/LaunchAgents/x.plist"
+    let never = curfew.scan.parse_launchctl_print("state = not running\nruns = 0\nlast exit code = (never exited)\n".clone())
+    assert never.state == "not running" && never.runs is std.Option.Some(0u64) && never.last_exit is .None && never.pid is .None
+    let neg = curfew.scan.parse_launchctl_print("last exit code = -9\n".clone())
+    assert neg.last_exit is std.Option.Some(-9i64)
+
+    let dis = curfew.scan.parse_print_disabled("\tdisabled services = {\n\t\t\"local.fleet-maintenance\" => disabled\n\t\t\"local.unloaded-agent\" => enabled\n\t}\n".clone())
+    assert dis.len() == 2u64 && dis[0] == ("local.fleet-maintenance".clone(), true) && dis[1] == ("local.unloaded-agent".clone(), false)
+
+    let login = curfew.scan.parse_login_items("OneDrive Sync Service\t/Applications/OneDrive.app/Contents/OneDrive Sync Service.app\tfalse\nOtter\tmissing value\tfalse\nComet\tmissing value\ttrue\n".clone())
+    assert login.len() == 3u64
+    assert login[0].path_reported && login[0].path == "/Applications/OneDrive.app/Contents/OneDrive Sync Service.app" && !login[1].path_reported && login[1].path == ""
+    assert login[2].hidden
+}
+
+// ---- login items ----
+
+test "startup login items: 8 items, missing path is 'path not reported', resolved app is App-managed" {
+    provide { std.sys.SystemFs } {
+        let cap = su_fixture_capture()
+        let doc = curfew.model.startup_doc(cap.clone(), "login".clone())
+        assert doc.count == 8u64 && doc.summary.normal == 6u64 && doc.summary.app_managed == 2u64
+        assert doc.counts.login == 8u64 && doc.counts.total == 41u64
+        let otter = su_item(doc.clone(), "Otter".clone())
+        match otter {
+            .Some(it) => {
+                assert it.kind == "login_item" && it.scope == "login" && it.verdict == "Normal"
+                assert it.program == "" && it.owner_app == "" && it.trigger == "Login item"
+                let note = false
+                for n in it.notes.clone() { if n.contains("path not reported") { note = true } }
+                assert note
+            }
+            .None => assert false
+        }
+        let gdrive = su_item(doc.clone(), "Google Drive".clone())
+        match gdrive {
+            .Some(it) => {
+                assert it.verdict == "App-managed" && it.owner == "google" && it.owner_app == "/Applications/Google Drive.app"
+                assert it.program == "/Applications/Google Drive.app"
+            }
+            .None => assert false
+        }
+        let onedrive = su_item(doc.clone(), "OneDrive Sync Service".clone())
+        match onedrive {
+            .Some(it) => {
+                assert it.verdict == "App-managed" && it.owner == "microsoft"
+                assert it.owner_app == "/Applications/OneDrive.app"
+                assert it.program == "/Applications/OneDrive.app/Contents/OneDrive Sync Service.app"
+            }
+            .None => assert false
+        }
+        let comet = su_item(doc, "Comet".clone())
+        match comet {
+            .Some(it) => assert it.verdict == "Normal" && it.program == ""
+            .None => assert false
+        }
+    }
+}
+
+test "startup login items: a reported path that is missing is Orphaned; denied query exits 3" {
+    provide { std.sys.SystemFs } {
+        // Synthetic input with an empty exists manifest: nothing exists.
+        let inp = curfew.scan.StartupCaptureInput {
+            home: "/Users/owner".clone(),
+            uid: 501u32,
+            captured_at: 1797940800u64,
+            hostname: "curfew-fixture-mac".clone(),
+            exists: .Some(Vec.new<str>()),
+            login_items: [
+                curfew.scan.LoginRaw { name: "Ghost".clone(), path: "/Applications/Ghost.app".clone(), path_reported: true, hidden: false },
+                curfew.scan.LoginRaw { name: "Mystery".clone(), path: "".clone(), path_reported: false, hidden: false },
+            ],
+        }
+        let cap = curfew.scan.assemble_startup(inp)
+        let doc = curfew.model.startup_doc(cap.clone(), "login".clone())
+        assert doc.count == 2u64 && doc.summary.orphaned == 1u64 && doc.summary.normal == 1u64
+        let ghost = su_item(doc.clone(), "Ghost".clone())
+        match ghost {
+            .Some(it) => {
+                assert it.verdict == "Orphaned" && it.state == "missing program" && it.owner_app == "/Applications/Ghost.app"
+                let n = false
+                for x in it.notes.clone() { if x.contains("reported path missing") { n = true } }
+                assert n
+            }
+            .None => assert false
+        }
+        assert curfew.model.startup_exit_code(doc.clone(), false) == 1u8
+
+        // Apple Events denied: login items unreadable, exit 3 (permission)
+        let denied_inp = curfew.scan.StartupCaptureInput {
+            home: "/Users/owner".clone(),
+            uid: 501u32,
+            captured_at: 1797940800u64,
+            hostname: "curfew-fixture-mac".clone(),
+            exists: .Some(Vec.new<str>()),
+            login_denied: true,
+        }
+        let denied_cap = curfew.scan.assemble_startup(denied_inp)
+        let denied_doc = curfew.model.startup_doc(denied_cap.clone(), "all".clone())
+        assert denied_doc.count == 0u64 && denied_cap.login_denied
+        assert curfew.model.startup_exit_code(denied_doc, true) == 3u8
+    }
+}
+
+// ---- unregistered labels, apple hidden, stray files ----
+
+test "startup unregistered + hidden apple + strays: inspect-only, apple counted not listed" {
+    provide { std.sys.SystemFs } {
+        let cap = su_fixture_capture()
+        let doc = curfew.model.startup_doc(cap.clone(), "all".clone())
+        // apple labels hidden: com.apple.* and application.com.apple.* rows never become items
+        assert su_item(doc.clone(), "com.apple.SafariHistoryServiceAgent".clone()) is .None
+        assert su_item(doc.clone(), "application.com.apple.Notes.111.222".clone()) is .None
+        let hidden_note = false
+        for n in doc.notes.clone() { if n.contains("apple loaded labels with no local plist hidden: 2") { hidden_note = true } }
+        assert hidden_note
+        // apple-plist items still pass through Protected (in user dir fixture)
+        let apple = su_item(doc.clone(), "com.apple.some-agent".clone())
+        match apple {
+            .Some(it) => assert it.verdict == "Protected" && it.inspect_only && it.rule == "startup.protected_apple"
+            .None => assert false
+        }
+        // unregistered loaded labels: 4, inspect-only, never actionable in N0
+        let unreg_n = 0u64
+        for it in doc.items.clone() {
+            if it.kind == "unregistered" {
+                unreg_n += 1u64
+                assert it.inspect_only && it.scope == "user" && it.plist_path == "" && it.loaded
+                assert it.trigger == "loaded label (no plist)"
+                assert it.program == ""
+            }
+        }
+        assert unreg_n == 4u64 && doc.counts.unregistered == 4u64
+        let ship = su_item(doc.clone(), "com.nousresearch.hermes-bundled.ShipIt".clone())
+        match ship { .Some(it) => assert it.verdict == "Protected" && it.owner == "hermes", .None => assert false }
+        let od = su_item(doc.clone(), "application.io.open-design.desktop.428227193.428227349".clone())
+        match od {
+            .Some(it) => {
+                assert it.verdict == "App-managed" && it.running && it.pid is std.Option.Some(66813u32)
+                assert it.holding.ports == [4321u16] && it.rss_bytes == 8388608u64
+            }
+            .None => assert false
+        }
+        let mystery = su_item(doc.clone(), "com.example.mystery".clone())
+        match mystery { .Some(it) => assert it.verdict == "Normal" && !it.running && it.last_exit is std.Option.Some(0i64) && it.runs is .None, .None => assert false }
+
+        // strays are counted (2 entries in user/: 1 .bak file + 1 directory) and never items
+        assert doc.counts.user_stray == 2u64
+        assert su_item(doc.clone(), "old.plist.bak-20260101".clone()) is .None
+        assert su_item(doc, "removed-20260101".clone()) is .None
+    }
+}
+
+// ---- secret redaction ----
+
+test "startup redaction: env-like secrets masked, inline scripts cut, env vars never read" {
+    assert curfew.model.startup_redact_arg("--tok:VALUE") == "--tok:VALUE"
+    assert curfew.model.startup_redact_arg("TOKEN_ARG=VALUE123") == "TOKEN_ARG=***"
+    assert curfew.model.startup_redact_arg("API_KEY=VALUE123") == "API_KEY=***"
+    assert curfew.model.startup_redact_arg("PASSWORD=VALUE123") == "PASSWORD=***"
+    assert curfew.model.startup_redact_arg("Authorization: Bearer VALUE123") == "…(redacted 30 bytes)"
+    assert curfew.model.startup_redact_arg("bearer synthetic-value".clone()) == "…(redacted 22 bytes)"
+    assert curfew.model.startup_redact_arg("--log=/Users/owner/x.log") == "--log=/Users/owner/x.log"
+    assert curfew.model.startup_redact_arg("--wake-all") == "--wake-all"
+    assert curfew.model.startup_redact_arg("--path") == "--path"
+    let long = curfew.model.startup_redact_arg("ObjC.import(\"stdlib\"); const status=$.system(\"exec hermes gateway run --external-supervisor --log /Users/owner/.hermes/logs/gateway.log\"); const signal=status & 127; $.exit(status === -1 ? 1 : signal === 0 ? (status >> 8) & 255 : 128 + signal);".clone())
+    assert long.contains("bytes redacted)") && !long.contains("hermes gateway")
+    assert long.len() < 120u64
+
+    provide { std.sys.SystemFs } {
+        let secret = su_fixture_item("com.example.secret-args".clone())?
+        assert secret.args.len() == 4u64
+        assert secret.args[0] == "--token=***" && secret.args[1] == "API_TOKEN=***"
+        assert secret.args[2] == "--log=/Users/owner/x.log"
+        assert secret.args[3] == "…(redacted 31 bytes)"
+        assert secret.program == "/bin/echo"
+        let got = std.json.encode(curfew.model.startup_doc(su_fixture_capture().clone(), "all".clone()))
+        assert !got.contains("FAKE") && !got.contains("abc123") && !got.contains("Bearer")
+        // EnvironmentVariables in a plist are never parsed into any output field
+        assert !got.contains("HERMES_HOME") && !got.contains("EnvironmentVariables")
+    }
+}
+
+// ---- filters, summary, exit codes ----
+
+test "startup filters + exit codes: all/user/system/login/review/running, 0/1/2/3/6 and invalid" {
+    provide { std.sys.SystemFs } {
+        let cap = su_fixture_capture()
+        let all = curfew.model.startup_doc(cap.clone(), "all".clone())
+        assert curfew.model.parse_startup_filter("".clone()) == "all"
+        assert curfew.model.parse_startup_filter("all".clone()) == "all"
+        assert curfew.model.parse_startup_filter("review".clone()) == "review"
+        assert curfew.model.parse_startup_filter("bogus".clone()) == ""
+        assert curfew.model.parse_startup_filter("--user".clone()) == ""
+
+        // counts stay whole-capture under every filter
+        let user = curfew.model.startup_doc(cap.clone(), "user".clone())
+        assert user.count == 23u64 && user.counts.user == 25u64 && user.summary.total == 23u64
+        for it in user.items.clone() { assert it.scope == "user" && it.kind == "agent" }
+        let system = curfew.model.startup_doc(cap.clone(), "system".clone())
+        assert system.count == 6u64 && system.summary.admin_required == 6u64
+        for it in system.items.clone() { assert it.scope == "system" }
+        let login = curfew.model.startup_doc(cap.clone(), "login".clone())
+        assert login.count == 8u64
+        for it in login.items.clone() { assert it.kind == "login_item" }
+        let review = curfew.model.startup_doc(cap.clone(), "review".clone())
+        assert review.count == 8u64 && review.summary.retired_app == 2u64 && review.summary.restart_loop == 1u64 && review.summary.orphaned == 5u64
+        for it in review.items.clone() { assert it.review && (it.verdict == "Retired app" || it.verdict == "Restart loop" || it.verdict == "Orphaned") }
+        let running = curfew.model.startup_doc(cap.clone(), "running".clone())
+        assert running.count == 4u64
+        for it in running.items.clone() { assert it.running && it.pid is std.Option.Some(_) }
+        assert running.summary.protected == 2u64 && running.summary.app_managed == 2u64
+
+        // exit codes (0-6 like the rest of the CLI)
+        assert curfew.model.startup_exit_code(all.clone(), false) == 1u8          // review items present
+        assert curfew.model.startup_exit_code(login.clone(), false) == 0u8        // clean login items
+        assert curfew.model.startup_exit_code(system.clone(), false) == 0u8       // Admin required is not review, not unregistered
+        assert curfew.model.startup_exit_code(review.clone(), false) == 1u8
+        assert curfew.model.startup_exit_code(running.clone(), false) == 6u8      // unknowns only: 2 unregistered running labels
+        assert curfew.model.startup_exit_code(all.clone(), true) == 3u8           // permission refusal wins
+
+        // filter that matches nothing -> exit 2
+        let empty_cap = curfew.scan.assemble_startup(curfew.scan.StartupCaptureInput {
+            home: "/Users/owner".clone(), uid: 501u32, captured_at: 1797940800u64,
+            hostname: "curfew-fixture-mac".clone(), exists: .Some(Vec.new<str>()),
+        })
+        let empty_doc = curfew.model.startup_doc(empty_cap, "review".clone())
+        assert empty_doc.count == 0u64 && curfew.model.startup_exit_code(empty_doc, false) == 2u8
+
+        // an error with no review items -> exit 1 (partial)
+        let err_cap = curfew.scan.assemble_startup(curfew.scan.StartupCaptureInput {
+            home: "/Users/owner".clone(), uid: 501u32, captured_at: 1797940800u64,
+            hostname: "curfew-fixture-mac".clone(), exists: .Some(Vec.new<str>()),
+            errors: ["launchd plist dir unreadable: /Library/LaunchAgents".clone()],
+            login_items: [curfew.scan.LoginRaw { name: "Otter".clone(), path: "".clone(), path_reported: false, hidden: false }],
+        })
+        let err_doc = curfew.model.startup_doc(err_cap, "all".clone())
+        assert err_doc.count == 1u64 && err_doc.errors.len() == 1u64
+        assert curfew.model.startup_exit_code(err_doc, false) == 1u8
+    }
+}
+
+// ---- sfltool never invoked + helper bounds ----
+
+test "startup safety: no sfltool command in startup sources; BTM note only" {
+    provide { std.sys.SystemFs } {
+        // The scan collector never even names the BTM binary; it must never be spawned.
+        let scan_src = std.sys.Fs.read_text("packages/curfew.scan/startup.blood")?
+        assert !scan_src.contains("/usr/bin/sfltool")
+        let cli_src = std.sys.Fs.read_text("packages/curfew.cli/startup.blood")?
+        assert !cli_src.contains("sfltool")
+        // The model may name it in the BTM reason/notes text only — never as a command.
+        let model_src = std.sys.Fs.read_text("packages/curfew.model/startup.blood")?
+        for line in model_src.lines() {
+            if line.contains("sfltool") {
+                assert !line.contains("run_tool")
+                assert !line.contains("std.sys.command")
+                assert !line.contains("run_tools_batch")
+                assert !line.contains("std.sys.Process")
+            }
+        }
+        // The BTM note is prose + a System Settings URL; no BTM item exists.
+        let doc = curfew.model.startup_doc(su_fixture_capture(), "all".clone())
+        assert !doc.btm.available && doc.btm.settings_url.starts_with("x-apple.systempreferences:")
+        assert !std.json.encode(doc.clone()).contains("BTM dump")
+    }
+}
+
+test "startup live collector: read-only, --store writes nothing, every tool bounded" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("startup-store")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = td.path()
+        let cap = curfew.scan.collect_startup(store.clone())
+        // `--store DIR` is accepted for QA isolation and N0 writes no state there
+        let entries = std.sys.Fs.list(store.clone())?
+        assert entries.len() == 0u64
+        let has_store_note = false
+        let has_bound_note = false
+        for n in cap.notes.clone() {
+            if n.contains("store override:") && n.contains("writes no state") { has_store_note = true }
+            if n.contains("every call bounded") && n.contains("no root") && n.contains("no network") { has_bound_note = true }
+        }
+        assert has_store_note && has_bound_note
+        // no item ever points at the BTM tool and nothing was written to the store
+        let doc = curfew.model.startup_doc(cap.clone(), "all".clone())
+        assert !doc.btm.available
+        for it in doc.items.clone() {
+            assert !it.program.contains("sfltool")
+            assert !it.notes.contains("sfltool dumpbtm was not invoked")
+        }
+        assert doc.counts.total == doc.counts.user_plists + doc.counts.system_agents + doc.counts.system_daemons + doc.counts.login + doc.counts.unregistered
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "Label": "com.microsoft.SyncReporter",
+  "Program": "/Applications/OneDrive.app/Contents/SyncReporter.app/Contents/MacOS/SyncReporter",
+  "ProgramArguments": [],
+  "RunAtLoad": false,
+  "StartCalendarInterval": [
+    {
+      "Hour": 8,
+      "Minute": 58
+    }
+  ]
+}

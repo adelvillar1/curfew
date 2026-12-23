@@ -1,0 +1,12 @@
+{
+  "Label": "com.google.GoogleUpdater.wake.system",
+  "ProgramArguments": [
+    "/Library/Application Support/Google/GoogleUpdater/Current/GoogleUpdater.app/Contents/MacOS/GoogleUpdater",
+    "--wake-all"
+  ],
+  "StartInterval": 3600,
+  "LimitLoadToSessionType": "System",
+  "AssociatedBundleIdentifiers": [
+    "com.google.GoogleUpdater"
+  ]
+}

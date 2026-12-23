@@ -1,0 +1,7 @@
+{
+  "Label": "com.microsoft.OneDriveStandaloneUpdater",
+  "Program": "/Applications/OneDrive.app/Contents/StandaloneUpdater.app/Contents/MacOS/OneDriveStandaloneUpdater",
+  "ProgramArguments": [],
+  "RunAtLoad": true,
+  "StartInterval": 86400
+}

@@ -1,0 +1,17 @@
+PID	Status	Label
+87719	75	ai.hermes.gateway
+-	0	com.adelvillar1.curfew-menubar
+-	127	com.dsh.restart-head-once
+1146	0	com.dsh.web
+-	0	com.dsh.orphan-script
+-	0	local.agent-config-backup
+-	0	local.calendar-weekday
+-	0	com.apple.some-agent
+-	0	com.microsoft.OneDriveStandaloneUpdater
+-	0	com.microsoft.SyncReporter
+-	0	application.com.nousresearch.hermes-bundled.111.222
+66813	0	application.io.open-design.desktop.428227193.428227349
+-	0	com.nousresearch.hermes-bundled.ShipIt
+-	0	com.example.mystery
+-	0	com.apple.SafariHistoryServiceAgent
+-	0	application.com.apple.Notes.111.222

@@ -1,0 +1,11 @@
+gui/501/com.microsoft.fresno.uninstall = {
+	active count = 1
+	state = not running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 0
+	last exit code = (never exited)
+}

@@ -1,0 +1,8 @@
+OneDrive Sync Service	/Applications/OneDrive.app/Contents/OneDrive Sync Service.app	false
+Otter	missing value	false
+Microsoft 365 Copilot	missing value	false
+Google Drive	/Applications/Google Drive.app	false
+LM Studio	missing value	false
+DigUp	missing value	false
+MiniMax Agent	missing value	false
+Comet	missing value	false

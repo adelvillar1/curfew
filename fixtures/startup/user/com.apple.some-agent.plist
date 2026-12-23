@@ -1,0 +1,6 @@
+{
+  "Label": "com.apple.some-agent",
+  "Program": "/usr/libexec/nope",
+  "RunAtLoad": true,
+  "Disabled": true
+}

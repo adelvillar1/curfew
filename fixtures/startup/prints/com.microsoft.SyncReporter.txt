@@ -1,0 +1,11 @@
+gui/501/com.microsoft.SyncReporter = {
+	active count = 1
+	state = not running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 5
+	last exit code = 0
+}

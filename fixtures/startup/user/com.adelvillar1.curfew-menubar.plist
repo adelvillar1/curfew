@@ -1,0 +1,11 @@
+{
+  "Label": "com.adelvillar1.curfew-menubar",
+  "ProgramArguments": [
+    "/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew",
+    "--background"
+  ],
+  "RunAtLoad": true,
+  "KeepAlive": false,
+  "StandardOutPath": "/tmp/curfew-menubar-opener.log",
+  "StandardErrorPath": "/tmp/curfew-menubar-opener.log"
+}

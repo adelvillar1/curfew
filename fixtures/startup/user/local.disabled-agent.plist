@@ -1,0 +1,9 @@
+{
+  "Label": "local.disabled-agent",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "RunAtLoad": true,
+  "Disabled": true
+}

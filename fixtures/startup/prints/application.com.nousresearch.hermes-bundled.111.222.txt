@@ -1,0 +1,12 @@
+gui/501/application.com.nousresearch.hermes-bundled.111.222 = {
+	active count = 1
+	state = running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 1
+	pid = 33254
+	last exit code = (never exited)
+}

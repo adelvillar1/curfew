@@ -1,0 +1,11 @@
+{
+  "Label": "local.watchpaths",
+  "ProgramArguments": [
+    "/bin/zsh",
+    "-lc",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "WatchPaths": [
+    "/Users/owner/watch"
+  ]
+}

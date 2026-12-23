@@ -1,0 +1,9 @@
+{
+  "Label": "local.interval",
+  "ProgramArguments": [
+    "/bin/zsh",
+    "-lc",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "StartInterval": 1800
+}

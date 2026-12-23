@@ -1,0 +1,5 @@
+87719 1 501 20480 10:00 0:01 S ?? 0 /usr/bin/osascript -l JavaScript -e gateway
+1146 1 501 4096 01:00 0:01 S ?? 0 /bin/bash /Users/owner/Projects/dsh-salvage/scripts/dsh-web-agent.sh
+1200 1146 501 1024 00:30 0:00 S ?? 0 /usr/bin/node /Applications/DSH Fleet.app/Contents/Resources/app/server.js
+66813 1 501 8192 05:00 0:02 S ?? 0 /Applications/Open Design.app/Contents/MacOS/open-design --headless --od-mcp-managed
+33254 1 501 12288 06:00 0:01 S ?? 0 /Applications/Hermes Agent.app/Contents/MacOS/hermes

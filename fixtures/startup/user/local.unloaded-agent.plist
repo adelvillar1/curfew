@@ -1,0 +1,8 @@
+{
+  "Label": "local.unloaded-agent",
+  "ProgramArguments": [
+    "/bin/bash",
+    "/Users/owner/.local/bin/agent-config-backup"
+  ],
+  "RunAtLoad": true
+}

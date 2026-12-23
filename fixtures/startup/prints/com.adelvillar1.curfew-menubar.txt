@@ -1,0 +1,11 @@
+gui/501/com.adelvillar1.curfew-menubar = {
+	active count = 1
+	state = not running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 1
+	last exit code = 0
+}

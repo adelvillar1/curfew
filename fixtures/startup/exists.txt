@@ -1,0 +1,23 @@
+/bin/bash
+/bin/sh
+/bin/zsh
+/bin/echo
+/usr/bin/osascript
+/usr/bin/python3
+/opt/homebrew/bin/node
+/Users/owner/.local/bin/agent-config-backup
+/Users/owner/Applications/Curfew.app/Contents/MacOS/Curfew
+/Users/owner/Projects/dsh-salvage/scripts/dsh-web-agent.sh
+/Users/owner/Projects/dsh-salvage/scripts/brain-loop.mjs
+/Users/owner/Projects/dsh-salvage/scripts/profile-sync.mjs
+/Users/owner/Projects/dsh-salvage/bridge/bridge-mcp.mjs
+/Applications/OneDrive.app/Contents/OneDrive Sync Service.app
+/Applications/OneDrive.app/Contents/StandaloneUpdater.app/Contents/MacOS/OneDriveStandaloneUpdater
+/Applications/OneDrive.app/Contents/SyncReporter.app/Contents/MacOS/SyncReporter
+/Applications/OneDrive.app
+/Applications/zoom.us.app/Contents/Library/LaunchAgents/ZoomUpdater.app/Contents/MacOS/ZoomUpdater
+/Applications/Google Drive.app
+/Applications/Tern.app/Contents/MacOS/tern
+/Applications/Kiri.app/Contents/MacOS/kiri
+/Library/Application Support/Microsoft/Defender/uninstall/install_helper
+/Library/Application Support/Google/GoogleUpdater/Current/GoogleUpdater.app/Contents/MacOS/GoogleUpdater

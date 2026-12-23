@@ -1,0 +1,12 @@
+gui/501/ai.hermes.gateway = {
+	active count = 1
+	state = running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 3
+	pid = 87719
+	last exit code = 75: EX_TEMPFAIL
+}

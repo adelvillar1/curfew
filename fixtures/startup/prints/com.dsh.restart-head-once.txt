@@ -1,0 +1,11 @@
+gui/501/com.dsh.restart-head-once = {
+	active count = 1
+	state = not running
+
+	program = /bin/bash
+	environment = {
+		API_TOKEN => FAKE-ENV-SECRET
+	}
+	runs = 14
+	last exit code = 127
+}

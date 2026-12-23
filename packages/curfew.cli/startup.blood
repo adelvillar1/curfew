@@ -1,0 +1,85 @@
+/// Text rendering for `curfew startup` (N0, read-only inventory). Pure
+/// assembly: every value comes from `curfew.model.startup_doc`; nothing is
+/// invented, no action is offered.
+namespace curfew.cli
+
+fn supad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out = "${out} ".clone() }
+    out
+}
+
+fn supad_start(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out = " ${out}".clone() }
+    out
+}
+
+fn sufit(s: str, width: u64) -> str {
+    if s.len() <= width { return s.clone() }
+    if width < 4u64 { return s[0u64..width].clone() }
+    let cut = std.text.floor_char_boundary(s.clone(), width - 3u64)
+    "${s[0u64..cut]}...".clone()
+}
+
+const SU_LABEL_W: u64 = 40
+const SU_KIND_W: u64 = 11
+const SU_SCOPE_W: u64 = 7
+const SU_STATE_W: u64 = 20
+const SU_VERDICT_W: u64 = 13
+const SU_RUNS_W: u64 = 5
+const SU_EXIT_W: u64 = 6
+const SU_RSS_W: u64 = 9
+const SU_OWNER_W: u64 = 14
+const SU_TRIGGER_W: u64 = 44
+
+fn su_state_cell(it: curfew.model.StartupItem) -> str {
+    if !it.running { return it.state.clone() }
+    match it.pid {
+        .Some(p) => "running pid ${p}".clone(),
+        .None => it.state.clone(),
+    }
+}
+
+fn su_runs_cell(it: curfew.model.StartupItem) -> str {
+    match it.runs {
+        .Some(r) => "${r}".clone(),
+        .None => "-".clone(),
+    }
+}
+
+fn su_exit_cell(it: curfew.model.StartupItem) -> str {
+    match it.last_exit {
+        .Some(e) => "${e}".clone(),
+        .None => "-".clone(),
+    }
+}
+
+fn su_rss_cell(it: curfew.model.StartupItem) -> str {
+    if it.rss_bytes == 0u64 { return "-".clone() }
+    curfew.cli.fmt_bytes(it.rss_bytes)
+}
+
+/// `curfew startup` human output: counts, verdict totals, one table row per
+/// item, warnings, the BTM-unavailable line and errors/notes.
+pub fn render_startup(doc: curfew.model.StartupDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let c = doc.counts.clone()
+    out.push("startup: ${doc.count} item(s) · filter ${doc.filter} · user ${c.user} (${c.user_plists} plist, ${c.user_stray} stray) · /Library ${c.system_agents} agent(s) + ${c.system_daemons} daemon(s) · login ${c.login} · unregistered ${c.unregistered} · apple hidden ${c.apple_hidden}".clone())
+    let s = doc.summary.clone()
+    out.push("verdicts: Protected ${s.protected} · Retired app ${s.retired_app} · Restart loop ${s.restart_loop} · Orphaned ${s.orphaned} · Admin required ${s.admin_required} · Disabled ${s.disabled} · App-managed ${s.app_managed} · Normal ${s.normal}".clone())
+    out.push("${supad_end("Label".clone(), SU_LABEL_W)}  ${supad_end("Kind".clone(), SU_KIND_W)}  ${supad_end("Scope".clone(), SU_SCOPE_W)}  ${supad_end("State".clone(), SU_STATE_W)}  ${supad_end("Verdict".clone(), SU_VERDICT_W)}  ${supad_start("Runs".clone(), SU_RUNS_W)}  ${supad_start("Exit".clone(), SU_EXIT_W)}  ${supad_start("RSS".clone(), SU_RSS_W)}  ${supad_end("Owner".clone(), SU_OWNER_W)}  Trigger".clone())
+    for it in doc.items.clone() {
+        out.push("${supad_end(sufit(it.label.clone(), SU_LABEL_W), SU_LABEL_W)}  ${supad_end(sufit(it.kind.clone(), SU_KIND_W), SU_KIND_W)}  ${supad_end(sufit(it.scope.clone(), SU_SCOPE_W), SU_SCOPE_W)}  ${supad_end(sufit(su_state_cell(it.clone()), SU_STATE_W), SU_STATE_W)}  ${supad_end(sufit(it.verdict.clone(), SU_VERDICT_W), SU_VERDICT_W)}  ${supad_start(su_runs_cell(it.clone()), SU_RUNS_W)}  ${supad_start(su_exit_cell(it.clone()), SU_EXIT_W)}  ${supad_start(su_rss_cell(it.clone()), SU_RSS_W)}  ${supad_end(sufit(it.owner.clone(), SU_OWNER_W), SU_OWNER_W)}  ${sufit(it.trigger.clone(), SU_TRIGGER_W)}".clone())
+    }
+    for it in doc.items.clone() {
+        if it.warning.len() > 0u64 { out.push("  warn ${it.label}: ${it.warning}".clone()) }
+        if it.review && it.warning.len() == 0u64 {
+            out.push("  review ${it.label}: ${it.verdict} (${it.rule})".clone())
+        }
+    }
+    out.push("btm: ${doc.btm.reason} (${doc.btm.settings_url})".clone())
+    for e in doc.errors { out.push("  error: ${e}".clone()) }
+    for n in doc.notes { out.push("  note: ${n}".clone()) }
+    out
+}
