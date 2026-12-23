@@ -118,6 +118,34 @@ test "apps list: rows, totals, state labels and the apps golden (KI-54)" {
     }
 }
 
+test "apps: one state-label source pins all six labels (KI-64)" {
+    let normal = curfew.model.AppRecord {
+        name: "Normal".clone(), bundle_path: "/Applications/Normal.app".clone(),
+        last_used: .Some(1797940000u64), eligibility: .Normal,
+    }
+    assert curfew.model.app_state_label(normal.clone()) == "Installed"
+    let never = curfew.model.AppRecord {
+        name: "Never".clone(), bundle_path: "/Applications/Never.app".clone(), eligibility: .Normal,
+    }
+    assert curfew.model.app_state_label(never.clone()) == "Never used"
+    let running = curfew.model.AppRecord {
+        name: "Busy".clone(), bundle_path: "/Applications/Busy.app".clone(), eligibility: .Running,
+    }
+    assert curfew.model.app_state_label(running.clone()) == "Running"
+    let prot = curfew.model.AppRecord {
+        name: "Prot".clone(), bundle_path: "/Applications/Prot.app".clone(), eligibility: .Protected,
+    }
+    assert curfew.model.app_state_label(prot.clone()) == "Protected"
+    let sys = curfew.model.AppRecord {
+        name: "Safari".clone(), bundle_path: "/Applications/Safari.app".clone(), eligibility: .System,
+    }
+    assert curfew.model.app_state_label(sys.clone()) == "System · protected"
+    let pkg = curfew.model.AppRecord {
+        name: "Ollama".clone(), bundle_path: "/Applications/Ollama.app".clone(), eligibility: .PackageManager,
+    }
+    assert curfew.model.app_state_label(pkg.clone()) == "Package manager"
+}
+
 test "apps: residue match certainty and last-used labels" {
     assert curfew.model.residue_certain("bundle-id")
     assert curfew.model.residue_certain("exact")

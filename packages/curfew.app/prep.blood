@@ -384,15 +384,6 @@ pub fn port_owner(item: curfew.model.ResidueItem) -> str {
     base
 }
 
-pub fn app_state(a: curfew.model.AppRecord) -> str {
-    if a.eligibility is .Running { "Running".clone() }
-    else if a.eligibility is .Protected { "Protected".clone() }
-    else if a.eligibility is .System { "System · protected".clone() }
-    else if a.eligibility is .PackageManager { "Package manager".clone() }
-    else if a.last_used is .None { "Never used".clone() }
-    else { "Installed".clone() }
-}
-
 pub fn app_residue_bytes(a: curfew.model.AppRecord) -> u64 {
     let t = 0u64
     for r in a.residue { t = t + r.bytes }

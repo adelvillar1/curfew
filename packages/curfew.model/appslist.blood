@@ -61,8 +61,8 @@ pub struct AppsDoc {
     notes: Vec<str>
 }
 
-/// State label for one app. Mirrors the Apps view copy
-/// (`curfew.app.prep.app_state`): Running, Protected, System · protected,
+/// State label for one app: the one source of truth for both the Apps view
+/// and `curfew apps` (KI-64) — Running, Protected, System · protected,
 /// Package manager, Never used, Installed. Display text only — the rules stay
 /// in `app_eligibility`.
 pub fn app_state_label(a: AppRecord) -> str {

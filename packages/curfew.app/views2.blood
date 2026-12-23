@@ -608,7 +608,7 @@ fn app_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, filtered: Vec<u64
                 v.text_box("c3", fmt_bytes(app_residue_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink2))
                 v.text_box("c4", fmt_bytes(app_total_bytes(a)), .Fill, .Hug, st_right(mut v, 11.0, ui.FACE_MONO, p.ink))
                 v.col("c5", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                    chip(mut v, "st", 11.0, p, app_state(a), sc)
+                    chip(mut v, "st", 11.0, p, curfew.model.app_state_label(a), sc)
                     match app_note_for(s.app_notes.clone(), a.name.clone()) {
                         .Some(n) => v.text("an", ellip(n.text.clone(), 24u64), st(mut v, 10.0, ui.FACE_REGULAR, if n.ok { p.sage } else { p.amber })),
                         .None => (),
