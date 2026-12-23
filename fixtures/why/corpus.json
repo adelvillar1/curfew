@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "captured_at": 1797940800,
+    "hostname": "curfew-fixture-mac",
+    "version": "2.0.0-m5a1",
+    "booted_at": 1797900000,
+    "home": "/Users/owner",
+    "caller_uid": 501,
+    "current_session_id": "sess-live-1",
+    "current_cwd": "/Users/owner/Projects/app",
+    "temp_root": "/var/folders/ab/cd/T",
+    "curfew_ancestors": [],
+    "live_sessions": ["sess-live-1"],
+    "ended_sessions": [],
+    "scan": "complete",
+    "incomplete_reasons": [],
+    "unreadable_paths": [],
+    "errors": [],
+    "notes": ["why fixture corpus: one case per source/exit-code path"]
+  },
+  "processes": [
+    {"pid": 1, "ppid": 0, "uid": 0, "command": "/sbin/launchd", "exe": "/sbin/launchd", "start_time": 0, "age_secs": 400000, "rss_bytes": 4000000},
+    {"pid": 900, "ppid": 1, "uid": 0, "command": "/usr/sbin/syslogd", "exe": "/usr/sbin/syslogd", "start_time": 10, "age_secs": 900000},
+    {"pid": 901, "ppid": 900, "uid": 501, "command": "/opt/tools/worker --loop", "exe": "/opt/tools/worker", "start_time": 20, "age_secs": 100},
+    {"pid": 910, "ppid": 1, "uid": 501, "command": "/usr/bin/python3 /Users/owner/jobs/sync.py", "exe": "/usr/bin/python3", "start_time": 30, "age_secs": 5000, "launchd_label": "dev.owner.sync", "launchd_plist": "/Users/owner/Library/LaunchAgents/dev.owner.sync.plist", "launchd_keepalive": true, "launchd_trigger": "StartInterval", "launchd_logs": "/Users/owner/Library/Logs/sync.log"},
+    {"pid": 920, "ppid": 1, "uid": 0, "command": "/usr/sbin/sshd -D", "exe": "/usr/sbin/sshd", "start_time": 40, "age_secs": 200000},
+    {"pid": 921, "ppid": 920, "uid": 501, "command": "/bin/zsh", "exe": "/bin/zsh", "start_time": 50, "age_secs": 15000, "remote_addr": "203.0.113.9", "tty": "ttys003"},
+    {"pid": 930, "ppid": 1, "uid": 0, "command": "/usr/sbin/cron", "exe": "/usr/sbin/cron", "start_time": 60, "age_secs": 200000},
+    {"pid": 931, "ppid": 930, "uid": 501, "command": "/bin/sh /Users/owner/bin/job.sh", "exe": "/bin/sh", "start_time": 70, "age_secs": 12000},
+    {"pid": 940, "ppid": 1, "uid": 501, "command": "/opt/homebrew/bin/pm2 start app.js", "exe": "/opt/homebrew/bin/pm2", "start_time": 80, "age_secs": 50000},
+    {"pid": 941, "ppid": 940, "uid": 501, "command": "node /Users/owner/Projects/app/pm2child.js", "exe": "/opt/homebrew/bin/node", "start_time": 90, "age_secs": 40000},
+    {"pid": 1000, "ppid": 1, "uid": 501, "command": "/bin/zsh -l", "exe": "/bin/zsh", "start_time": 100, "age_secs": 10000, "session_id": "sess-live-1"},
+    {"pid": 1001, "ppid": 1000, "uid": 501, "command": "node /Users/owner/Projects/app/server.js", "exe": "/opt/homebrew/bin/node", "cwd": "/Users/owner/Projects/app", "start_time": 110, "age_secs": 5000, "rss_bytes": 120000000, "session_id": "sess-live-1", "ports": [4242], "open_files": ["/Users/owner/Projects/app/server.js", "/Users/owner/.cache/pkg/held.lock"]},
+    {"pid": 1002, "ppid": 1001, "uid": 501, "command": "node /Users/owner/Projects/app/child.js", "exe": "/opt/homebrew/bin/node", "start_time": 120, "age_secs": 4000},
+    {"pid": 1004, "ppid": 1002, "uid": 501, "command": "node /Users/owner/Projects/app/second.js", "exe": "/opt/homebrew/bin/node", "start_time": 140, "age_secs": 3000},
+    {"pid": 1003, "ppid": 1, "uid": 501, "command": "/Applications/Calc.app/Contents/MacOS/Calc", "exe": "/Applications/Calc.app/Contents/MacOS/Calc", "start_time": 130, "age_secs": 2000},
+    {"pid": 1010, "ppid": 1, "uid": 501, "command": "/usr/bin/tail -f /dev/null", "exe": "/usr/bin/tail", "start_time": 200, "age_secs": 5000, "witness_observed": true, "witness_root_exited": true, "launchd_checked": true},
+    {"pid": 1020, "ppid": 1, "uid": 501, "command": "/opt/tools/second-tool --serve", "exe": "/opt/tools/second-tool", "start_time": 210, "age_secs": 4000},
+    {"pid": 1030, "ppid": 1, "uid": 0, "command": "/opt/tools/root-helper", "exe": "/opt/tools/root-helper", "start_time": 220, "age_secs": 4000}
+  ],
+  "ports": [
+    {"port": 4242, "address": "127.0.0.1", "pid": 1001},
+    {"port": 7000, "address": "127.0.0.1", "pid": 1, "socket_jobs": [{"label": "dev.owner.sock", "plist": "/Users/owner/Library/LaunchAgents/dev.owner.sock.plist", "program": "/opt/homebrew/bin/sockd", "sock_service": "7000"}]},
+    {"port": 7001, "address": "0.0.0.0", "pid": 1, "socket_jobs": [{"label": "dev.a.sock", "plist": "/Users/owner/Library/LaunchAgents/dev.a.sock.plist", "program": "/usr/local/bin/a", "sock_service": "7001"}, {"label": "dev.b.sock", "plist": "/Users/owner/Library/LaunchAgents/dev.b.sock.plist", "program": "/usr/local/bin/b", "sock_service": "7001"}]}
+  ],
+  "disk": [
+    {"id": "disk-held", "path": "/Users/owner/.cache/pkg/held.lock", "bytes": 4096, "age_secs": 864000, "live_held": true, "file_holders": [1001]}
+  ],
+  "symlinks": [],
+  "worktrees": [],
+  "sessions": [],
+  "apps": [
+    {
+      "name": "Calc", "bundle_path": "/Applications/Calc.app", "bundle_id": "dev.calc.app", "version": "1.0",
+      "last_used": 1797930000, "bundle_bytes": 1048576, "residue": [],
+      "running_pids": [1003], "system": false, "package_manager": false, "protected_app": false
+    }
+  ]
+}

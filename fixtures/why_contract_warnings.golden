@@ -1,0 +1,1 @@
+{"Target":"pid:1010","PID":1010,"Process":"tail","Command":"/usr/bin/tail -f /dev/null","Warnings":[{"code":"no_supervisor","text":"no known supervisor and parent exited"}]}

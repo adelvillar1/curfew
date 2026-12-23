@@ -1,0 +1,439 @@
+/// M5a1 `curfew why`: target resolution, chain rules, sources, socket jobs,
+/// warnings, file holders, JSON contract goldens, exit-code matrix.
+namespace curfew.tests
+
+fn why_ask(target: str, pid: u32) -> curfew.model.WhyAsk {
+    curfew.model.WhyAsk {
+        target: target.clone(), pid, file: "".clone(), holders: Vec.new<u32>(),
+        ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+    }
+}
+
+fn why_of(corpus: curfew.model.Corpus, pid: u32) -> curfew.model.WhyReport {
+    curfew.model.why_report(corpus, why_ask("pid:${pid}", pid))
+}
+
+fn why_has_code(r: curfew.model.WhyReport, code: str) -> bool {
+    for w in r.warnings {
+        if w.code == code { return true }
+    }
+    false
+}
+
+fn why_codes(r: curfew.model.WhyReport) -> Vec<str> {
+    let out = Vec.new<str>()
+    for w in r.warnings { out.push(w.code.clone()) }
+    out
+}
+
+fn why_fixture() -> curfew.model.Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    curfew.cli.fixtures.load_file("fixtures/why/corpus.json")?
+}
+
+// ---- target resolution: name first, arguments second, --exact, empty ----
+
+test "why target: name matches first, arguments only when no name matched" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let by_name = curfew.model.why_name_match(c.processes, "second-tool".clone(), false)
+        assert by_name.via == "name"
+        assert by_name.found
+        assert by_name.pids.len() == 1u64 && by_name.pids[0] == 1020u32
+
+        // no process is named "server.js": the argument path resolves it
+        let by_args = curfew.model.why_name_match(c.processes, "server.js".clone(), false)
+        assert by_args.via == "args"
+        assert by_args.pids.len() == 1u64 && by_args.pids[0] == 1001u32
+
+        // node is a name match for every node process (never an args match)
+        let many = curfew.model.why_name_match(c.processes, "node".clone(), false)
+        assert many.via == "name"
+        assert many.pids.len() == 4u64
+        assert many.pids.contains(1001u32) && many.pids.contains(941u32)
+        assert !many.pids.contains(910u32)
+    }
+}
+
+test "why target: --exact matches whole names and path segments, not substrings" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let sub = curfew.model.why_name_match(c.processes, "nod".clone(), false)
+        assert sub.pids.len() == 4u64
+        let exact = curfew.model.why_name_match(c.processes, "nod".clone(), true)
+        assert exact.pids.len() == 0u64 && !exact.found
+        let node_exact = curfew.model.why_name_match(c.processes, "node".clone(), true)
+        assert node_exact.via == "name"
+        assert node_exact.pids.len() == 4u64
+        assert !node_exact.pids.contains(910u32)
+        // a whole path segment matches under --exact (bundle directory name)
+        let seg = curfew.model.why_name_match(c.processes, "Calc.app".clone(), true)
+        assert seg.pids.len() == 1u64 && seg.pids[0] == 1003u32
+    }
+}
+
+test "why target: empty value is invalid, never match-all" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let empty = curfew.model.why_name_match(c.processes, "".clone(), false)
+        assert empty.invalid
+        assert empty.pids.len() == 0u64
+        assert empty.note.contains("never match-all")
+        let blank = curfew.model.why_name_match(c.processes, "   ".clone(), false)
+        assert blank.invalid
+        let app = curfew.model.why_app_match(c.clone(), "".clone())
+        assert app.invalid
+        let pid0 = curfew.model.why_pid_match(c.processes, 0u32)
+        assert pid0.invalid
+        let port0 = curfew.model.why_port_match(c.ports, 0u16)
+        assert port0.invalid
+    }
+}
+
+test "why target: --pid and --port resolve, missing ones are not found" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let hit = curfew.model.why_pid_match(c.processes, 1001u32)
+        assert hit.found && hit.pids.len() == 1u64 && hit.pids[0] == 1001u32
+        let miss = curfew.model.why_pid_match(c.processes, 909999u32)
+        assert !miss.found && miss.pids.len() == 0u64
+        let port = curfew.model.why_port_match(c.ports, 4242u16)
+        assert port.found
+        assert port.port is std.Option.Some(4242u16)
+        let noport = curfew.model.why_port_match(c.ports, 6553u16)
+        assert !noport.found
+    }
+}
+
+// ---- chain rules over the fixture corpus ----
+
+test "why chain: recycled pid stops the chain, source unknown, warning parent_exited" {
+    provide { std.sys.SystemFs } {
+        let c = load_corpus()?
+        let r = why_of(c, 500u32)
+        assert r.ancestry.len() == 1u64
+        assert r.ancestry[0].pid == 500u32 && r.ancestry[0].parent_exited
+        assert r.source.kind is .Unknown
+        assert r.context.note.contains("pid recycled")
+        assert why_has_code(r.clone(), "parent_exited")
+        assert curfew.model.why_exit_code(r, false) == 1u8
+    }
+}
+
+test "why chain: adoption by init is labelled adopted, not started by" {
+    provide { std.sys.SystemFs } {
+        let c = load_corpus()?
+        let r = why_of(c, 520u32)
+        assert r.ancestry.len() == 1u64 && r.ancestry[0].parent_exited
+        assert r.source.kind is .Init
+        assert r.source.description.contains("adopted")
+        assert !r.source.description.contains("started by")
+        assert r.context.note.contains("session mismatch")
+    }
+}
+
+test "why chain: unreadable parent is permission (exit 3), gone parent is exited (exit 1)" {
+    provide { std.sys.SystemFs } {
+        let c = load_corpus()?
+        let unreadable = why_of(c.clone(), 510u32)
+        assert unreadable.ancestry[0].unreadable && !unreadable.ancestry[0].parent_exited
+        assert unreadable.source.description.contains("parent unreadable")
+        assert unreadable.warnings.len() == 0u64
+        assert curfew.model.why_exit_code(unreadable, false) == 3u8
+
+        let gone = why_of(c, 530u32)
+        assert gone.ancestry[0].parent_exited && !gone.ancestry[0].unreadable
+        assert gone.context.note.contains("parent pid absent")
+        assert why_has_code(gone.clone(), "parent_exited")
+        assert curfew.model.why_exit_code(gone, false) == 1u8
+    }
+}
+
+test "why ancestry: root-to-target order and loop protection" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let refs = curfew.model.why_ancestry(c.clone(), 1004u32)
+        assert refs.len() == 5u64
+        assert refs[0].pid == 1u32
+        assert refs[1].pid == 1000u32
+        assert refs[2].pid == 1001u32
+        assert refs[3].pid == 1002u32
+        assert refs[4].pid == 1004u32
+        let tail = curfew.model.why_ancestry(c, 1002u32)
+        assert tail[tail.len() - 1u64].pid == 1002u32
+    }
+}
+
+test "why ancestry: a self-parented loop and a missing pid terminate" {
+    provide { std.sys.SystemFs } {
+        let loop_p = curfew.model.ProcFact { pid: 77, ppid: 77, uid: 501, command: "/bin/zsh", start_time: 10 }
+        let refs = curfew.model.walk_chain([loop_p.clone()], loop_p.clone(), base_ctx()).refs
+        assert refs.len() == 1u64
+        let none = curfew.model.why_ancestry(load_corpus()?, 424242u32)
+        assert none.len() == 0u64
+    }
+}
+
+// ---- source taxonomy ----
+
+test "why source: launchd carries label, plist, KeepAlive, trigger and Logs" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let r = why_of(c, 910u32)
+        assert r.source.kind is .Launchd
+        assert r.source.name == "dev.owner.sync"
+        assert r.source.unit_file is std.Option.Some(_)
+        assert r.source.logs is std.Option.Some(_)
+        assert map_is(r.source.details, "label", "dev.owner.sync")
+        assert map_is(r.source.details, "domain", "LaunchAgent")
+        assert map_is(r.source.details, "keep_alive", "true")
+        assert map_is(r.source.details, "trigger", "StartInterval")
+        assert r.context.verdict == "Keep" && r.context.rule == "proc.launchd_service"
+    }
+}
+
+test "why source: shell, ssh, cron, supervisor, init, unknown" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let shell = why_of(c.clone(), 1001u32)
+        assert shell.source.kind is .Shell && shell.source.name == "zsh"
+        assert map_is(shell.source.details, "session", "sess-live-1")
+        assert shell.context.verdict == "Keep" && shell.context.rule == "proc.session_owned"
+        assert curfew.model.why_exit_code(shell, false) == 0u8
+
+        let ssh = why_of(c.clone(), 921u32)
+        assert ssh.source.kind is .Ssh
+        assert map_is(ssh.source.details, "remote_ip", "203.0.113.9")
+        assert map_is(ssh.source.details, "tty", "ttys003")
+
+        let cron = why_of(c.clone(), 931u32)
+        assert cron.source.kind is .Cron
+
+        let sup = why_of(c.clone(), 941u32)
+        assert sup.source.kind is .Supervisor && sup.source.name == "pm2"
+        assert map_is(sup.source.details, "manager", "pm2")
+
+        let init = why_of(c.clone(), 1003u32)
+        assert init.source.kind is .Init
+        assert init.source.description.contains("adopted by init")
+        assert init.context.verdict == "Keep" && init.context.rule == "proc.app_owned"
+
+        let unk = why_of(c, 901u32)
+        assert unk.source.kind is .Unknown
+        assert map_is(unk.source.details, "why", "no-explaining-ancestor")
+        assert unk.warnings.len() == 0u64
+        assert curfew.model.why_exit_code(unk, false) == 6u8
+    }
+}
+
+// ---- socket-activated launchd jobs ----
+
+test "why port: one socket job resolves; two jobs stay launchd; an owner resolves to its process" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let one = curfew.model.why_report_port(c.clone(), "port:7000".clone(), 7000u16, Vec.new<u32>())
+        assert one.source.kind is .Launchd && one.source.name == "dev.owner.sock"
+        assert one.source.description.contains("socket-activated")
+        assert map_is(one.source.details, "program", "/opt/homebrew/bin/sockd")
+        assert one.context.rule == "port.socket_job" && one.context.verdict == "Keep"
+        assert one.context.note.contains("Sockets: port 7000 (launchd starts /opt/homebrew/bin/sockd on a connection)")
+        assert one.ancestry.len() == 1u64 && one.ancestry[0].pid == 1u32
+        assert curfew.model.why_exit_code(one, false) == 0u8
+
+        let two = curfew.model.why_report_port(c.clone(), "port:7001".clone(), 7001u16, Vec.new<u32>())
+        assert two.source.kind is .Launchd && two.source.name == "launchd"
+        assert two.source.description.contains("ambiguous: 2 jobs claim port 7001")
+        assert two.context.rule == "port.socket_job_ambiguous"
+        assert two.context.verdict == "Keep"
+        assert why_has_code(two.clone(), "public_bind")
+        assert curfew.model.why_exit_code(two, false) == 1u8
+
+        let owned = curfew.model.why_report_port(c.clone(), "port:4242".clone(), 4242u16, Vec.new<u32>())
+        assert owned.context.rule == "port.owner_keep"
+        assert owned.process is std.Option.Some(_)
+        assert owned.context.ports.len() == 1u64 && owned.context.ports[0] == 4242u16
+
+        let missing = curfew.model.why_report_port(c, "port:6553".clone(), 6553u16, Vec.new<u32>())
+        assert missing.process is std.Option.None
+        assert missing.context.rule == "why.missing_port"
+    }
+}
+
+// ---- warnings (review reasons only) ----
+
+test "why warnings: codes carried, never a verdict change" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let root = why_of(c.clone(), 1030u32)
+        let codes = why_codes(root.clone())
+        assert codes.contains("root".clone())
+        assert codes.contains("no_supervisor".clone())
+        assert root.context.verdict == "Keep" && root.context.rule == "proc.other_uid"
+
+        let tail = why_of(c.clone(), 1010u32)
+        assert why_has_code(tail.clone(), "no_supervisor")
+        assert tail.context.verdict == "ClearNow" && tail.context.rule == "proc.orphan_clear"
+        assert curfew.model.why_exit_code(tail, false) == 1u8
+
+        let row = curfew.model.why_warnings_row(c.clone(), "pid:1030".clone(), 1030u32)
+        assert row.pid == 1030u32
+        assert row.process == "root-helper"
+        assert row.command == "/opt/tools/root-helper"
+        assert row.warnings.len() == root.warnings.len()
+
+        let quiet = curfew.model.why_warnings_row(c, "pid:1001".clone(), 1001u32)
+        assert quiet.warnings.len() == 0u64
+    }
+}
+
+// ---- file holders ----
+
+test "why file: holders come from the facts and resolve to their processes" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let held = curfew.model.why_file_holders(c.clone(), "/Users/owner/.cache/pkg/held.lock".clone())
+        assert held.len() == 1u64 && held[0] == 1001u32
+        let dir = curfew.model.why_file_holders(c.clone(), "/Users/owner/Projects/app".clone())
+        assert dir.len() == 1u64 && dir[0] == 1001u32
+        assert curfew.model.why_file_holders(c.clone(), "/nowhere".clone()).len() == 0u64
+
+        let r = curfew.model.why_report(c, curfew.model.WhyAsk {
+            target: "file:/Users/owner/.cache/pkg/held.lock".clone(), pid: 1001u32,
+            file: "/Users/owner/.cache/pkg/held.lock".clone(), holders: [1001u32],
+            ambiguous: Vec.new<u32>(), notes: Vec.new<str>(),
+        })
+        assert r.context.file_holders.len() == 1u64
+        assert r.context.file_holders[0].pid == 1001u32
+        assert r.context.file_holders[0].command.contains("server.js")
+        assert r.target == "file:/Users/owner/.cache/pkg/held.lock"
+    }
+}
+
+// ---- app target ----
+
+test "why app: running pids from the app record, else the bundle path in the process" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let calc = curfew.model.why_app_match(c, "Calc".clone())
+        assert calc.found && calc.pids.len() == 1u64 && calc.pids[0] == 1003u32
+        assert calc.note.contains("/Applications/Calc.app")
+        let miss = curfew.model.why_app_match(c.clone(), "NotInstalled".clone())
+        assert !miss.found && miss.pids.len() == 0u64
+
+        // no app record needed: a process whose executable sits under /<name>.app
+        let main = load_corpus()?
+        let design = curfew.model.why_app_match(main, "Open Design".clone())
+        assert design.found && design.pids.len() == 1u64 && design.pids[0] == 210u32
+    }
+}
+
+// ---- tree / short ----
+
+test "why tree: children carry source and warnings; --short carries ppid and parent_exited" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let t = curfew.model.why_tree(c.clone(), "pid:1001".clone(), 1001u32)
+        assert t.children.len() == 1u64
+        assert t.children[0].pid == 1002u32
+        assert t.children[0].source == "shell"
+        assert t.children[0].children.len() == 1u64
+        assert t.children[0].children[0].pid == 1004u32
+        assert t.children[0].children[0].children.len() == 0u64
+        let leaf = curfew.model.why_tree(c.clone(), "pid:1004".clone(), 1004u32)
+        assert leaf.children.len() == 0u64
+
+        let row = curfew.model.why_short_row(c.clone(), 1001u32)
+        match row {
+            .Some(r) => {
+                assert r.pid == 1001u32 && r.ppid is std.Option.Some(1000u32)
+                assert !r.parent_exited
+            }
+            .None => assert false
+        }
+        let main = load_corpus()?
+        let orphan = curfew.model.why_short_row(main, 530u32)
+        match orphan {
+            .Some(r) => assert r.parent_exited,
+            .None => assert false
+        }
+        assert curfew.model.why_short_rows(c, [1001u32, 909999u32]).len() == 1u64
+    }
+}
+
+// ---- JSON contract goldens ----
+
+test "why JSON contract: report golden" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let got = std.json.encode(why_of(c.clone(), 910u32))
+        let golden = std.sys.Fs.read_text("fixtures/why_contract_report.golden")?
+        assert got == golden.trim()
+        assert got.contains("\"Target\":") && got.contains("\"Process\":")
+        assert got.contains("\"Ancestry\":") && got.contains("\"Source\":")
+        assert got.contains("\"Warnings\":") && got.contains("\"Context\":")
+        assert got.contains("\"FileHolders\":") && got.contains("\"Ambiguous\":")
+        let decoded = std.json.decode<curfew.model.WhyReport>(got.clone())?
+        assert std.json.encode(decoded) == got
+    }
+}
+
+test "why JSON contract: tree, short and warnings goldens" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let tree = std.json.encode(curfew.model.why_tree(c.clone(), "pid:1001".clone(), 1001u32))
+        assert tree == std.sys.Fs.read_text("fixtures/why_contract_tree.golden")?.trim()
+        let tree_dec = std.json.decode<curfew.model.WhyTree>(tree.clone())?
+        assert std.json.encode(tree_dec) == tree
+
+        let short = std.json.encode(curfew.model.why_short_rows(c.clone(), [1001u32, 1002u32]))
+        assert short == std.sys.Fs.read_text("fixtures/why_contract_short.golden")?.trim()
+        assert short.contains("\"PID\":") && short.contains("\"Command\":")
+        assert short.contains("\"PPID\":") && short.contains("\"ParentExited\":")
+        let short_dec = std.json.decode<Vec<curfew.model.WhyShortRow>>(short.clone())?
+        assert std.json.encode(short_dec) == short
+
+        let warn = std.json.encode(curfew.model.why_warnings_row(c, "pid:1010".clone(), 1010u32))
+        assert warn == std.sys.Fs.read_text("fixtures/why_contract_warnings.golden")?.trim()
+        assert warn.contains("\"Target\":") && warn.contains("\"PID\":")
+        assert warn.contains("\"Process\":") && warn.contains("\"Command\":") && warn.contains("\"Warnings\":")
+    }
+}
+
+// ---- exit code matrix ----
+
+test "why exit codes: 0 clean, 1 warnings/review, 3 permission, 4 ambiguous, 6 cause unknown" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let clean = why_of(c.clone(), 1001u32)
+        assert curfew.model.why_exit_code(clean.clone(), false) == 0u8
+        // an ambiguous target is 4 even when the first match is clean
+        assert curfew.model.why_exit_code(clean, true) == 4u8
+
+        let warned = why_of(c.clone(), 1010u32)
+        assert curfew.model.why_exit_code(warned, false) == 1u8
+
+        let unknown = why_of(c.clone(), 901u32)
+        assert curfew.model.why_exit_code(unknown, false) == 6u8
+
+        // 3 permission comes from an unreadable parent (fixture corpus pid 510)
+        let unreadable = why_of(load_corpus()?, 510u32)
+        assert curfew.model.why_exit_code(unreadable, false) == 3u8
+
+        // a Review port item with no warnings is still exit 1
+        let gap = curfew.model.why_report_port(c, "port:7001".clone(), 7001u16, Vec.new<u32>())
+        assert curfew.model.why_exit_code(gap, false) == 1u8
+    }
+}
+
+test "why report: ambiguous matches are listed, the asked pid is never repeated as ambiguous" {
+    provide { std.sys.SystemFs } {
+        let c = why_fixture()?
+        let r = curfew.model.why_report(c, curfew.model.WhyAsk {
+            target: "name:node".clone(), pid: 1001u32, file: "".clone(), holders: Vec.new<u32>(),
+            ambiguous: [1001u32, 1002u32, 1004u32], notes: ["matched command-line arguments".clone()],
+        })
+        assert r.context.ambiguous.len() == 2u64
+        assert r.context.ambiguous[0] == 1002u32
+        assert r.context.notes.len() == 1u64
+        assert r.context.notes[0].contains("command-line arguments")
+    }
+}
