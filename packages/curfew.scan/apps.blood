@@ -149,29 +149,71 @@ pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<Di
         drafts.push(d)
         roots.push(DiskRoot { key: "app:${idx}".clone(), path: bundle.clone(), label: "app-bundle".clone() })
     }
-    // Spotlight last-used dates: 40 bundles per mdls call, one capture batch in
-    // order (KI-50: `run_argvs` dropped the dates; see `run_tools_batch`).
+    // Spotlight last-used dates: 40 bundles per mdls call. mdls stops at the
+    // first path it cannot read and prints `<arg>: could not find <path>.`,
+    // returning nothing for the rest of its argv; so each batch is
+    // length-checked against its arg count and any shortfall is re-queried one
+    // path per call instead of being shifted onto other apps (KI-57). The
+    // batched capture itself is KI-50 (`run_tools_batch`).
     let mdls_args = Vec.new<Vec<str>>()
-    let mdls_counts = Vec.new<u64>()
+    let mdls_batch_paths = Vec.new<Vec<str>>()
     let start = 0u64
     while start < paths.len() {
         let end = if start + 40u64 > paths.len() { paths.len() } else { start + 40u64 }
         let args = Vec.new<str>()
         args.push("-name".clone())
         args.push("kMDItemLastUsedDate".clone())
-        for i in start..end { args.push(paths[i].clone()) }
+        let batch_paths = Vec.new<str>()
+        for i in start..end {
+            args.push(paths[i].clone())
+            batch_paths.push(paths[i].clone())
+        }
         mdls_args.push(args.clone())
-        mdls_counts.push(end - start)
+        mdls_batch_paths.push(batch_paths.clone())
         start = end
     }
     let mdls_outs = run_tools_batch("/usr/bin/mdls", mdls_args, 12u64)
-    let dates = Vec.new<Option<u64>>()
-    for j in 0..mdls_outs.len() {
-        let out = mdls_outs[j].clone()
-        if !out.ok && out.stdout.trim().len() == 0u64 && j < mdls_counts.len() {
-            errors.push("mdls failed for ${mdls_counts[j]} app bundle(s): ${out.stderr.trim()}".clone())
+    let batches = Vec.new<MdlsBatch>()
+    for j in 0..mdls_batch_paths.len() {
+        let stdout = "".clone()
+        if j < mdls_outs.len() {
+            let out = mdls_outs[j].clone()
+            stdout = out.stdout.clone()
+            if !out.ok && out.stdout.trim().len() == 0u64 {
+                errors.push("mdls failed for ${mdls_batch_paths[j].len()} app bundle(s): ${out.stderr.trim()}".clone())
+            }
         }
-        for d in parse_mdls_dates(out.stdout.clone()) { dates.push(d) }
+        batches.push(MdlsBatch { paths: mdls_batch_paths[j].clone(), stdout: stdout.clone() })
+    }
+    let aligned = align_mdls_batches(batches)
+    for s in aligned.shortfalls { errors.push(s.clone()) }
+    let dates = aligned.dates.clone()
+    let unreadable = 0u64
+    if aligned.requery.len() > 0u64 {
+        // Per-path re-query for the paths whose batch aborted before them.
+        let requery_args = Vec.new<Vec<str>>()
+        for idx in aligned.requery {
+            let a = Vec.new<str>()
+            a.push("-name".clone())
+            a.push("kMDItemLastUsedDate".clone())
+            a.push(paths[idx].clone())
+            requery_args.push(a.clone())
+        }
+        let requery_outs = run_tools_batch("/usr/bin/mdls", requery_args, 12u64)
+        for q in 0..aligned.requery.len() {
+            let idx = aligned.requery[q]
+            let one = Vec.new<Option<u64>>()
+            if q < requery_outs.len() {
+                one = parse_mdls_dates(requery_outs[q].stdout.clone())
+            }
+            if one.len() == 1u64 {
+                dates[idx] = one[0]
+            } else {
+                // mdls could not read this bundle (e.g. dangling symlink): never guessed.
+                unreadable += 1u64
+                notes.push("mdls: no Spotlight metadata for ${paths[idx].clone()} (counted as no last-used date)".clone())
+            }
+        }
     }
     let nulls = 0u64
     for i in 0..drafts.len() {
@@ -180,6 +222,9 @@ pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<Di
                 .Some(ts) => { drafts[i].last_used = .Some(ts) }
                 .None => { drafts[i].last_used = .None; nulls += 1u64 }
             }
+        } else {
+            drafts[i].last_used = .None
+            nulls += 1u64
         }
         // running pids: executable or command under the bundle
         let prefix = "${drafts[i].bundle_path}/".clone()
@@ -200,7 +245,7 @@ pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<Di
         }
     }
     if nulls > 0u64 {
-        notes.push("mdls: ${nulls} app bundle(s) returned no Spotlight last-used date (shown as Never, never guessed)".clone())
+        notes.push("mdls: ${nulls} app bundle(s) have no Spotlight last-used date (${unreadable} unreadable by mdls; shown as Never, never guessed)".clone())
     }
     let _ = notes
     drafts

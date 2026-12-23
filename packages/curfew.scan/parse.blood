@@ -346,6 +346,56 @@ pub fn parse_mdls_dates(text: str) -> Vec<Option<u64>> {
     out
 }
 
+/// One mdls call: the bundle paths it was given (in argv order) and its stdout.
+pub struct MdlsBatch {
+    paths: Vec<str> = []
+    stdout: str = ""
+}
+
+/// How a list of mdls batches lines up against the app paths that were asked
+/// for. mdls stops at the first path it cannot read (`<arg>: could not find
+/// <path>.`) and emits nothing for the rest of its argv, so a batch can return
+/// fewer entries than args; results must never be concatenated positionally
+/// across a shortfall (KI-57).
+pub struct MdlsAlign {
+    /// One slot per path, in batch order: `.None` when mdls reported no date
+    /// or never reached the path (see `requery`, then overwrite in place).
+    dates: Vec<Option<u64>> = []
+    /// Global path indices a batch aborted before reaching.
+    requery: Vec<u64> = []
+    /// One named message per batch whose entry count did not match its args.
+    shortfalls: Vec<str> = []
+}
+
+pub fn align_mdls_batches(batches: Vec<MdlsBatch>) -> MdlsAlign {
+    let out = MdlsAlign {}
+    let base = 0u64
+    for b in batches {
+        let n = b.paths.len()
+        let parsed = parse_mdls_dates(b.stdout.clone())
+        let k = parsed.len()
+        if k == n {
+            for d in parsed { out.dates.push(d) }
+        } else if k < n {
+            for d in parsed { out.dates.push(d) }
+            for i in k..n {
+                out.dates.push(.None)
+                out.requery.push(base + i)
+            }
+            out.shortfalls.push("mdls: batch aborted after ${k} of ${n} app bundle(s) (${n - k} unassigned); re-queried per path".clone())
+        } else {
+            // More entries than args: no positional alignment is trustworthy.
+            for i in 0..n {
+                out.dates.push(.None)
+                out.requery.push(base + i)
+            }
+            out.shortfalls.push("mdls: batch returned ${k} entries for ${n} app bundle(s) (overrun); re-queried per path".clone())
+        }
+        base = base + n
+    }
+    out
+}
+
 /// `2026-12-23 01:37:43 +0000` -> epoch seconds.
 pub fn parse_mdls_date(v: str) -> Option<u64> {
     // Only the UTC form `+0000` is accepted; anything else is reported as no date.

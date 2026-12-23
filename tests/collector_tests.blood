@@ -80,6 +80,72 @@ test "sysctl boottime and mdls batch dates (null stays null)" {
     assert empty.len() == 0u64
 }
 
+test "mdls batch alignment: a shortfall batch never shifts dates onto later apps" {
+    // Batch 1 (2 paths, 2 entries: one date, one null) is fully aligned.
+    let b1 = curfew.scan.MdlsBatch {
+        paths: ["/Applications/A.app".clone(), "/Applications/B.app".clone()],
+        stdout: "kMDItemLastUsedDate = 2026-12-20 15:58:46 +0000\nkMDItemLastUsedDate = (null)\n".clone(),
+    }
+    // Batch 2 (3 paths) aborts on its second arg: one entry, then
+    // `<arg>: could not find <path>.` and nothing for the third.
+    let b2 = curfew.scan.MdlsBatch {
+        paths: ["/Applications/C.app".clone(), "/Applications/Missing.app".clone(), "/Applications/D.app".clone()],
+        stdout: "kMDItemLastUsedDate = (null)\n/Applications/C.app: could not find /Applications/Missing.app.\n".clone(),
+    }
+    // Batch 3 (1 path, 1 entry) lands at its own index, not at index 2.
+    let b3 = curfew.scan.MdlsBatch {
+        paths: ["/Applications/E.app".clone()],
+        stdout: "kMDItemLastUsedDate = 2026-12-09 15:39:58 +0000\n".clone(),
+    }
+    let a = curfew.scan.align_mdls_batches([b1, b2, b3])
+    assert a.dates.len() == 6u64
+    assert a.dates[0] == .Some(1797782326u64)
+    assert a.dates[1] is .None
+    assert a.dates[2] is .None
+    // shortfall slots are unassigned, never filled from the next batch
+    assert a.dates[3] is .None && a.dates[4] is .None
+    assert a.dates[5] == .Some(1796830798u64)
+    // only the paths after the abort are re-queried, by global index
+    assert a.requery.len() == 2u64
+    assert a.requery[0] == 3u64 && a.requery[1] == 4u64
+    assert a.shortfalls.len() == 1u64
+    assert a.shortfalls[0].contains("aborted after 1 of 3")
+    assert a.shortfalls[0].contains("2 unassigned")
+}
+
+test "mdls batch alignment: fully aligned batches need no re-query; overrun trusts nothing" {
+    let ok = curfew.scan.MdlsBatch {
+        paths: ["/A.app".clone(), "/B.app".clone()],
+        stdout: "kMDItemLastUsedDate = 2026-12-20 15:58:46 +0000\nkMDItemLastUsedDate = (null)\n".clone(),
+    }
+    let a = curfew.scan.align_mdls_batches([ok])
+    assert a.dates.len() == 2u64
+    assert a.requery.len() == 0u64 && a.shortfalls.len() == 0u64
+    assert a.dates[0] == .Some(1797782326u64) && a.dates[1] is .None
+
+    // A single unreadable bundle ("could not find") yields zero entries; it is
+    // reported as a shortfall and marked for a per-path query, never guessed.
+    let gone = curfew.scan.MdlsBatch {
+        paths: ["/Applications/Missing.app".clone()],
+        stdout: "/Applications/Missing.app: could not find /Applications/Missing.app.\n".clone(),
+    }
+    let g = curfew.scan.align_mdls_batches([gone])
+    assert g.dates.len() == 1u64 && g.dates[0] is .None
+    assert g.requery.len() == 1u64 && g.requery[0] == 0u64
+    assert g.shortfalls.len() == 1u64 && g.shortfalls[0].contains("aborted after 0 of 1")
+
+    // More entries than args cannot be aligned positionally: the whole batch is
+    // distrusted and re-queried one path at a time.
+    let over = curfew.scan.MdlsBatch {
+        paths: ["/A.app".clone()],
+        stdout: "kMDItemLastUsedDate = 2026-12-20 15:58:46 +0000\nkMDItemLastUsedDate = 2026-12-21 15:58:46 +0000\n".clone(),
+    }
+    let o = curfew.scan.align_mdls_batches([over])
+    assert o.dates.len() == 1u64 && o.dates[0] is .None
+    assert o.requery.len() == 1u64 && o.requery[0] == 0u64
+    assert o.shortfalls.len() == 1u64 && o.shortfalls[0].contains("2 entries for 1")
+}
+
 test "git worktree porcelain: paths, branches, heads" {
     let text = "worktree /Users/owner/Projects/curfew\nHEAD 50ccd160b90f371dcf9ca3a9996dc4b96d7269f4\nbranch refs/heads/main\n\nworktree /Users/owner/Projects/curfew/.worktrees/fix\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/fix\n\nworktree /Users/owner/Projects/curfew/.worktrees/tmp\nHEAD 2222222222222222222222222222222222222222\ndetached\n"
     let wts = curfew.scan.parse_git_worktrees(text.clone())
