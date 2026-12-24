@@ -111,6 +111,19 @@ pub fn view_index(k: ViewKind) -> u64 {
     }
 }
 
+/// Background auto-refresh (Tick) is paused on action surfaces and while any preview,
+/// apply, modal or overlay is live. A 30 s silent rescan must never wipe a Sweep preview
+/// or shuffle Disk rows under the user; manual Rescan still works.
+pub fn auto_refresh_paused(s: State) -> bool {
+    s.previewed || s.preview_built || s.want_preview || s.apply_inflight || s.want_apply
+        || s.view is .Sweep || s.view is .Disk
+        || s.palette_open || s.uninstall_open || s.disk_inspect_open
+        || s.startup_modal_open || s.startup_busy || s.startup_planning
+        || s.mcp_modal_open || s.mcp_busy || s.mcp_planning
+        || s.restart_modal_open || s.restart_busy || s.restart_planning
+        || s.restore_confirm != ""
+}
+
 /// Named navigation message: every button that changes view goes through `view_index`
 /// so inserting/reordering a view can never silently retarget a hardcoded index.
 pub fn go_msg(k: ViewKind) -> Msg { Msg { kind: .Go, a: view_index(k), b: 0u64 } }
@@ -656,7 +669,7 @@ pub fn toggled(v: Vec<str>, s: str) -> Vec<str> {
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg.kind {
         .Tick => {
-            if s.focused && s.loaded && !s.want_scan {
+            if s.focused && s.loaded && !s.want_scan && !auto_refresh_paused(s) {
                 s.focus_ticks = s.focus_ticks + 1u64
                 if s.focus_ticks >= s.refresh_ticks {
                     s.focus_ticks = 0u64
@@ -677,8 +690,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.palette_open = false
             s.palette_query = "".clone()
             s.uninstall_open = false
-            if v is .Disk { s.disk_drill = "".clone() }
-            if v is .Sweep { s.want_store_load = true }
+            if v is .Disk { s.disk_drill = "".clone(); s.focus_ticks = 0u64 }
+            if v is .Sweep { s.want_store_load = true; s.focus_ticks = 0u64 }
             if (v is .Startup || v is .MCP) && s.loaded && !s.views_loaded { s.want_views_load = true }
             if v is .Memory { s.want_memory_load = true }
             s.view = v
@@ -848,13 +861,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PreviewSweep => {
             // Request a preview of the exact plan for the current selection and go to
-            // Sweep so the preview/confirm surface is visible. Nothing is applied. Empty
-            // selection or a pending scan still lands on Sweep (which explains why).
+            // Sweep so the preview/confirm surface is visible. Nothing is applied. A
+            // pending scan is fine: drive() runs the scan first, then builds the preview.
             s.view = .Sweep
             s.want_store_load = true
+            s.focus_ticks = 0u64
             s.palette_open = false
             s.palette_query = "".clone()
-            if !s.want_scan && !s.scanning && !s.apply_inflight && sweep_ids(s).len() > 0u64 {
+            if !s.apply_inflight && sweep_ids(s).len() > 0u64 {
                 s.want_preview = true
                 s.previewed = false
                 s.preview_built = false
