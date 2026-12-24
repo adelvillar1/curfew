@@ -112,6 +112,7 @@ pub enum MsgKind {
     SettingsCheckNow
     SettingsToggleAutoCheck
     SettingsToggleWitness
+    OpenUpdateNotice
     SettingsDownloadVerify
     SettingsInstallAsk
     SettingsInstallConfirm
@@ -1322,6 +1323,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SettingsCheckNow => { settings_check_now(mut s) }
         .SettingsToggleAutoCheck => { settings_toggle_auto_check(mut s) }
         .SettingsToggleWitness => { settings_toggle_witness(mut s) }
+        .OpenUpdateNotice => { settings_open_update_notice(mut s) }
         .SettingsDownloadVerify => { settings_download_verify_ask(mut s) }
         .SettingsInstallAsk => { settings_install_ask(mut s) }
         .SettingsInstallConfirm => { settings_install_confirm(mut s) }

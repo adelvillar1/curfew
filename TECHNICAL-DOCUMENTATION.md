@@ -231,7 +231,7 @@ packages/
                          (selected_mem_app/proc), advice state, QA flags
     draw.blood           shell/rail (11 nav incl. Settings, Memory 3rd)/topbar/banners/palette
                          {11 entries + text filter}/uninstall/restore/disk-inspect overlays
-    views_settings.blood Settings view (seven cards incl. 2.0.2 Witness, masked key, update card) + update modal;
+    views_settings.blood Settings view (seven cards incl. 2.0.2 Witness, masked key, update card) + update modal; draw.blood rail conditional update notice (2.0.3); updates_ui.blood OpenUpdateNotice/update_notice_visible;
                          settings.blood/updates_ui.blood state helpers
     views.blood          Overview, Processes, Ports
     views2.blood         Disk, Sessions, Apps, Sweep
@@ -994,8 +994,8 @@ witness events and ledger. The `Sweep`/`Uninstall`/`Reap`/`Restore` flows call
 `curfew.exec` only after an explicit preview + Confirm; the Memory restart button calls
 `restart_plan`/`restart_apply` only from the preview modal's Confirm; no automatic action
 exists. The app
-calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.0.1; Witness card added 2.0.2):
-`views_settings.blood` renders six cards (Appearance, Background refresh, AI alternatives,
+calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.0.1; Witness card added 2.0.2; rail update notice 2.0.3):
+`views_settings.blood` renders seven cards (Appearance, Background refresh, AI alternatives,
 Updates, Protection, About) + the update modal; masked key field with Show/Hide; labeled
 On/Off toggles; fields take printable keys while focused; update source is the read-only
 GitHub chip. Store additions: `<store>/settings.json` (0600 atomic), `<store>/updates/<v>/`,

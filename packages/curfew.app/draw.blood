@@ -179,8 +179,8 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
                 v.text("sub", "control your unruly mac", sk.brand_sub)
             }
         }
-        v.spacer("gap1", .Fixed { pt: 0.0 }, .Fixed { pt: 20.0 })
-        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.spacer("gap1", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
             nav_row(mut v, p, sk, "n0", "Overview", "".clone(), s.view is .Overview, go_msg(.Overview))
             nav_row(mut v, p, sk, "n1", "Processes", "${n_proc}", s.view is .Processes, go_msg(.Processes))
             let mem_count = if s.memory_loaded {
@@ -200,6 +200,25 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
             nav_row(mut v, p, sk, "n10", "Settings", "⌘,", s.view is .Settings, go_msg(.Settings))
         }
         v.space()
+        // Rail update notice (2.0.3): visible only after a completed GitHub check
+        // found a newer stable release; click opens Settings → Updates modal.
+        if update_notice_visible(s.clone()) {
+            let toast_st = v.style(ui.Style {
+                bg: .Some(p.panel), border_w: 1.0, border: .Some(p.accent), radius: 10.0,
+                pad: ui.Insets.xy(9.0, 7.0),
+            })
+            v.row("upd_toast", ui.Box { style: toast_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(msg0(.OpenUpdateNotice))
+                dot(mut v, "d", p.accent, 6.0)
+                v.col("tcol", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
+                    v.text("t", "Update available", st(mut v, 12.0, ui.FACE_SEMIBOLD, p.ink))
+                    v.text("s", ellip("v${s.update_check.version} · Settings", 24u64), sk.tiny_muted)
+                }
+                v.space()
+                v.text("ar", "→", st(mut v, 13.0, ui.FACE_SEMIBOLD, p.accent))
+            }
+            v.spacer("tgap", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        }
         hairline(mut v, "railhr", p)
         v.spacer("gap2", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })
         v.col("bottom", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>

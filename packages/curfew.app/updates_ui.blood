@@ -56,10 +56,37 @@ pub fn settings_install_confirm(mut s: State) {
 /// Close the update modal (Done/Failed/dismissed).
 pub fn settings_update_close(mut s: State) {
     s.update_modal_open = false
-    if s.update_busy == 6u64 || s.update_busy == 7u64 { s.update_busy = 0u64 }
+    if s.update_busy == 4u64 || s.update_busy == 6u64 || s.update_busy == 7u64 { s.update_busy = 0u64 }
     s.update_note = "".clone()
     s.update_fail = "".clone()
     s.update_preview = curfew.updates.InstallPreview {}
+}
+
+/// True when the rail should show the "Update available" notice: a completed
+/// GitHub check found a newer stable release and did not error. Never shown for
+/// up-to-date, checking, offline or errored states; never colour-only.
+pub fn update_notice_visible(s: State) -> bool {
+    s.update_check.available && s.update_check.error == ""
+}
+
+/// Clicking the rail update notice: switch to Settings and open the updates
+/// modal (Ready to install preview when a verified staged copy already exists,
+/// otherwise the Update available card). Pure state transition; the drive loop
+/// builds a missing preview between turns.
+pub fn settings_open_update_notice(mut s: State) {
+    s.palette_open = false
+    s.palette_query = "".clone()
+    s.uninstall_open = false
+    s.settings_focus = 0u64
+    s.view = .Settings
+    if !update_notice_visible(s.clone()) { return }
+    s.update_fail = "".clone()
+    if s.update_busy == 6u64 || s.update_busy == 7u64 { s.update_busy = 0u64 }
+    if s.update_busy == 0u64 && s.update_verify.ok && s.update_verify.staged_path != "" {
+        settings_install_ask(mut s)
+    } else {
+        s.update_modal_open = true
+    }
 }
 
 /// Open the fixed GitHub release page in the browser (existing open helper;

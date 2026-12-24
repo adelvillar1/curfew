@@ -15,7 +15,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
 
-VERSION="2.0.2"
+VERSION="2.0.3"
 OUT="$REPO/build"
 DO_BUILD=1
 

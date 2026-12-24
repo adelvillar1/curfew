@@ -14,7 +14,7 @@ namespace curfew.updates
 pub const UPDATES_REPO: str = "adelvillar1/curfew"
 /// Fallback current version for a binary that is not inside an app bundle
 /// (dev CLI / `build/curfew-ui`). A bundled app reads its own Info.plist.
-pub const APP_VERSION: str = "2.0.2"
+pub const APP_VERSION: str = "2.0.3"
 /// Installed app bundle path used by the CLI to report the running version.
 pub const INSTALLED_APP_REL: str = "/Applications/Curfew.app"
 pub const UPDATES_RELEASE_API: str = "https://api.github.com/repos/adelvillar1/curfew/releases/latest"

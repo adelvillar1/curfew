@@ -46,7 +46,7 @@ test "settings ui: Settings is the 11th nav/view/palette entry with named naviga
             "SettingsModelType", "SettingsModelBackspace", "SettingsAdvSave", "SettingsKeyType", "SettingsKeyBackspace",
             "SettingsKeyReveal", "SettingsKeySave", "SettingsKeyClear", "SettingsClearCache", "SettingsProtectType",
             "SettingsProtectBackspace", "SettingsProtectAdd", "SettingsProtectRemove", "SettingsFocus", "SettingsReset",
-            "SettingsCheckNow", "SettingsToggleAutoCheck", "SettingsToggleWitness", "SettingsDownloadVerify", "SettingsInstallAsk",
+            "SettingsCheckNow", "SettingsToggleAutoCheck", "SettingsToggleWitness", "OpenUpdateNotice", "SettingsDownloadVerify", "SettingsInstallAsk",
             "SettingsInstallConfirm", "SettingsUpdateClose", "SettingsOpenRelease"]
         for k in kinds {
             assert st.contains("    ${k}".clone())
@@ -267,5 +267,31 @@ test "settings ui: successful download queues the install preview (2.0.2 downloa
         }
         curfew.app.settings_install_ask(mut s)
         assert s.want_update_preview && s.update_busy == 4u64 && s.update_modal_open
+    }
+}
+
+test "settings ui: rail update notice is conditional and opens Settings/Updates" {
+    provide { std.sys.Host } {
+        let draw = su_read("packages/curfew.app/draw.blood".clone())
+        assert draw.contains("if update_notice_visible(s.clone()) {".clone())
+        assert draw.contains("v.row(\"upd_toast\"".clone())
+        assert draw.contains("v.text(\"t\", \"Update available\"".clone())
+        assert draw.contains("msg0(.OpenUpdateNotice)".clone())
+        let s = curfew.app.State { app_home: "/Users/owner".clone() }
+        assert !curfew.app.update_notice_visible(s.clone())
+        s.update_check = curfew.updates.UpdateCheck { available: true, error: "".clone(), version: "2.0.3".clone() }
+        assert curfew.app.update_notice_visible(s.clone())
+        curfew.app.settings_open_update_notice(mut s)
+        assert curfew.app.view_index(s.view) == 10u64 && s.update_modal_open && s.update_busy == 0u64
+        // an errored check never shows the notice even if Available was left true
+        let e = curfew.app.State { app_home: "/Users/owner".clone() }
+        e.update_check = curfew.updates.UpdateCheck { available: true, error: "rate_limited".clone(), version: "2.0.3".clone() }
+        assert !curfew.app.update_notice_visible(e.clone())
+        // a verified staged copy opens the Ready preview path instead of re-downloading
+        let v = curfew.app.State { app_home: "/Users/owner".clone() }
+        v.update_check = curfew.updates.UpdateCheck { available: true, error: "".clone(), version: "2.0.3".clone() }
+        v.update_verify = curfew.updates.VerifyResult { ok: true, version: "2.0.3".clone(), staged_path: "/tmp/Curfew-2.0.3.app".clone() }
+        curfew.app.settings_open_update_notice(mut v)
+        assert curfew.app.view_index(v.view) == 10u64 && v.want_update_preview && v.update_busy == 4u64 && v.update_modal_open
     }
 }

@@ -43,3 +43,7 @@ Limitation: the mockup is a static HTML approximation of the Blood app (fonts/si
 ## 2.0.2 as-built capture (2026-12-24)
 
 - `as-built-witness-card-2.0.2.png` — Settings scrolled to the bottom at 1280×880 (night, fixture TempDir store): the new **Witness** card between Protection and About, with `Arm witness`, `Not started` chip/title/sub-line, saved Off line and help text; About complete below it. Vision-read clean (no clipping/overlap/truncation). The underlying 44-view/24-state matrix was captured for 2.0.1; the Witness card adds a seventh Settings card.
+
+## 2.0.3 rail update notice (2026-12-24)
+
+- `as-built-rail-update-toast-2.0.3-{night,paper}-1280x880.png` and `...-night-1024x768.png` — QA `CURFEW_QA_UPDATE=available-card` Overview captures with the new bottom-left rail notification card (`Update available` / `v<version> · Settings` / arrow). Vision-read clean at 1280×880 (night) and 1024×768 (night): complete card, no overlap with nav or witness footer/hostname/last-scan, no clipping. Clicking opens Settings and the Updates modal (verified by state test).

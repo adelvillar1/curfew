@@ -134,7 +134,7 @@ Inline sizes: Sweep selected-total 30 semibold; stat columns 24 medium; buttons 
 
 **Rail** (`draw_rail`), padding left 12 / top 32 / right 12 / bottom 14, background `bg-2`. The 32 pt top padding puts the brand row below the stock macOS traffic lights (dots occupy y 9–22.5 pt in the 2× captures; measured clear gap 12 pt, KI-125 fixed 2026-12-24):
 1. Brand row: canvas crescent logo 26×26 (accent crescent + ink dot) + `CURFEW` / `control your unruly mac` (10.5 regular muted, single line).
-2. 20 pt gap; nav list (gap 2), each row radius 8, padding 10×8, active `panel-2`, hover `panel`:
+2. 12 pt gap; nav list (gap 1), each row radius 8, padding 10×8, active `panel-2`, hover `panel`:
    - `Overview` — no count
    - `Processes` — process item count
    - `Memory` — `<free>% free` (`memory_doc.Pressure.FreePct`; `—` before the first memory read)
@@ -145,8 +145,9 @@ Inline sizes: Sweep selected-total 30 semibold; stat columns 24 medium; buttons 
    - `MCP` — MCP server count (`mcp_doc.servers.len()`)
    - `Apps` — app count
    - `Sweep` — no count
-   Nav order is **10 items (final)**: Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep. `⌘1…⌘9` map to items 0–8 and `⌘0` maps to item 9 (Sweep; `⌘3` Memory, `⌘6` Startup, `⌘7` MCP); `⌘⏎` stays bound to Sweep and `⌘K` lists the same 10 entries (`packages/curfew.model/palette.blood`).
-3. Spacer; hairline; bottom block: witness dot (6 px) + `Witness armed · N samples` / `Witness stale · N samples` / `Witness not started`; sub-line (`last Ns ago · N orphan candidate(s)` or `last Ns ago · N tracked` / `last sample Ns ago · chain may be cold` / `attribution is inferred/unknown until a sample`); hostname (ellipsed to 30 bytes); `Last scan HH:MM · N ms` (UTC labels — KI-18).
+   Nav order is **11 items**: Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep, **Settings** (`⌘,`). `⌘1…⌘9` map to items 0–8, `⌘0` maps to item 9 (Sweep), `⌘,` to item 10 (Settings); `⌘3` Memory, `⌘6` Startup, `⌘7` MCP; `⌘⏎` stays bound to Sweep and `⌘K` lists the same 11 entries (`packages/curfew.model/palette.blood`).
+3. Spacer; **conditional update notice (2.0.3)**: visible only when `update_notice_visible(s)` (a completed GitHub check found a newer stable release with no error) — rounded card (`panel` fill, 1 pt `accent` border, radius 10, padding 9×7) with accent dot, `Update available` (semibold ink), `v<version> · Settings` tiny muted, right arrow `→`; the whole row is clickable (`msg0(.OpenUpdateNotice)` → Settings view + updates modal / Ready preview if staged). Hidden for up-to-date, checking, offline or errored states; text is never colour-only.
+4. Hairline; bottom block: witness dot (6 px) + `Witness armed · N samples` / `Witness stale · N samples` / `Witness not started`; sub-line (`last Ns ago · N orphan candidate(s)` or `last Ns ago · N tracked` / `last sample Ns ago · chain may be cold` / `attribution is inferred/unknown until a sample`); hostname (ellipsed to 30 bytes); `Last scan HH:MM · N ms` (UTC labels — KI-18).
 
 **Topbar** (44 px high, horizontal padding 28): crumb (`<View>`; `Disk / <bucket name>` when drilled) on the left; right: outlined `⌘K  Jump to…`, outlined theme button (`◐ Paper` in night, `◑ Night` in paper), outlined `Rescan` (disabled with label `Scanning…` while a scan is requested).
 

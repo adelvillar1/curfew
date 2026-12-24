@@ -164,3 +164,16 @@ release has the `.sha256` asset backfilled on both remotes.
   exercise; automated proof is the TempDir fake-app e2e (download → verify → mount →
   stage → preview → swap → rollback) plus the real 2.0.0 → 2.0.1 CLI detection check.
 - Settings `Last checked` uses UTC (`fmt_day`/`fmt_hm`), consistent with other labels.
+
+
+## Rail update notice (2.0.3)
+
+`update_notice_visible(s)` is true only when a completed GitHub release check found a newer
+stable release and `update_check.error == ""` (never for up-to-date, checking, offline or
+errored states). When true, the left rail draws a bottom notification card above the
+witness footer: accent dot + `Update available` + `v<version> · Settings` + `→` (text, not
+colour-only). The whole row clicks `OpenUpdateNotice` (`settings_open_update_notice`):
+switch to Settings, clear field focus/palette, and open the Updates modal (or queue the
+Ready preview if a verified staged copy already exists). It never starts a request or
+install by itself; the normal Check now / default-off auto-check drives detection. QA
+capture: `CURFEW_QA_UPDATE=available-card` (`as-built-rail-update-toast-2.0.3-*.png`).
