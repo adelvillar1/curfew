@@ -40,12 +40,12 @@ selector, no token), with downloads and installs only after explicit clicks. No 
 `~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
 as root.
 
-### Current release — 2.0.2
+### Current release — 2.0.3
 
-- **Tag:** `v2.0.2` at `4ab0899` (main moves ahead with docs); published on GitHub and Gitea
-  (release id 142) with `Curfew-2.0.2.dmg` **3,005,368 B**, SHA-256
-  `e45b3767aedfaca1c933f4c0b25155fdc44763104d0d4a16153c259a3ca440f9`, and
-  `Curfew-2.0.2.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
+- **Tag:** `v2.0.3` at `2ee4788` (main moves ahead with docs); published on GitHub and Gitea
+  with `Curfew-2.0.3.dmg` **3,005,577 B**, SHA-256
+  `7c8dc6e16ea2e295f834db7947e9cf0381d039f639c9a7d95be17a632809bc0e`, and
+  `Curfew-2.0.3.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
 - **Settings → Witness (2.0.2):** seventh Settings card; `Arm witness` enables
   `Witness.Enabled` (persisted, default off), takes one sample immediately and then samples
@@ -58,13 +58,18 @@ as root.
   read-only mount, bundle id/version and strict codesign; backup + rollback; non-secret
   update log. No Gitea endpoint/token/selector/fallback exists in the app or CLI; Gitea is a
   private manual mirror.
+- **Rail update notice (2.0.3):** after a completed GitHub check finds a newer stable
+  release, a bottom-left rail notification card shows accent dot + **Update available** +
+  `v<version> · Settings` + `→` (hidden for up-to-date/checking/errored checks). Clicking it
+  opens Settings → Updates modal (or the Ready preview if a verified staged copy exists);
+  it never starts a request or install by itself.
 - **2.0.2 fix (KI-143):** successful Download & verify now builds the install preview
   immediately, so the modal advances to **Ready to install** instead of staying on “Update
   available”.
 - **2.0.1 test branch:** `local/2.0.1-update-fix` (`be81c07`, pushed to both remotes) is
   2.0.1 plus the KI-143 modal fix, kept for testing the 2.0.1 → 2.0.2 in-app update; it is
   not a release.
-- **Verified:** 299 tests; KI ledger 143 rows (54 fixed, 5 verified, 67 accepted, 17
+- **Verified:** 300 tests; KI ledger 143 rows (54 fixed, 5 verified, 67 accepted, 17
   table-only, 0 open); owner verified the 2.0.1 → 2.0.2 in-app update and Witness arm/pause.
 
 ### What's new in v2 (Blood-based rewrite)
@@ -88,8 +93,8 @@ as root.
   immediately, then every 15 s while Curfew is open; same bounded ledger as `curfew witness`);
   `Pause witness` stops new samples and keeps existing files. Sampling stops when Curfew
   closes; `curfew witness` remains the way to sample while the app is closed.
-- **Tested and audited:** **299 tests**, 9 action goldens, property/lifecycle models, the
-  M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card scrolled capture) and
+- **Tested and audited:** **300 tests**, 9 action goldens, property/lifecycle models, the
+  M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card and 2.0.3 rail toast captures) and
   the M5 66-capture set vision-read clean, KI ledger through KI-143 with 0 open defects;
   all plans are **completed** (settings-and-updates closed with owner acceptance; reviewer
   SHIP waived rather than claimed).
@@ -130,7 +135,7 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (299 tests)
+# check + tests (300 tests)
 "$BLOOD" check
 "$BLOOD" test
 "$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
@@ -158,7 +163,7 @@ open -n ~/Applications/Curfew.app
 `~/Applications/Curfew.app`. It **refuses** (exit 73) to replace the legacy v1 menubar app
 (`dev.curfew.menubar`) or any non-`dev.curfew.app` bundle without `--force`; an existing v2
 bundle is moved aside to `build/Curfew-prev.app` instead of deleted (KI-1). Options: `--out
-DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.2 (`4ab0899`)**; the
+DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.3 (`2ee4788`)**; the
 original 2.0.1 bundle used for the update test is backed up at
 `build/Curfew-installed-original-2.0.1.app`.
 `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns` regenerates `scripts/Curfew.icns`
@@ -168,12 +173,12 @@ Cut a distributable DMG (builds + signs the app, stages it with an `/Application
 mounts the image read-only to verify it, writes the `.sha256`):
 
 ```sh
-sh scripts/make-dmg.sh                  # build/Curfew-2.0.2.dmg (+ .sha256)
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.3.dmg (+ .sha256)
 ```
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
 [Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
-`docs/releases/v2.0.2.md` (and `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
+`docs/releases/v2.0.3.md` (and `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
 not notarized: right-click → Open on first launch). `scripts/publish-release.sh <version>
 --notes-file docs/releases/v<version>.md` uploads the DMG + `.sha256` to both remotes and
 re-downloads/verifies them; the app updater reads **GitHub only**.
@@ -408,7 +413,7 @@ packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, 
 packages/curfew.app      pkg/ui window, 11 views (incl. Memory, Settings), inspectors,
                          Startup/MCP/restart/update modals, AI alternatives card, settings
                          view, QA overrides
-tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 299 tests
+tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 300 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
                          startup_exec, startup_mcp_view, memory, memory_view, tile_label,
                          restart, advice, palette, settings, settings_ui, updates,
@@ -499,13 +504,13 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-24-settings-and-updates.md` — Settings, in-app updates and Witness
   plan, **completed 2026-12-24** (Evidence M0–M6, 2.0.2 rebuild and download-feedback fix
   KI-143, owner acceptance; reviewer SHIP waived).
-- `docs/releases/v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
+- `docs/releases/v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
 - `docs/known-issues.md` — KI ledger (**143 rows through KI-143; 54 fixed, 5 verified,
   67 accepted, 17 table-only, 0 open**).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/`,
   `docs/plans/mockups/2026-12-23-memory-relief/` and
   `docs/plans/mockups/2026-12-24-settings-and-updates/` — approved mockup/tokens/PNGs and
-  the 2.0.2 as-built Witness card capture.
+  the 2.0.2 as-built Witness card capture and 2.0.3 rail-toast captures (night/paper 1280×880, night 1024×768).
 
 ## QA / test-store caveat
 
