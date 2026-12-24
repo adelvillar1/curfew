@@ -10,7 +10,8 @@
 #   - Gitea (`synapticmomentum/curfew`, private) via its REST API using the
 #     git-credential helper (for manual users; the app never queries Gitea).
 # Verifies each remote by downloading both assets and comparing SHA-256.
-# No token is printed; the Gitea auth header is passed through stdin (`curl -K -`).
+# No token is printed; the Gitea auth header is written to a 0600 temp file and
+# passed with `curl -H @file`.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -79,7 +80,7 @@ u, p = lines.get("username", ""), lines.get("password", "")
 sys.stdout.write("Authorization: Basic " + base64.b64encode((u + ":" + p).encode()).decode() + "\n")
 PY
 	METHOD="$1"; APATH="$2"; shift 2
-	curl -sS -K - -X "$METHOD" -H @"$TMPDIR_AUTH" -H "User-Agent: curfew-release-script/1.0" -H "Accept: application/json" "$@" "https://${GITEA_HOST}${APATH}"
+	curl -sS -X "$METHOD" -H @"$TMPDIR_AUTH" -H "User-Agent: curfew-release-script/1.0" -H "Accept: application/json" "$@" "https://${GITEA_HOST}${APATH}"
 }
 
 if [ "$DO_GITEA" = "1" ]; then
@@ -132,7 +133,7 @@ sys.stdout.write("Authorization: Basic " + base64.b64encode((u + ":" + p).encode
 PY
 	mkdir -p "$VERIFY_DIR/gitea"
 	for NAME in "Curfew-${VERSION}.dmg" "Curfew-${VERSION}.dmg.sha256"; do
-		curl -sS -K - -L -H @"$TMPDIR_AUTH" -H "User-Agent: curfew-release-script/1.0" \
+		curl -sS -L -H @"$TMPDIR_AUTH" -H "User-Agent: curfew-release-script/1.0" \
 			-o "$VERIFY_DIR/gitea/$NAME" \
 			"https://${GITEA_HOST}/synapticmomentum/curfew/releases/download/${TAG}/${NAME}"
 	done
