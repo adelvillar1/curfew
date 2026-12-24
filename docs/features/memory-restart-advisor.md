@@ -75,7 +75,9 @@ one bar, not a physical-memory accounting. Then a **Memory history** panel (head
 `Available · Ready · Samples · Span · LatestAge · Window` line, and the note) and a **top apps**
 table (top 5 rows shown, full list in `curfew memory --json`: summed-RSS bar, procs, oldest,
 state chip `Restart candidate` / `Watch` / `Normal` + a `mem.growing` line where present,
-flags note). The **selected-app inspector** shows path/version, state chip, protected
+flags note). The **selected-app inspector** opens with the header `Selected app · <name>`
+and its counted sub-line `N processes · RSS` (matching the approved mockup; the compact
+metric card keeps `N procs`), then shows path/version, state chip, protected
 notice, Total RSS / % RAM, Oldest, History trend line, Largest process, Restart path
 metadata, Flags, `Inspect in Processes`, `Restart <App>…` and the app's top processes. A
 **top processes** table (top 5 rows shown: PID, Process/bundle, App/source, RSS, Age, Flags,
@@ -84,7 +86,7 @@ metadata, Flags, `Inspect in Processes`, `Restart <App>…` and the app's top pr
 state: `No memory snapshot available` plus collector errors/notes, no invented numbers.
 
 **Restart preview modal.** Built from the exact planner document, never a copy-paste shell
-block: title `Restart <App|label>?`, meta (`app · <bundle> · N procs · RSS · oldest`, or
+block: title `Restart <App|label>?`, meta (`app · <bundle> · N processes · RSS · oldest`, or
 `launchd user service · gui/<uid>/<label> · pid N · RSS`), path/program line, pids line, an
 unsaved-work box (app) or kill-and-restart warning (service), the graceful-only warning,
 extra warnings, numbered `Commands (planned — this preview is the contract; no force-kill
