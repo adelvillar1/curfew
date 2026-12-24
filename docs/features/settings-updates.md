@@ -79,7 +79,7 @@ settings field or UI selector.
    release with **both** `Curfew-<version>.dmg` and `Curfew-<version>.dmg.sha256` assets is
    offered. Named errors: `offline`, `timeout`, `rate_limited` (HTTP 403/429),
    `http_error`, `malformed`, `no_asset`. `LastChecked` is recorded on completion.
-2. **Release notes** are bounded and scheme-less (URLs stripped) before display.
+2. **Release notes** are bounded and scheme-less (URLs stripped; scheme matching iterates UTF-8 scalars so non-ASCII bodies cannot trap — KI-141) before display.
 3. **Download & verify** (explicit): bounded download of the DMG + `.sha256` asset into
    `<store>/updates/<version>/`; SHA-256 must match the digest in the release asset, the
    DMG is mounted read-only with `hdiutil`, the bundle must be `dev.curfew.app` with the

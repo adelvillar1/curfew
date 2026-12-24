@@ -22,6 +22,10 @@ Query params: `theme=night|paper`, `size=1024` (stacked two-column cards), `view
 | `update-failed-night-1280x880.png` | Update failed — checksum mismatch, installed 2.0.0 untouched, Close / Try again |
 | `update-error-night-1280x880.png` | Update check failed — GitHub API rate limit HTTP 403, nothing downloaded |
 
+## As-built M4 verdicts
+
+See `verdicts-2026-12-24.md` in this directory for the as-built 44-view matrix + Settings/update state capture verdicts (real app, TempDir store, vision-read sequentially), the defects found/fixed (modal scrim, Last checked formatting, key placeholder), and the capture provenance.
+
 ## Vision reads (M0 gate, sequential `vision_analyze` calls)
 
 - `settings-night-1280x880`: PASS — 11-item rail with Settings active; Appearance, Background refresh, AI alternatives (masked key + Show/Save/Clear, status line, TTL, Clear advisor cache), Updates (read-only `GitHub · adelvillar1/curfew`, auto-check Off default, Check now); Protection/About below the fold (scroll page). No clipping/overlap.

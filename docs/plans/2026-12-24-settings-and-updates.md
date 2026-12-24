@@ -140,3 +140,72 @@ Add **Settings** as the 11th rail item after Sweep (`ViewKind.Settings`, `go_msg
 ## Dependencies
 
 - Builds on the completed `docs/plans/2026-12-23-memory-relief.md` (advisor, memory, restart) and `docs/plans/2026-12-23-startup-mcp-visibility.md`; current release `v2.0.0` at `4d92926` and both remotes are live.
+
+
+## Evidence
+
+All commands run in `/Users/alejandrodelvillar/Projects/curfew` on 2026-12-24 (CST) by Builder. Toolchain `~/.blood/bin/blood` (blood 0.0.19 #54f5e63e). Every automated run used TempDir `CURFEW_STORE` / fake keyring / fixtures or localhost stubs; no real network, Keychain, `/usr/bin/sfltool`, or installed-app replacement happened in tests.
+
+### M0 — pure models + mockup (commit 28cacdf)
+
+- `curfew.settings`: schema v1, validation/clamp, effective advisor precedence, keyring interface (+ fake), atomic 0600 file layer. `curfew.updates`: semver, release JSON, asset selection, checksum parse, preview/refusal, log. `workspace.blood` members 11.
+- Mockup `docs/plans/mockups/2026-12-24-settings-and-updates/` produced and vision-read before UI code (10 PNG: settings night/paper × 1280×880/1024×768, update available/preview/installing/done/failed/error). Defects found in mockup and fixed before UI: 1024 rail footer below viewport (grid row/pinned footer), clipped Provider URL, ambiguous bare-dot toggles, stray rollback note in done/failed/error; re-read PASS.
+- `~/.blood/bin/blood check` → `ok: check`.
+
+### M1 — settings persistence, advisor, protection, CLI (commit e86680e)
+
+- `tests/settings_tests.blood` 10/10; `settings_cli_e2e.py` 17/17; `advice_cli_e2e.py` 28/28.
+- `blood test` → `ok listed=0 picked=283 executed=189 passed=283 failed=0` (94 cached).
+- Manual: `settings --json --store $TMP` exit 0; secret not in output; `/etc` ignored with note "ignored protected path '/etc': reserved system or store path"; duplicate `/Users/x/keep/` dedupes to `/Users/x/keep`; `settings --dry-run` exit 4 "curfew settings: inventory flags do not apply".
+- Key handling: Keychain service `dev.curfew.app.advisor`, account `api-key`, `/usr/bin/security` via stdin; `CURFEW_QA_KEYRING=fake` for tests.
+
+### M2 — GitHub-only update check + release pipeline (commit b405647)
+
+- `curfew updates --check --json --store $TMP` against localhost stub: ok/uptodate/missing_asset/prerelease/draft/malformed/rate_limited/server_error/offline named errors; exit 0/1/4 matrix; `--check` rejected on other verbs; `updates` rejects inventory flags.
+- `tests/updates_client_tests.blood` (localhost stub, source scan asserting no Gitea endpoint/token/source) + `updates_cli_e2e.py` 21/21 PASS.
+- `scripts/make-dmg.sh` now writes basename `.sha256` + self-check (`shasum -a 256 -c`); new `scripts/publish-release.sh` (GitHub + Gitea upload, download verify).
+- v2.0.0 backfill done on both remotes: GitHub `v2.0.0` asset `Curfew-2.0.0.dmg.sha256` 83 B; Gitea release 138 asset 4 `Curfew-2.0.0.dmg.sha256` 83 B. Downloaded both: `e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594  Curfew-2.0.0.dmg` and `shasum -a 256 -c` → `Curfew-2.0.0.dmg: OK`.
+
+### M3 — download/verify/mount/stage/swap/rollback (commit 42d8e82)
+
+- `tests/updates_install_tests.blood` 3/3: `verify_app` refusals (unreadable, wrong id, wrong version, bad signature), `dir_writable`, full fake-app TempDir e2e (real UDZO DMG built in TempDir, localhost asset stub → checksum → read-only mount → bundle id/version/codesign → stage → preview → swap with `LAUNCH_RECORD` → backup 2.0.0 → installed 2.1.0 verified → update log round-trip), injected swap failure restores 2.0.0, non-Ok/missing-stage/legacy refusals.
+- `blood test` → 289 passed / 0 failed. `mount | grep -i curfewtest` empty after the run; `~/Applications/Curfew.app` not touched by tests.
+
+### M4 — Settings view + update modal (commit 5252876)
+
+- `blood check` ok; `blood test` → `ok listed=0 picked=296 executed=199 passed=296 failed=0` (97 cached).
+- `blood build curfew.app.main -o build/curfew-ui` → ok (5,547,910 B). Palette 11 destinations (`Settings ⌘,`), rail 11th row `n10` with row padding 5.5 pt so 11 rows + footer fit at 1024×768.
+- Captures under `~/.hermes/profiles/builder/cache/scratch/m4s/`: 44-view matrix (11 × night/paper × 1280×880/1024×768) + 24 Settings/update states + scrolled-About capture (69 PNG, `provenance.json`, `real_store_touched: false`). Sequential vision reads: direct reads (settings night 1280, settings paper 1024, settings key-saved 1280, protection list 1280, available 1280/1024, checkerror, ready 1280/1024, installing, done, failed, downloading, verifying, uptodate, overview night 1024, overview paper 1280, tall settings, scrolled About) + contact sheets for the 40 unchanged view captures and 8 state variants; verdicts in `docs/plans/mockups/2026-12-24-settings-and-updates/verdicts-2026-12-24.md` (typed PASS/FAIL per capture).
+- Defects found by vision and fixed before commit: modal scrim never painted on any overlay (KI-134 — root fix in all 9 backdrops + guard test); raw epoch `Last checked` (KI-135 — `fmt_day · fmt_hm`); key placeholder wrap + real `~/.hermes/.env` read in captures (clean fixture HOME + shorter placeholders).
+- `m4-state-settings-scrolled-about-night-1280x880.png` (CGEvent scroll-wheel probe) shows the About card complete (version 2.0.0 build 4d92926, store/config/updates paths, GitHub release page + Reset settings to defaults, MITNC-1.0); page scrolls.
+
+### M5 — docs, ledger, package surface (commit 9430cad)
+
+- Docs updated: `DESIGN.md` (§5 Settings + Settings/update modal; 11-item nav/palette/⌘,; 44-view matrix + m4s set; two network paths), `FUNCTIONAL-SPECIFICATIONS.md` (§4.11; §5 Settings; CLI verbs/JSON/exit codes; QA overrides; 11-destination keyboard; KI highlights), `TECHNICAL-DOCUMENTATION.md` (packages/deps, store additions, network boundary, 11-view shell, tests 296), `README.md` (11 views, two network paths, settings/updates CLI, store entries, 296 tests), new `docs/features/settings-updates.md`, new `docs/releases/v2.1.0.md`.
+- KI ledger `docs/known-issues.md`: KI-134 fixed, KI-135 fixed, KI-136..KI-140 Low accepted/documented, totals **141 rows (KI-1..KI-141) — 52 fixed, 5 verified, 67 accepted, 17 table-only, 0 open** after M6/KI-141.
+- Reviewer profile is not runnable from the Builder session: no reviewer SHIP was recorded and this plan stays `status: active` (handoff notes below).
+- Package/install build with version bump happens at M6 (below); legacy untouched verified there.
+
+### M6 — release 2.1.0 (commits ce779da, 818ee9b + docs commit)
+
+- Version bump: `scripts/package-app.sh` VERSION 2.0.0→2.1.0, `scripts/make-dmg.sh` VERSION 2.0.0→2.1.0 (`curfew.updates.APP_VERSION` already 2.1.0).
+- `sh scripts/make-dmg.sh` (after KI-141 fix, build `818ee9b`): `make-dmg: built build/Curfew-2.1.0.dmg`, volume `Curfew 2.1.0`, app `dev.curfew.app 2.1.0 (818ee9b)`, size **2,939,494 bytes**, sha256 **`cb1d69f16c97bd3f8e95484014ae93d966f005b59c272e5f02163817a50a8bce`**; `Curfew-2.1.0.dmg.sha256` 83 B (`<sha>  Curfew-2.1.0.dmg`) with script self-check `shasum -c` OK; `codesign --verify --deep --strict build/Curfew.app` OK (ad-hoc).
+- KI-141 found here: the real release body (em dash) trapped `utf8_boundary` in `notes_strip_schemes` (`blood trap: utf8_boundary … at packages/curfew.updates/updates.blood:196`, exit 101). Fixed by iterating UTF-8 scalars for scheme matching; fixture body now non-ASCII + URL; regression test added; `blood test` 297/297. DMG rebuilt after the fix.
+- Assets uploaded to **draft** releases on both remotes (draft = no tag created, because the Builder commits must not be pushed from this profile):
+  - GitHub release id 496648555 `tag_name v2.1.0`, `draft: true`, assets `Curfew-2.1.0.dmg` 2,939,494 B + `Curfew-2.1.0.dmg.sha256` 83 B; downloaded both via API → sha `cb1d69f1…50a8bce`, `Curfew-2.1.0.dmg: OK`. Remote tags remain `v2.0.0` only.
+  - Gitea release id 140 `tag_name v2.1.0`, `draft: true`, assets 7 (`Curfew-2.1.0.dmg` 2,939,494 B) + 8 (`Curfew-2.1.0.dmg.sha256` 83 B); downloaded both → same sha, `shasum -c` OK. Gitea tags remain `v2.0.0` only.
+- Installed 2.0.0 detection (`build/curfew updates --check --json --store $TMP` reading the installed `~/Applications/Curfew.app` Info.plist, `CURFEW_UPDATES_API_URL` pointing at a localhost static feed built from the real 2.1.0 release metadata with `draft:false` and canonical asset URLs): `Checked: True`, `State: ok_available`, `Error: ""`, `Current: 2.0.0`, `Build: 4d92926`, `Available: True`, `Version: 2.1.0`, `AssetName: Curfew-2.1.0.dmg`, `AssetSize: 2939494`, `ShaName: Curfew-2.1.0.dmg.sha256`, `Source: github`, `HttpStatus: 200`, notes scheme-free with em dash preserved; exit 0.
+- `sh scripts/package-app.sh --install`: installed `~/Applications/Curfew.app` → `dev.curfew.app`, `2.1.0`, build `818ee9b`, `codesign --verify --deep --strict` OK, binary sha256 `8cf5757c6d79c39fa97f59736a9c4ac549b993045c0e129fbb4760c6a3a7446d`. Legacy `~/Applications/Curfew-legacy-0.2.1.app` untouched before/after (`dev.curfew.menubar`, `0.2.1`, mtime `Nov 30 09:53:11 2026`, binary sha256 `f7e3d0f760336748e0e9984a3ad971f5f6df0062ad07474398b7d7642dc050ae`). Previous v2 build moved aside to `build/Curfew-prev.app`.
+- Final `blood check` ok; `blood test` → `ok listed=0 picked=297 executed=204 passed=297 failed=0` (93 cached).
+
+### Deviations / handoff notes (for Steward and the orchestrator)
+
+- **Additional app files (additive):** Settings/update wiring lives in new `packages/curfew.app/{settings,updates_ui,views_settings}.blood` (did not put it inside the plan-listed `views2/views4/modals`); `curfew.cli/updates.blood` holds the CLI update renderer; `packages/curfew.settings` depends on `curfew.model` only (not pure-zero-dep as the table suggests).
+- **Root fix beyond the plan:** all 9 modal/overlay backdrops now paint `p.scrim` (KI-134); this also dims pre-existing Startup/MCP/restart/palette/restore overlays that previously rendered undimmed.
+- **QA/test hooks added:** `CURFEW_QA_KEYRING=fake|saved`, `CURFEW_QA_UPDATE`, `CURFEW_QA_APP_PATH`, `CURFEW_UPDATES_API_URL` (test/stub only), `CURFEW_VIEW=settings`; documented in §2.3/§8.4 and `docs/features/settings-updates.md`.
+- **Release is a draft on both remotes, not published:** the Builder instruction is "do not push; the orchestrator will push". Draft releases carry both verified assets and `tag_name v2.1.0`, but no `v2.1.0` tag exists yet (creating it now would point at stale remote `main`). Orchestrator: push `main` with these commits, then publish the GitHub draft (`gh release edit v2.1.0 --repo adelvillar1/curfew --draft=false --verify-tag` or the web UI — publishing creates tag `v2.1.0` at the pushed head) and publish Gitea release 140 (set draft false; create tag `v2.1.0` at the pushed head if Gitea asks), then re-run `build/curfew updates --check --json` against real GitHub to see `ok_available 2.1.0`.
+- **`curfew updates --check` after publish:** re-verify from the installed 2.1.0 app: it should report `ok_up_to_date`; the installed 2.0.0 variant was verified against the exact 2.1.0 release metadata via the localhost feed because `/releases/latest` does not expose drafts and no tag/publish was possible without pushing.
+- **Real self-update swap not performed by Builder (KI-140):** install/swap/rollback are proven by the TempDir fake-app e2e; the installed app was updated with `scripts/package-app.sh --install` (normal install path), not through the in-app Download & verify → Install & relaunch flow. Owner/orchestrator should exercise the real in-app flow once after publishing.
+- **Reviewer SHIP not recorded:** no reviewer profile run was available to Builder; plan remains `status: active`. Acceptance checkboxes C0–C10 are left for the reviewer/orchestrator; M0–M6 evidence above is the builder's proof.
+- **Test count:** 297 (was 259 at plan start), not 296: the KI-141 regression test was added after the M4/M5 counts.
+- **Build/machine facts:** screen height 1280×1024 clamps tall captures to 1280×1022; About card is verified by scroll capture (KI-136). `~/Applications/Curfew.app` is now 2.1.0 (`818ee9b`).
