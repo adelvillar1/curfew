@@ -189,3 +189,16 @@ test "updates: update log record is non-secret JSON with the github source" {
     let bad = curfew.updates.UpdateLogRec { source: "gitea".clone() }
     assert curfew.updates.update_log_line(bad) == ""
 }
+
+test "updates: release notes strip schemes across non-ASCII text without a utf8 boundary trap" {
+    let body = "Curfew 2.1.0 — settings ✓ and updates → see https://github.com/adelvillar1/curfew/releases and http://example.com/x — fin".clone()
+    let out = curfew.updates.notes_strip_schemes(body)
+    assert !out.contains("https://".clone()) && !out.contains("http://".clone())
+    assert out.contains("—".clone()) && out.contains("✓".clone()) && out.contains("→".clone()) && out.contains("fin".clone())
+    assert out.contains("github.com/adelvillar1/curfew/releases".clone())
+    // the real-shaped body decodes through the check as ok_available
+    let text = "{\"tag_name\":\"v2.1.0\",\"name\":\"Curfew 2.1.0\",\"draft\":false,\"prerelease\":false,\"body\":\"Notes — https://x.example/y ✓\",\"html_url\":\"https://github.com/adelvillar1/curfew/releases/tag/v2.1.0\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg\",\"size\":10},{\"name\":\"Curfew-2.1.0.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256\",\"size\":10}]}".clone()
+    let ck = curfew.updates.check_from_json(text, "2.0.0".clone())
+    assert ck.state == "ok_available" && ck.available && ck.error == ""
+    assert !ck.notes.contains("https://".clone()) && ck.notes.contains("—".clone())
+}

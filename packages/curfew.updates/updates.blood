@@ -189,19 +189,22 @@ pub struct UpdateCheck {
 /// Remove `https://` / `http://` scheme prefixes from release notes text
 /// (scheme-less text only; no clickable URLs are rendered).
 pub fn notes_strip_schemes(body: str) -> str {
+    // Iterate scalars (never byte slices): a release body is arbitrary UTF-8
+    // (em dashes, arrows, CJK …), so byte indexing traps `utf8_boundary`
+    // (KI-141). Each scalar becomes a one-char string for ASCII scheme matching.
+    let cs = Vec.new<str>()
+    for ch in body.chars() { cs.push(std.text.from_scalar(ch)) }
+    let n = cs.len()
     let out = "".clone()
-    let n = body.len()
     let i = 0u64
     while i < n {
-        if i + 8u64 <= n && body[i..i + 8u64] == "https://" {
-            i = i + 8u64
-            continue
-        }
-        if i + 7u64 <= n && body[i..i + 7u64] == "http://" {
-            i = i + 7u64
-            continue
-        }
-        out = "${out}${body[i..i + 1u64]}"
+        let a8 = i + 8u64 <= n && cs[i] == "h" && cs[i + 1u64] == "t" && cs[i + 2u64] == "t"
+            && cs[i + 3u64] == "p" && cs[i + 4u64] == "s" && cs[i + 5u64] == ":" && cs[i + 6u64] == "/" && cs[i + 7u64] == "/"
+        if a8 { i = i + 8u64; continue }
+        let a7 = i + 7u64 <= n && cs[i] == "h" && cs[i + 1u64] == "t" && cs[i + 2u64] == "t"
+            && cs[i + 3u64] == "p" && cs[i + 4u64] == ":" && cs[i + 5u64] == "/" && cs[i + 6u64] == "/"
+        if a7 { i = i + 7u64; continue }
+        out = "${out}${cs[i]}"
         i = i + 1u64
     }
     curfew.model.sanitize_max(out, RELEASE_NOTES_MAX)

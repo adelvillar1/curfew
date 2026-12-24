@@ -3,7 +3,7 @@
   "name": "Curfew 2.1.0",
   "draft": false,
   "prerelease": false,
-  "body": "Settings page and in-app updates from GitHub releases. Checksum-verified install; nothing installs silently. Download https://github.com/adelvillar1/curfew/releases",
+  "body": "Settings page and in-app updates \u2014 from GitHub releases (https://github.com/adelvillar1/curfew/releases). Checksum-verified install.",
   "html_url": "https://github.com/adelvillar1/curfew/releases/tag/v2.1.0",
   "assets": [
     {
