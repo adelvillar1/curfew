@@ -241,6 +241,7 @@ packages/
     main.blood
 scripts/
   package-app.sh         build + assemble + ad-hoc sign + --install
+  make-dmg.sh            build/package app, stage with /Applications symlink, UDZO DMG + sha256, verify mount
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (crescent + dot mark; 87,324 B)
   make-icon.py           reproducible icon generator (same geometry as paint_logo)
@@ -1036,6 +1037,12 @@ and read-only holders are advisory text in the note (KI-9).
    `CFBundleVersion=<git short HEAD>`, `LSMinimumSystemVersion=14.0`, high-res);
 3. ad-hoc signs (`codesign --force --deep --sign -`) and strictly verifies; prints binary and
    icon sha256;
+
+`scripts/make-dmg.sh [--out DIR] [--no-build]` wraps `package-app.sh`, stages `Curfew.app` +
+an `/Applications` symlink, creates `build/Curfew-2.0.0.dmg` (UDZO, HFS+), attaches it
+read-only to verify the bundle id/version/signature, detaches it, and writes
+`Curfew-2.0.0.dmg.sha256`. Releases are cut from signed tags (`v2.0.0`) on both
+GitHub and Gitea with the DMG attached (`docs/releases/v2.0.0.md`).
 4. with `--install` copies to `~/Applications/Curfew.app`. It **refuses** (exit 73) to
    replace a bundle whose identifier is the legacy `dev.curfew.menubar`, or any identifier
    other than `dev.curfew.app` without `--force`. An existing v2 bundle is moved aside to

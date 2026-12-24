@@ -118,6 +118,18 @@ The memory-relief build (M5e owner fix) was packaged and installed this way on 2
 `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns` regenerates `scripts/Curfew.icns`
 from the same crescent+dot geometry as the in-app rail logo (`paint_logo`).
 
+Cut a distributable DMG (builds + signs the app, stages it with an `/Applications` symlink,
+mounts the image read-only to verify it, writes the `.sha256`):
+
+```sh
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.0.dmg (+ .sha256)
+```
+
+Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
+[Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
+`docs/releases/v2.0.0.md` for install notes (ad-hoc signed, not notarized: right-click →
+Open on first launch).
+
 ## CLI quick reference
 
 ```
@@ -338,7 +350,7 @@ tests/                   28 *.blood files (26 *_tests.blood + helpers/package), 
 fixtures/                corpora + golden JSON contracts (scan, why, all, apps, startup,
                          mcp, action docs, memory + memory history, advice stub/responses
                          + advice contract, restart preview/refused)
-scripts/                 package-app.sh, Info.plist, Curfew.icns, make-icon.py
+scripts/                 package-app.sh, make-dmg.sh, Info.plist, Curfew.icns, make-icon.py
 docs/                    plans/ (plan, spec, model-fit, startup-mcp, memory-relief, mockups),
                          features/, known-issues.md
 spike/                   M0 probes (reference only)
