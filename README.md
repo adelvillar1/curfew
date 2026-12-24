@@ -4,9 +4,10 @@
 
 Curfew is a native macOS (arm64, macOS 14+) system observatory and safe cleaner for what
 coding-agent sessions, background services and runaway apps leave behind. Version 2 is a
-**clean-slate Blood 0.0.19 rewrite** — one native window app (`Curfew.app`, 10 views) and one
+**clean-slate Blood 0.0.19 rewrite** — one native window app (`Curfew.app`, 11 views) and one
 CLI (`curfew`) with JSON output and stable exit codes, no Swift/AppKit, no root, no network at
-build or run time.
+build time and exactly two explicit network paths at run time (the on-demand AI advice request
+and the explicit/opted-in GitHub release check).
 
 It covers:
 
@@ -27,28 +28,37 @@ It covers:
   restart).
 - **Witness ledger** — rolling ancestry and memory samples for causal attribution.
 
-The native window has **10 views**: Overview, Processes, **Memory**, Ports, Disk, Sessions,
-**Startup**, **MCP**, Apps, Sweep. Every verdict, eligibility, attribution, source, memory
-flag and warning comes from code rules; nothing is guessed and no action runs without an
-explicit preview and confirmation. The **only network path** is the explicit
-`curfew advise <app>` / Memory inspector button: it sends a redacted payload to the owner's
-configured provider and returns advisory suggestions only. `~/.hermes/**` runtime and cache
-are protected and never counted or swept. Curfew never runs as root.
+The native window has **11 views**: Overview, Processes, **Memory**, Ports, Disk, Sessions,
+**Startup**, **MCP**, Apps, Sweep, **Settings**. Every verdict, eligibility, attribution,
+source, memory flag and warning comes from code rules; nothing is guessed and no action runs
+without an explicit preview and confirmation. There are **two explicit network paths**: (1)
+`curfew advise <app>` / the Memory inspector button — one redacted payload to the owner's
+configured provider, advisory only; (2) the Settings **Updates** check / `curfew updates
+--check` — a read-only GitHub Releases metadata check for `adelvillar1/curfew` (no Gitea, no
+selector, no token), with downloads and installs only after explicit clicks. No telemetry.
+`~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
+as root.
 
 ### What's new in v2 (Blood-based rewrite)
 
 - Rebuilt from scratch in **Blood 0.0.19** (`~/.blood/bin/blood`), replacing the v1 SwiftUI
   menubar app (kept as `~/Applications/Curfew-legacy-0.2.1.app`; the v2 bundle is
   `~/Applications/Curfew.app`, `dev.curfew.app` 2.0.0).
-- **10-view native observatory** with drill-down inspectors, Startup/MCP inventories, Memory
-  view, restart previews and the AI alternatives card.
+- **11-view native observatory** with drill-down inspectors, Startup/MCP inventories, Memory
+  view, restart previews, the AI alternatives card and a **Settings** page (appearance,
+  refresh, advisor key/URL/model/TTL, GitHub-only in-app updates, extra protected paths,
+  about/reset).
+- **In-app updates from GitHub Releases** (2.1.0): default-off daily check, checksum + bundle
+  id/version + `codesign --verify --deep --strict`, read-only mount, staged install with
+  backup/rollback and a non-secret update log — nothing downloads or installs without your
+  click; the app is ad-hoc signed and not notarized.
 - **Safe actions everywhere:** dry-run default, preview + confirm, journal intent→outcome,
   quarantine/restore, no deletion, no root, Hermes/Curfew self protection, graceful restart
   only.
-- **Tested and audited:** **259 tests**, 9 action goldens, property/lifecycle models, 66-capture
-  visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
-  with C0–C12 PASS, KI ledger **133 rows (49 fixed, 5 verified, 62 accepted, 17 table-only,
-  0 open)**.
+- **Tested and audited:** **296 tests**, 9 action goldens, property/lifecycle models, the
+  M4 Settings/updates matrix (44 views + 24 states) and the M5 66-capture set vision-read
+  clean, KI ledger through KI-140 with 0 open defects; the 2.1.0 plan stays active pending the
+  orchestrator's reviewer SHIP.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
 
@@ -74,15 +84,16 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
   #c0ae8ad1)`). No other compiler, no third-party C; system tools (`/bin/ps`,
   `/usr/sbin/lsof`, `/bin/launchctl`, `/usr/bin/plutil`, `/usr/bin/mdls`, `/usr/bin/git`,
   `/usr/bin/du`) are used by absolute path.
-- No root, no network at build or run time. Store packages (`ui`, `ui.app`, `ui.tokens`,
-  `verify`) are pinned in `package.lock`.
+- No root; no network at build time. At run time the only network paths are the explicit AI
+  advice request and the explicit/opted-in GitHub release check (no telemetry). Store packages
+  (`ui`, `ui.app`, `ui.tokens`, `verify`) are pinned in `package.lock`.
 
 ## Build, test, run
 
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (259 tests)
+# check + tests (296 tests)
 "$BLOOD" check
 "$BLOOD" test
 "$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
@@ -239,8 +250,9 @@ curfew witness [--interval SECS] [--once] [--json] [--store DIR]
   5 `refused:snapshot-unavailable` / journal failures. JSON = `RestartActionDoc`
   (`fixtures/restart_{app_preview,service_preview,refused}.golden`).
 - `advise <app> [--json] [--refresh] [--store DIR]` — the **explicit, on-demand** AI
-  alternatives request (the only code path that talks to the network; never called by
-  a scan, witness tick, restart, app launch or timer). Sends one redacted payload —
+  alternatives request (one of the two network paths; never called by a scan, witness tick,
+  restart, app launch or timer). It honors saved settings URL/model/TTL and key precedence
+  (explicit `CURFEW_ADVISOR_*` env > saved settings + Keychain key > env/`~/.hermes/.env`). Sends one redacted payload —
   app name, bundle id, version, arch, memory stats/flags, top process **names** + RSS,
   RAM, macOS major version and installed app names + bundle ids — to the owner's
   configured OpenAI-compatible provider (`OPENCODE_GO_API_KEY` from the environment or
@@ -274,6 +286,12 @@ curfew witness [--interval SECS] [--once] [--json] [--store DIR]
 - `witness` — read-only rolling ancestry sampler, one sample per tick (default 15 s),
   JSONL under `~/Library/Application Support/Curfew/v2/witness/`. `--once` one tick;
   `--json` requires `--once`.
+- `settings [--json] [--store DIR]` — effective settings (non-secret): theme, refresh,
+  advisor enabled/URL/model/TTL, key status + source, updates, extra protected paths, notes.
+- `updates [--check] [--json] [--store DIR]` — GitHub-only release check (`adelvillar1/curfew`).
+  Without `--check`: current version/build + saved preferences, no request. With `--check`:
+  one metadata request, `LastChecked` recorded; exit 0 checked/not-checked, 1 named error,
+  4 invalid flags; JSON `UpdatesDoc`; no token, no Gitea.
 
 `--fixtures DIR` runs against a fixture corpus for tests/goldens. `--store DIR` overrides the
 store root (journal/quarantine/witness) for tests/QA (KI-27); on `scan`/`why`/`all`/`apps` it
@@ -306,6 +324,11 @@ inventory/mutation flag (exit 4); `memory` accepts only its own `--top`.
 - `~/Library/Application Support/Curfew/v2/advice/<sha256>.json` — advisor cache entries
   (7-day TTL, bucketed key; model output + `GeneratedAt`/`Model`; errors are never cached).
   Written only by an explicit `curfew advise` / card request; contains no key or payload.
+- `~/Library/Application Support/Curfew/v2/settings.json` — settings schema v1 (0600, atomic,
+  no secrets; theme, refresh, advisor URL/model/TTL/enabled, updates preference + last
+  checked, extra protected paths).
+- `~/Library/Application Support/Curfew/v2/updates/` — downloaded DMG + `.sha256`,
+  `staged/`, `previous/` backup, `update-log.jsonl` (non-secret result lines).
 - `~/Library/Application Support/Curfew/scan-cache.json` — rescan cache written after a
   complete scan.
 
@@ -318,7 +341,7 @@ packages/curfew.model    pure rules: source taxonomy, why-chain, process/port/di
                          startup (verdict precedence, fields), mcp (status precedence,
                          attribution), memory (pressure/formula constants, thresholds,
                          mem.* flags, history/trend rules, view/atlas helpers),
-                         palette (10-item nav + ⌘K entries)
+                         palette (11-item nav + ⌘K entries)
 packages/curfew.scan     read-only collectors: ps/lsof/launchctl/plutil/mdls/git/du, bulk
                          getattrlistbulk walker, rescan cache, apps, sessions, worktrees,
                          witness bridge, light why/all collector, startup (plists/launchctl/
@@ -333,20 +356,28 @@ packages/curfew.exec     plan, journal, fsops, reap, quarantine, apply/restore, 
                          mcp_actions (uninstall/restore, config quarantine, SIGTERM stop),
                          restart (guards, preview plan, graceful quit/open + kickstart,
                          verify, journal)
+packages/curfew.settings settings schema v1: defaults, validation/clamp, effective advisor
+                         precedence, extra protection path rules, atomic 0600 file layer,
+                         injected keyring (Keychain via /usr/bin/security, fake for tests)
+packages/curfew.updates  GitHub-only update model: semver, release JSON, asset selection,
+                         checksum, preview/refusal, log, bounded python3 metadata/download
+                         client, mount + verify + stage + swap/backup/rollback
 packages/curfew.advise   explicit AI alternatives advisor: redacted payload, strict reply
-                         schema, installed/system tagging, 7-day cache, bounded python3
-                         stdlib-urllib transport (the only network path)
+                         schema, installed/system tagging, cache TTL, bounded python3
+                         stdlib-urllib transport (one of the two network paths)
 packages/curfew.witness  rolling ancestry + bounded memory sampler, ledger (pure ledger)
 packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, restart,
                          advise)
-packages/curfew.app      pkg/ui window, 10 views (incl. Memory), inspectors, Startup/MCP
-                         modals, restart preview modal, AI alternatives card, QA overrides
-tests/                   28 *.blood files (26 *_tests.blood + helpers/package), 259 tests
+packages/curfew.app      pkg/ui window, 11 views (incl. Memory, Settings), inspectors,
+                         Startup/MCP/restart/update modals, AI alternatives card, settings
+                         view, QA overrides
+tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 296 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
                          startup_exec, startup_mcp_view, memory, memory_view, tile_label,
-                         restart, advice, palette, action_golden, property, lifecycle, why,
-                         all, sanitize, witness, golden, ui_wiring) + cli_failure_e2e.py,
-                         advice_cli_e2e.py
+                         restart, advice, palette, settings, settings_ui, updates,
+                         updates_client, updates_install, action_golden, property, lifecycle,
+                         why, all, sanitize, witness, golden, ui_wiring) + cli_failure_e2e.py,
+                         advice_cli_e2e.py, settings_cli_e2e.py, updates_cli_e2e.py
 fixtures/                corpora + golden JSON contracts (scan, why, all, apps, startup,
                          mcp, action docs, memory + memory history, advice stub/responses
                          + advice contract, restart preview/refused)

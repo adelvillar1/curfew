@@ -44,13 +44,15 @@ Evidence), `docs/features/agent-residue.md`, `docs/features/startup-mcp.md` and
 | --- | --- | --- |
 | `curfew.model` | none (pure: no I/O, no network) | — |
 | `curfew.memory` | `curfew.model` (pure: memory facts, thresholds, flags, doc, view derivations) | — |
-| `curfew.advise` | `curfew.model`, `curfew.memory` (advisor payload/parse/cache/view; the provider client spawns a bounded `/usr/bin/python3` child) | — |
+| `curfew.settings` | `curfew.model` (pure: schema/precedence/protection rules/keyring incl. fake; real keyring runs `/usr/bin/security` with the secret on stdin) | — |
+| `curfew.updates` | `curfew.model` (pure update model + bounded python3 metadata/download client + mount/verify/stage/swap) | — |
+| `curfew.advise` | `curfew.model`, `curfew.memory`, `curfew.settings` (advisor payload/parse/cache/view; the provider client spawns a bounded `/usr/bin/python3` child) | — |
 | `curfew.witness` | `curfew.model`, `curfew.memory` | — |
 | `curfew.scan` | `curfew.model`, `curfew.memory`, `curfew.witness` | `getattrlistbulk` |
 | `curfew.exec` | `curfew.model`, `curfew.scan`, `curfew.memory` | — |
-| `curfew.cli` | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness` | `getattrlistbulk` |
-| `curfew.app` | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `ui`, `ui.app`, `ui.tokens` (✓ Blood) | `getattrlistbulk`, `chdir` |
-| `tests` (`curfew.tests`) | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.cli`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `verify` (✓ Blood `pkg/verify`) | `getcwd` |
+| `curfew.cli` | `curfew.model`, `curfew.memory`, `curfew.settings`, `curfew.updates`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness` | `getattrlistbulk` |
+| `curfew.app` | `curfew.model`, `curfew.memory`, `curfew.settings`, `curfew.updates`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `ui`, `ui.app`, `ui.tokens` (✓ Blood) | `getattrlistbulk`, `chdir` |
+| `tests` (`curfew.tests`) | `curfew.model`, `curfew.memory`, `curfew.settings`, `curfew.updates`, `curfew.advise`, `curfew.cli`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `verify` (✓ Blood `pkg/verify`) | `getcwd` |
 
 - **No third-party C.** The only C ABI surfaces are macOS libc symbols declared through
   Blood FFI: `getattrlistbulk(2)` (bulk directory walker, `packages/curfew.scan/bulk.blood`)
@@ -64,10 +66,12 @@ Evidence), `docs/features/agent-residue.md`, `docs/features/startup-mcp.md` and
   `/usr/bin/id`, `/usr/sbin/sysctl`. The packaging script uses `/bin/cp`, `/bin/mv`,
   `/bin/rm`, `/usr/bin/sed`, `/usr/bin/plutil`, `/usr/bin/codesign`, `/usr/bin/shasum`,
   `/usr/libexec/PlistBuddy`.
-- **No root, no network, no model runtime.** The CLI and app never call the network or a
-  model; grep of `packages/` and `tests/` for `Jev|jev|http|std.sys.Net|std.net` had no
-  matches at M1 and no network path was added since (C12). The optional Jev shadow head from
-  the spec is off/absent — rules are the only authority.
+- **No root, no model runtime, two explicit network paths (2.1.0).** The only networking is
+  (1) the advisor request (`curfew.advise` bounded `/usr/bin/python3 -I` stdlib-urllib child)
+  and (2) the GitHub-only update check/download (`curfew.updates` bounded `/usr/bin/python3
+  -I` child; fixed URLs for `adelvillar1/curfew`; no token; no Gitea code path). Both run only
+  on an explicit user action (or the opt-in daily update check). No telemetry; the Jev
+  shadow head is off/absent — rules are the only authority.
 
 ## 2. Repository layout
 
@@ -102,7 +106,7 @@ packages/
     mcp.blood            McpDoc/McpServerEntry/McpHarnessUse/McpCapture, config entry model,
                          canonical grouping, match, attribution, status precedence, mcp_doc,
                          mcp_view_indices, parse_mcp_filter, mcp_exit_code, mcp_redact_arg
-    palette.blood        10-item nav order + ⌘K entries (Memory, Startup, MCP included)
+    palette.blood        11-item nav order + ⌘K entries (Memory, Startup, MCP, Settings included)
   curfew.memory/         pure memory facts + rules (no I/O, no process, no network, no model)
     memory.blood         thresholds as constants (pressure red/amber/green, app candidate/watch,
                          growing, proc high/watch, service high), mem_pressure, mem_free_pct,
@@ -210,7 +214,11 @@ packages/
     mcp_actions.blood    mcp uninstall/restore doc renderer (render_mcp_action, numbered plan
                          steps, no shell block)
     fixtures.blood       --fixtures loader
-  curfew.app/            native pkg/ui app (10 views, detail inspectors, previews)
+  curfew.settings/       settings schema v1, precedence/protection rules, atomic 0600 file,
+                         keyring (Keychain via /usr/bin/security on stdin; fake for QA/tests)
+  curfew.updates/        GitHub-only release model + bounded metadata/download child +
+                         verify/mount/stage/swap/backup/rollback + update log
+  curfew.app/            native pkg/ui app (11 views, detail inspectors, previews, Settings)
     tokens.blood         Pal/pal(paper) night+paper, numer()/plural() (delegate to
                          curfew.model), fmt_* helpers
     prep.blood           digest, buckets, copy helpers, witness_rail_sub
@@ -221,8 +229,10 @@ packages/
     state.blood          State, update, Startup/MCP modal state + plan requests, restart modal
                          state (open_restart_ask, do_restart_plan/apply), Memory selection
                          (selected_mem_app/proc), advice state, QA flags
-    draw.blood           shell/rail (10 nav, Memory 3rd)/topbar/banners/palette {10 entries +
-                         text filter}/uninstall/restore overlays
+    draw.blood           shell/rail (11 nav incl. Settings, Memory 3rd)/topbar/banners/palette
+                         {11 entries + text filter}/uninstall/restore/disk-inspect overlays
+    views_settings.blood Settings view (six cards, masked key, update card) + update modal;
+                         settings.blood/updates_ui.blood state helpers
     views.blood          Overview, Processes, Ports
     views2.blood         Disk, Sessions, Apps, Sweep
     views3.blood         Startup, MCP views + inspectors, info_box, startup_state_cell
@@ -245,14 +255,16 @@ scripts/
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (crescent + dot mark; 87,324 B)
   make-icon.py           reproducible icon generator (same geometry as paint_logo)
-tests/                   30 files: 26 *_tests.blood modules + helpers.blood, package.blood,
-                         advice_cli_e2e.py, cli_failure_e2e.py; 259 tests total (rules, disk,
-                         apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
-                         startup_mcp_view, memory, memory_view, restart, advice, palette,
-                         tile_label, action_golden, property, lifecycle, why, all, sanitize,
-                         witness, golden, ui_wiring)
+tests/                   36 files: 32 *_tests.blood modules + helpers.blood, package.blood,
+                         advice_cli_e2e.py, cli_failure_e2e.py, settings_cli_e2e.py,
+                         updates_cli_e2e.py; 296 tests total (… rules, disk, apps, collector,
+                         exec, mcp, mcp_exec, startup, startup_exec, startup_mcp_view, memory,
+                         memory_view, restart, advice, palette, tile_label, settings,
+                         settings_ui, updates, updates_client, updates_install, action_golden,
+                         property, lifecycle, why, all, sanitize, witness, golden, ui_wiring)
 fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, memory,
-                         memory_history, advice, restart app/service/refused, action docs)
+                         memory_history, advice, restart app/service/refused, action docs) +
+                         fixtures/updates (release JSON, fake dmg/sha, localhost stub)
 docs/                    plans/, features/, known-issues.md
 spike/                   M0 probes (reference only, own workspace)
 ```
@@ -965,9 +977,9 @@ sample produced a matched process with an unreadable parent.
 
 `packages/curfew.app` builds the native window `Curfew — residue` (1280×880 default, min
 1024×720, `ui.tokens` dark graphite/cobalt night + paper themes, 3 s tick, ⌘K palette with a
-text filter, `⌘1`–`⌘9` = rail items 0–8 and `⌘0` = item 9 in the 10-item order (Overview,
-Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), `⌘⏎` Sweep, `⌘R`
-rescan, `Esc` close). The palette overlay re-declares `Esc`/`⌘K`/`⌘1`–`⌘0`/`⌘⏎` in its own
+text filter, `⌘1`–`⌘9` = rail items 0–8, `⌘0` = item 9 and `⌘,` = item 10 in the 11-item order
+(Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep,
+**Settings**), `⌘⏎` Sweep, `⌘R` rescan, `Esc` close). The palette overlay re-declares `Esc`/`⌘K`/`⌘1`–`⌘0`/`⌘⏎` in its own
 scope and each modal declares its own `Esc` (KI-67); Startup/MCP own printable keys for
 their local search while no overlay is open. Tick auto-refresh (KI-16 resolved):
 the real app receives `Tick` messages every 3 s and pauses while the window is unfocused
@@ -982,7 +994,13 @@ witness events and ledger. The `Sweep`/`Uninstall`/`Reap`/`Restore` flows call
 `curfew.exec` only after an explicit preview + Confirm; the Memory restart button calls
 `restart_plan`/`restart_apply` only from the preview modal's Confirm; no automatic action
 exists. The app
-calls `chdir($HOME)` before scanning (belt-and-braces for KI-15).
+calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.1.0):
+`views_settings.blood` renders six cards (Appearance, Background refresh, AI alternatives,
+Updates, Protection, About) + the update modal; masked key field with Show/Hide; labeled
+On/Off toggles; fields take printable keys while focused; update source is the read-only
+GitHub chip. Store additions: `<store>/settings.json` (0600 atomic), `<store>/updates/<v>/`,
+`staged/`, `previous/`, `update-log.jsonl`. Keychain service `dev.curfew.app.advisor`,
+account `api-key`. All overlay backdrops paint `p.scrim` (KI-134 root fix).
 
 Env overrides (read from `packages/curfew.app/main.blood`):
 
@@ -1063,9 +1081,10 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 
 ### 8.2 Startup and MCP views, modals and QA (N4 / N5a)
 
-- **Nav/palette (`curfew.model/palette.blood`)**: **10 items** in rail order (Overview,
-  Processes, **Memory**, Ports, Disk, Sessions, **Startup**, **MCP**, Apps, Sweep) with
-  `⌘1…⌘9`, `⌘0` and the same 10 `⌘K` entries (`⌘3` Memory, `⌘6` Startup, `⌘7` MCP).
+- **Nav/palette (`curfew.model/palette.blood`)**: **11 items** in rail order (Overview,
+  Processes, **Memory**, Ports, Disk, Sessions, **Startup**, **MCP**, Apps, Sweep, **Settings**)
+  with `⌘1…⌘9`, `⌘0`, `⌘,` and the same 11 `⌘K` entries (`⌘3` Memory, `⌘6` Startup, `⌘7` MCP,
+  `⌘,` Settings).
   `tests/palette_tests.blood` pins names and key bindings; `palette_type/backspace/fold/
   match/filter` (the overlay text filter, `052e715`) are unit-tested there too.
 - **Startup view (`views3.blood`)**: metrics, 7 filter chips, local search
@@ -1104,7 +1123,10 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
   (window id/bounds, env, corpus md5) per capture. That set predates the 10-item shell: the
   M2 set (`scratch/m2/`, 40 views + 8 Memory state controls), the M3 set (`scratch/m3/`, 13
   captures incl. the restart modals) and the M4 set (`scratch/m4/`, 13 captures incl. the
-  advice card states) are recorded in `DESIGN.md` §10. The **final M5 recapture**
+  advice card states) and the M4 Settings set (`scratch/m4s/`: 44 views for the 11-view shell
+  + 24 Settings/update states + the scrolled-About capture; verdicts in
+  `docs/plans/mockups/2026-12-24-settings-and-updates/verdicts-2026-12-24.md`) are recorded in
+  `DESIGN.md` §10. The **final M5 recapture**
   (`scratch/m5/`, 10 views × 2 themes × 2 sizes + 26 state/modal controls) was recaptured
   after the M5c polish (whole-word treemap labels, Memory inspector/advice card after the
   metrics) and is recorded in `docs/plans/2026-12-23-memory-relief.md` under
@@ -1176,8 +1198,8 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **259 tests** (`ok listed=0 picked=259 executed=180 passed=259
-  failed=0 skipped=0 refused=0 cached=79`, 2026-12-24 after M5j uninstall residue-root fix) — growth: 189 at
+- `~/.blood/bin/blood test` → **296 tests** (`ok listed=0 picked=296 executed=199 passed=296
+  failed=0 skipped=0 refused=0 cached=97`, 2026-12-24 after the Settings/updates UI) — growth: 259 at M5n → **263** (M0 settings model) → **283** (M1 settings wiring/advice/CLI) → **289** (M2/M3 update check/download/install tests) → **296** (M4 palette 11, settings_ui); earlier growth: 189 at
   `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
   memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9
   `restart_tests`) → **238** (M4: +8 `advice_tests`) → **242** (M5a: +4 golden tests in
