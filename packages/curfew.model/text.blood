@@ -123,6 +123,21 @@ pub fn tile_label_lines(name: str, short: str, chars: u64, max_lines: u64) -> Ve
     out
 }
 
+/// Counted word with agreement: `1 path`, `0 paths`, `13 paths` (KI-85: no "(s)"
+/// placeholders). A word already ending in `s` takes `es`, never a bare `s`
+/// (`2 process` is wrong: `process` → `processes` — M5c review fix).
+pub fn plural(n: u64, word: str) -> str {
+    if n == 1u64 { return word.clone() }
+    if word.len() > 0u64 && word.byte(word.len() - 1u64) == 115u8 { return "${word}es" }
+    "${word}s"
+}
+
+/// Counted label with agreement: `1 path`, `0 paths`, `13 paths`, `2 processes`.
+pub fn numer(n: u64, word: str) -> str {
+    if n == 1u64 { return "1 ${word}" }
+    "${n} ${plural(n, word)}"
+}
+
 pub fn normalize_path(path: str) -> str {
     let segs = path.split("/")
     let out = Vec.new<str>()

@@ -367,3 +367,50 @@ test "memory view: M5c layout — inspector and advice card precede atlas/histor
         assert views.contains("mem_inspector_procs(mut v, p, sk, doc.clone(), a.clone(), 260.0)".clone())
     }
 }
+
+// ------------------------------- M5c review fix: counted words (no "processs")
+
+test "counted labels: numer/plural agree for words ending in s (no 'processs')" {
+    // M5c review LOW finding: the Memory inspector header rendered `2 processs · 1.1 GB`
+    // because numer/plural appended a bare `s` to every word. They now take `es` on an
+    // s-ending word and live in the pure curfew.model package so this is testable.
+    assert curfew.model.plural(1u64, "process".clone()) == "process"
+    assert curfew.model.plural(2u64, "process".clone()) == "processes"
+    assert curfew.model.plural(0u64, "process".clone()) == "processes"
+    assert curfew.model.numer(1u64, "process".clone()) == "1 process"
+    assert curfew.model.numer(2u64, "process".clone()) == "2 processes"
+    assert curfew.model.numer(0u64, "process".clone()) == "0 processes"
+    assert curfew.model.numer(2u64, "proc".clone()) == "2 procs"
+    assert curfew.model.numer(1u64, "proc".clone()) == "1 proc"
+    assert curfew.model.numer(2u64, "port".clone()) == "2 ports"
+    assert curfew.model.numer(0u64, "path".clone()) == "0 paths"
+    assert curfew.model.numer(3u64, "orphan candidate".clone()) == "3 orphan candidates"
+    assert curfew.model.numer(2u64, "more note".clone()) == "2 more notes"
+    assert curfew.model.plural(9u64, "".clone()) == "s"
+    assert !curfew.model.numer(9u64, "process".clone()).contains("processs".clone())
+    assert !curfew.model.numer(2u64, "process".clone()).contains("processss".clone())
+}
+
+test "memory view: inspector header counts processes through the shared counted label (approved mockup wording)" {
+    provide { std.sys.Host } {
+        // Approved mockup: `Selected app · Firefox` / `16 processes · 1.57 GB`; the compact
+        // metric card keeps `N procs`. The inspector passes `process` to numer, so the fix
+        // is the plural rule, not a copy change at the call site.
+        let views = mv2_read("packages/curfew.app/views4.blood".clone())?
+        assert views.contains("numer(a.procs, \"process\")".clone())
+        assert !views.contains("processs".clone())
+        // The app's counted labels delegate to the pure curfew.model helpers, so the -es rule
+        // holds for every caller and the naive `+s` bodies are gone (M5c review fix).
+        let tok = mv2_read("packages/curfew.app/tokens.blood".clone())?
+        assert tok.contains("curfew.model.numer(n, word)".clone())
+        assert tok.contains("curfew.model.plural(n, word)".clone())
+        assert !tok.contains("if n == 1u64 { word.clone() } else".clone())
+        // (the old `else { "<word>s" }` suffix body is gone with it)
+        // The restart modal counts the same object with the same word (mockup meta:
+        // `app://firefox · 16 processes · 1.57 GB`) — never the bare `proc` shorthand there.
+        let modals = mv2_read("packages/curfew.app/modals.blood".clone())?
+        assert modals.contains("numer(d.count, \"process\")".clone())
+        assert modals.contains("numer(d.count, \"process\".clone())".clone())
+        assert !modals.contains("numer(d.count, \"proc\"".clone())
+    }
+}

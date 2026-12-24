@@ -224,14 +224,16 @@ pub fn wrap_lines(s: str, max_chars: u64) -> Vec<str> {
     out
 }
 
-/// Last path segment (after the final `/`).
+/// Counted word with agreement: `1 path`, `0 paths`, `13 paths`. Delegates to the
+/// pure `curfew.model.plural` so the `-s` → `-es` rule (`process` → `processes`,
+/// M5c review fix) is unit-tested outside the app package.
 pub fn plural(n: u64, word: str) -> str {
-    if n == 1u64 { word.clone() } else { "${word}s" }
+    curfew.model.plural(n, word)
 }
 
 /// Counted label with agreement: `1 path`, `0 paths`, `13 paths` (KI-85: no "(s)").
 pub fn numer(n: u64, word: str) -> str {
-    if n == 1u64 { "1 ${word}" } else { "${n} ${word}s" }
+    curfew.model.numer(n, word)
 }
 
 pub fn base_name(path: str) -> str {

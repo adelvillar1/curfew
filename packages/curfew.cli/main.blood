@@ -1118,7 +1118,8 @@ fn run_mcp_action(args: Args) -> u8 needs {
 /// [--dry-run|--yes] [--json] [--store DIR] (Memory M3). Dry-run is the default
 /// and writes no journal; `--yes` applies (preview -> journal intent -> act ->
 /// verify -> journal outcome). Graceful only: no SIGKILL, no root, no Hermes
-/// gateway, no service outside gui/<uid>. Exit codes 0-6.
+/// gateway, no service outside gui/<uid>. Exit codes 0-5 only (6 is unused
+/// headroom — FUNCTIONAL-SPECIFICATIONS §8.3).
 fn run_restart(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {

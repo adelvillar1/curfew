@@ -1114,7 +1114,7 @@ pub fn memory_doc_with_history(cap: MemoryCapture, top: u64, records: Vec<Memory
     }
 }
 
-/// Exit codes (same 0–6 scheme as the rest of the CLI):
+/// Exit codes (0–5 only, 6 is unused headroom — FUNCTIONAL-SPECIFICATIONS §8.3):
 ///   4 invalid flags (CLI), 5 fixture dir missing (CLI),
 ///   2 no processes captured (nothing to report),
 ///   1 review: pressure amber/red, any `mem.*` flag in the full set, or a

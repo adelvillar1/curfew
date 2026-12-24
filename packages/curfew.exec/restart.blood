@@ -979,7 +979,7 @@ pub fn restart_apply(ctx: curfew.model.ScanContext, store: Store, uid: u32, kind
     rst_exec_service(doc, store, seq, entry_id, uid)
 }
 
-// ---- exit codes (0-6, matching the rest of the CLI) ----
+// ---- exit codes (0-5; 6 is unused headroom — FUNCTIONAL-SPECIFICATIONS §8.3) ----
 
 pub fn restart_action_exit_code(doc: RestartActionDoc) -> u8 {
     if doc.refusal.len() > 0u64 {
