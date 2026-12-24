@@ -547,6 +547,9 @@ pub fn do_update_download(mut s: State) needs { std.sys.Process, std.sys.Fs, std
         s.update_note = "Ready to install ${vr.version} · checksum matches · ${vr.signature}".clone()
         s.update_fail = "".clone()
         load_log("curfew: update verified ${vr.version} ${vr.sha256} (staged)\n")
+        // Local 2.0.1 patch (KI-143): build the install preview so the modal
+        // advances to Ready to install instead of staying on Update available.
+        settings_install_ask(mut s)
     } else {
         s.update_busy = 7u64
         s.update_fail = "Update failed: ${vr.error} — the installed app was left untouched".clone()
