@@ -26,7 +26,8 @@ It covers:
   launchd service (**no force-kill/SIGKILL**), and an explicit on-demand **AI alternatives
   advisor** (redacted payload, cached, advisory-only — it can never install or authorize a
   restart).
-- **Witness ledger** — rolling ancestry and memory samples for causal attribution.
+- **Witness ledger** — rolling ancestry and memory samples for causal attribution; arm or
+  pause the in-app sampler from **Settings → Witness** (2.0.2) or run `curfew witness`.
 
 The native window has **11 views**: Overview, Processes, **Memory**, Ports, Disk, Sessions,
 **Startup**, **MCP**, Apps, Sweep, **Settings**. Every verdict, eligibility, attribution,
@@ -39,16 +40,44 @@ selector, no token), with downloads and installs only after explicit clicks. No 
 `~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
 as root.
 
+### Current release — 2.0.2
+
+- **Tag:** `v2.0.2` at `4ab0899` (main moves ahead with docs); published on GitHub and Gitea
+  (release id 142) with `Curfew-2.0.2.dmg` **3,005,368 B**, SHA-256
+  `e45b3767aedfaca1c933f4c0b25155fdc44763104d0d4a16153c259a3ca440f9`, and
+  `Curfew-2.0.2.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
+  launch).
+- **Settings → Witness (2.0.2):** seventh Settings card; `Arm witness` enables
+  `Witness.Enabled` (persisted, default off), takes one sample immediately and then samples
+  every 15 s while Curfew is open; `Pause witness` stops new samples and keeps existing
+  files. Same bounded ledger as `curfew witness`; updates the rail status, Sessions ancestry
+  events and Memory history. Runs only while Curfew is open (run `curfew witness` separately
+  for closed-app sampling).
+- **In-app updater (GitHub only):** Settings → Updates → Check now → Download & verify →
+  Ready to install preview → Install & relaunch; requires DMG + `.sha256` assets, checksum,
+  read-only mount, bundle id/version and strict codesign; backup + rollback; non-secret
+  update log. No Gitea endpoint/token/selector/fallback exists in the app or CLI; Gitea is a
+  private manual mirror.
+- **2.0.2 fix (KI-143):** successful Download & verify now builds the install preview
+  immediately, so the modal advances to **Ready to install** instead of staying on “Update
+  available”.
+- **2.0.1 test branch:** `local/2.0.1-update-fix` (`be81c07`, pushed to both remotes) is
+  2.0.1 plus the KI-143 modal fix, kept for testing the 2.0.1 → 2.0.2 in-app update; it is
+  not a release.
+- **Verified:** 299 tests; KI ledger 143 rows (54 fixed, 5 verified, 67 accepted, 17
+  table-only, 0 open); owner verified the 2.0.1 → 2.0.2 in-app update and Witness arm/pause.
+
 ### What's new in v2 (Blood-based rewrite)
 
 - Rebuilt from scratch in **Blood 0.0.19** (`~/.blood/bin/blood`), replacing the v1 SwiftUI
-  menubar app (kept as `~/Applications/Curfew-legacy-0.2.1.app`; the v2 bundle is
-  `~/Applications/Curfew.app`, `dev.curfew.app` 2.0.0).
+  menubar app. The v2 bundle is `~/Applications/Curfew.app`, `dev.curfew.app` **2.0.2**;
+  if a legacy v1 bundle (`dev.curfew.menubar`, e.g. `Curfew-legacy-0.2.1.app`) exists on a
+  host, the installer/updater never replaces it.
 - **11-view native observatory** with drill-down inspectors, Startup/MCP inventories, Memory
   view, restart previews, the AI alternatives card and a **Settings** page (appearance,
   refresh, advisor key/URL/model/TTL, GitHub-only in-app updates, extra protected paths,
   **Witness arm/pause (2.0.2)**, about/reset).
-- **In-app updates from GitHub Releases** (2.0.1): default-off daily check, checksum + bundle
+- **In-app updates from GitHub Releases** (2.0.1, fixed 2.0.2 KI-143): default-off daily check, checksum + bundle
   id/version + `codesign --verify --deep --strict`, read-only mount, staged install with
   backup/rollback and a non-secret update log — nothing downloads or installs without your
   click; the app is ad-hoc signed and not notarized.
@@ -57,11 +86,13 @@ as root.
   only.
 - **Witness from Settings** (2.0.2): `Arm witness` starts the in-app sampler (one sample
   immediately, then every 15 s while Curfew is open; same bounded ledger as `curfew witness`);
-  `Pause witness` stops new samples and keeps existing files.
+  `Pause witness` stops new samples and keeps existing files. Sampling stops when Curfew
+  closes; `curfew witness` remains the way to sample while the app is closed.
 - **Tested and audited:** **299 tests**, 9 action goldens, property/lifecycle models, the
   M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card scrolled capture) and
-  the M5 66-capture set vision-read clean, KI ledger through KI-143 with 0 open defects; the
-  2.0.1 plan stays active pending the orchestrator's reviewer SHIP.
+  the M5 66-capture set vision-read clean, KI ledger through KI-143 with 0 open defects;
+  all plans are **completed** (settings-and-updates closed with owner acceptance; reviewer
+  SHIP waived rather than claimed).
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
 
@@ -71,8 +102,11 @@ as root.
 | --- | --- | --- |
 | <img src="docs/plans/mockups/2026-12-23-memory-relief/memory-night.png" width="260" alt="Memory view"> | <img src="docs/plans/mockups/2026-12-23-memory-relief/startup-night.png" width="260" alt="Startup view"> | <img src="docs/plans/mockups/2026-12-23-memory-relief/mcp-night.png" width="260" alt="MCP view"> |
 
-The memory relief work (Memory view, restart app/service, AI alternatives advisor) is
-documented in `docs/features/memory-restart-advisor.md`; its plan and Evidence are in
+![Settings — Witness card](docs/plans/mockups/2026-12-24-settings-and-updates/as-built-witness-card-2.0.2.png)
+
+The Settings/updates release is documented in `docs/features/settings-updates.md` and its
+plan/Evidence at `docs/plans/2026-12-24-settings-and-updates.md`. The memory relief work
+(Memory view, restart app/service, AI alternatives advisor) is documented in `docs/features/memory-restart-advisor.md`; its plan and Evidence are in
 `docs/plans/2026-12-23-memory-relief.md`. Startup/MCP are in `docs/features/startup-mcp.md`
 and `docs/plans/2026-12-23-startup-mcp-visibility.md`; the Blood rewrite is in
 `docs/plans/2026-12-22-curfew-rewrite.md`.
@@ -123,12 +157,10 @@ open -n ~/Applications/Curfew.app
 `Info.plist`), runs `codesign --force --deep --sign -` and verifies it, then copies to
 `~/Applications/Curfew.app`. It **refuses** (exit 73) to replace the legacy v1 menubar app
 (`dev.curfew.menubar`) or any non-`dev.curfew.app` bundle without `--force`; an existing v2
-bundle is moved aside to `build/Curfew-prev.app` instead of deleted. The earlier v1 app on
-this machine was backed up (moved, not deleted) to
-`~/Applications/Curfew-legacy-0.2.1.app` and the v2 bundle occupies
-`~/Applications/Curfew.app` (KI-1). Options: `--out DIR`, `--no-build`, `--force`.
-The memory-relief build (M5e owner fix) was packaged and installed this way on 2026-12-24
-(`dev.curfew.app` 2.0.0 (`c6bbf0a`), ad-hoc signature verified; legacy backup untouched).
+bundle is moved aside to `build/Curfew-prev.app` instead of deleted (KI-1). Options: `--out
+DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.2 (`4ab0899`)**; the
+original 2.0.1 bundle used for the update test is backed up at
+`build/Curfew-installed-original-2.0.1.app`.
 `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns` regenerates `scripts/Curfew.icns`
 from the same crescent+dot geometry as the in-app rail logo (`paint_logo`).
 
@@ -136,13 +168,15 @@ Cut a distributable DMG (builds + signs the app, stages it with an `/Application
 mounts the image read-only to verify it, writes the `.sha256`):
 
 ```sh
-sh scripts/make-dmg.sh                  # build/Curfew-2.0.0.dmg (+ .sha256)
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.2.dmg (+ .sha256)
 ```
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
 [Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
-`docs/releases/v2.0.0.md` for install notes (ad-hoc signed, not notarized: right-click →
-Open on first launch).
+`docs/releases/v2.0.2.md` (and `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
+not notarized: right-click → Open on first launch). `scripts/publish-release.sh <version>
+--notes-file docs/releases/v<version>.md` uploads the DMG + `.sha256` to both remotes and
+re-downloads/verifies them; the app updater reads **GitHub only**.
 
 ## CLI quick reference
 
@@ -180,7 +214,7 @@ curfew witness [--interval SECS] [--once] [--json] [--store DIR]
   verdict) and is never ambiguous — the report describes the first holder and the exit code
   is that holder's normal rules (0/1/3/6). `--app NAME` matches case-insensitively and skips
   `.appex` extension helpers unless the target names one. Exit precedence 5 > 4 > 2 > 3 > 1 > 6 > 0 (KI-40).
-- `apps` — installed apps: name, bundle id, version, last-used label (null → `Never`), bundle
+- `apps` — installed apps: name, bundle id, version, last-used label (Spotlight date, or `Active <date>` from app-data activity; otherwise `No usage data` — never guessed), bundle
   /residue/total bytes, state and running/protected flags; `--json` =
   `{Apps, Count, Total, BundleBytes, ResidueBytes, Errors, Notes}`. Runs the same scan as
   `curfew scan` (bytes come from the disk walk). Exit 0 complete, 1 incomplete, 4 usage.
@@ -329,7 +363,7 @@ inventory/mutation flag (exit 4); `memory` accepts only its own `--top`.
   Written only by an explicit `curfew advise` / card request; contains no key or payload.
 - `~/Library/Application Support/Curfew/v2/settings.json` — settings schema v1 (0600, atomic,
   no secrets; theme, refresh, advisor URL/model/TTL/enabled, updates preference + last
-  checked, extra protected paths).
+  checked, extra protected paths, `Witness.Enabled`).
 - `~/Library/Application Support/Curfew/v2/updates/` — downloaded DMG + `.sha256`,
   `staged/`, `previous/` backup, `update-log.jsonl` (non-secret result lines).
 - `~/Library/Application Support/Curfew/scan-cache.json` — rescan cache written after a
@@ -384,9 +418,10 @@ tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 
 fixtures/                corpora + golden JSON contracts (scan, why, all, apps, startup,
                          mcp, action docs, memory + memory history, advice stub/responses
                          + advice contract, restart preview/refused)
-scripts/                 package-app.sh, make-dmg.sh, Info.plist, Curfew.icns, make-icon.py
-docs/                    plans/ (plan, spec, model-fit, startup-mcp, memory-relief, mockups),
-                         features/, known-issues.md
+scripts/                 package-app.sh, make-dmg.sh, publish-release.sh, Info.plist, Curfew.icns, make-icon.py
+docs/                    plans/ (rewrite, memory-relief, startup-mcp-visibility,
+                         settings-and-updates — all completed, mockups), releases/,
+                         features/ (incl. settings-updates.md), known-issues.md
 spike/                   M0 probes (reference only)
 ```
 
@@ -416,15 +451,17 @@ spike/                   M0 probes (reference only)
   non-running/unknown/ambiguous/root targets. Hermes is protected in normal use (Curfew runs
   under an agent in its ancestor chain → `refused:protected-ancestor`); the Memory view marks
   it `Protected` and offers no button.
-- **Rules-only, with one explicit network path.** `/Library` jobs and Apple jobs are inspect
-  only; `~/.hermes` runtime/cache and the Curfew store are protected; Startup/MCP/Memory
-  verdicts, pressure states, flags and restart guards come from code rules — no model
-  output can authorize an action. The **only** network path is the explicit, on-demand
-  `curfew advise <app>` / Memory inspector button: it sends one redacted payload to the
-  owner's configured provider and returns **advisory** suggestions only — no install
-  button, no settings change, no restart authority, and it is never called by a scan, a
-  witness tick, a restart or a timer. Missing key/offline/provider error → `unavailable`
-  (nothing fabricated).
+- **Rules-only, with two explicit network paths.** `/Library` jobs and Apple jobs are
+  inspect only; `~/.hermes` runtime/cache and the Curfew store are protected; Startup/MCP/
+  Memory verdicts, pressure states, flags and restart guards come from code rules — no
+  model output can authorize an action. The two network paths are: (1) the explicit,
+  on-demand `curfew advise <app>` / Memory inspector button — one redacted payload to the
+  owner's configured provider, **advisory** only, no install button/settings change/restart
+  authority, never called by a scan, witness tick, restart or timer; missing key/offline/
+  provider error → `unavailable` (nothing fabricated); and (2) the Settings **Updates**
+  check / `curfew updates --check` — GitHub Releases metadata for `adelvillar1/curfew` only
+  when the user clicks Check now or opts into the default-off daily check; asset downloads
+  and install happen only after explicit clicks. No telemetry, no Gitea requests/tokens.
 - **Secrets never leave.** MCP config readers emit names, command paths, redacted args and URL
   hosts only; backups are 0600 in 0700 dirs and are never printed. The advisor never sends
   paths, usernames, hostname, command lines, environment, files, config or secrets; its API
@@ -433,9 +470,10 @@ spike/                   M0 probes (reference only)
 
 ## Docs
 
-- `DESIGN.md` — cool graphite/cobalt design system, night/paper tokens, layout, 10 views
-  (incl. Memory, Startup and MCP) + restart modal and advice card, states, a11y, capture
-  matrix (final M5 set: 40 views + 26 controls, each vision-read).
+- `DESIGN.md` — cool graphite/cobalt design system, night/paper tokens, layout, **11 views**
+  (incl. Memory, Startup, MCP and Settings) + restart, advice, update and Settings/Witness
+  cards, states, a11y, capture matrix (11-view shell: 44 views + Settings/update states,
+  each vision-read).
 - `FUNCTIONAL-SPECIFICATIONS.md` — install/first run, scan/verdict rules, Startup/MCP rules
   and actions/guards, memory facts/rules/history, restart app/service actions/guards,
   AI-alternatives advisor, view behavior, sweep/restore/witness, CLI, states, limits.
@@ -455,15 +493,24 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (133 rows through KI-133; 49 fixed, 5 verified,
-  62 accepted, 17 table-only, 0 open).
-- `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
-  `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.
+- `docs/features/settings-updates.md` — Settings page (seven cards incl. Witness), config
+  schema/precedence, Keychain key storage, GitHub-only updater flow, protection paths,
+  release pipeline and privacy boundaries.
+- `docs/plans/2026-12-24-settings-and-updates.md` — Settings, in-app updates and Witness
+  plan, **completed 2026-12-24** (Evidence M0–M6, 2.0.2 rebuild and download-feedback fix
+  KI-143, owner acceptance; reviewer SHIP waived).
+- `docs/releases/v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
+- `docs/known-issues.md` — KI ledger (**143 rows through KI-143; 54 fixed, 5 verified,
+  67 accepted, 17 table-only, 0 open**).
+- `docs/plans/mockups/2026-12-22-curfew-rewrite/`,
+  `docs/plans/mockups/2026-12-23-memory-relief/` and
+  `docs/plans/mockups/2026-12-24-settings-and-updates/` — approved mockup/tokens/PNGs and
+  the 2.0.2 as-built Witness card capture.
 
 ## QA / test-store caveat
 
 The app honours capture/QA environment overrides: `CURFEW_THEME=paper`,
-`CURFEW_VIEW=overview|processes|memory|ports|disk|sessions|startup|mcp|apps|sweep`,
+`CURFEW_VIEW=overview|processes|memory|ports|disk|sessions|startup|mcp|apps|sweep|settings`,
 `CURFEW_DRILL=<bucket>`, `CURFEW_SIZE=<W>x<H>`, plus `CURFEW_FIXTURES` (fixture corpus +
 `fixtures/startup` + `fixtures/mcp` + `fixtures/memory`), `CURFEW_STORE` (store root),
 `CURFEW_STARTUP_FIXTURES`, `CURFEW_MCP_FIXTURES`, `CURFEW_MEMORY_FIXTURES`,
@@ -473,7 +520,9 @@ case), `CURFEW_ADVICE_FIXTURES` and `CURFEW_QA_MCP_HOME` (a seeded TempDir home 
 `RESTORE_CONFIRM`, `LIVE_REAP`, `TARGET`, `MODAL` = `startup-disable|startup-enable|
 startup-quarantine|startup-login-remove|mcp-uninstall`, `FROM`, `INSTALL_QUARANTINE`,
 `STOP`, `MEM_APP`, `MEM_PROC`, `RESTART` = `app:<bundle id>|service:<label>`, `ADVICE` =
-`fixture|cached|none|error|loading`) are honored **only when both `CURFEW_FIXTURES` and
+`fixture|cached|none|error|loading`, `UPDATE` = `available|available-card|uptodate|checkerror|
+downloading|verifying|ready|installing|done|failed`, `APP_PATH`, `KEYRING` = `fake|saved`)
+are honored **only when both `CURFEW_FIXTURES` and
 `CURFEW_STORE` are set** (KI-31); they drive the same messages as clicks. Without those
 variables the app reads the real Mac and the real store — it does not preselect or apply
 anything by itself. In fixture mode the Startup/MCP modals are preview-only (apply disabled,
@@ -484,8 +533,15 @@ network request. No real-machine `sweep --yes`, app uninstall, restore, startup 
 uninstall, app/service restart or paid advisor call has been run; all mutation/restart/advice
 evidence is fixtures, a TempDir `--store`, injected simulators, one TempDir dummy Cocoa app
 and the localhost stub (KI-25, KI-113, KI-121, N1/N3/M3/M4 Evidence). The fixture corpus is
-static after apply (file truth is in the TempDir). There are no headless UI tests (KI-18):
-the app is verified by QA-harness message scripts and vision-read captures. The `n4/` set is
+static after apply (file truth is in the TempDir). App UI logic is covered by source/wiring
+tests (`ui_wiring_tests`, `settings_ui_tests`, `palette_tests`) and QA-harness message
+scripts/vision-read captures rather than a click-driving UI harness (KI-18).
+The 2.0.2 Witness arm/pause was verified by a TempDir probe (writes `witness/YYYYMMDD.jsonl`
++ `ledger.json`, real store untouched), the scrolled capture
+`docs/plans/mockups/2026-12-24-settings-and-updates/as-built-witness-card-2.0.2.png`, and
+the owner's live in-app use; the 2.0.1 → 2.0.2 in-app update was exercised by the owner
+using the pushed `local/2.0.1-update-fix` branch and verified (`~/Applications/Curfew.app`
+2.0.2 build `4ab0899`, `updates --check` → `ok_up_to_date`). The `n4/` set is
 the historical N5a 9-view record (36 views + 11 modals); M2 (`m2/`, 40 views + 8 Memory
 states), M3 (`m3/`, 13 incl. restart modals) and M4 (`m4/`, 13 incl. advice states) sets
 were vision-read; the **final M5 matrix** (`m5/`, 40 views + 26 state/modal controls) was
