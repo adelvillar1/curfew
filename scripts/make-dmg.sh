@@ -72,7 +72,14 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MP/Curf
 rmdir "$MP"
 trap - EXIT INT TERM
 
-( /usr/bin/shasum -a 256 "$DMG" > "$SHA" )
+# Checksum asset: basename form (`<sha256>  Curfew-<version>.dmg`) so
+# `shasum -a 256 -c Curfew-<version>.dmg.sha256` works beside the DMG. Both the
+# DMG and the `.sha256` asset are published (see scripts/publish-release.sh).
+( cd "$OUT" && /usr/bin/shasum -a 256 "Curfew-${VERSION}.dmg" > "Curfew-${VERSION}.dmg.sha256" )
+( cd "$OUT" && /usr/bin/shasum -a 256 -c "Curfew-${VERSION}.dmg.sha256" >/dev/null ) || {
+	echo "make-dmg: checksum self-check failed for $SHA" >&2
+	exit 71
+}
 echo "make-dmg: built $DMG"
 echo "  volume     Curfew ${VERSION}"
 echo "  app        dev.curfew.app ${APP_VER} (${BUILD_NUM})"

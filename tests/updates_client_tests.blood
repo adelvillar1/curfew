@@ -1,0 +1,194 @@
+/// M2 update client tests: GitHub-only check through the bounded Python child
+/// against a localhost stub (fixtures/updates/stub_server.py), named error
+/// states, asset download + checksum verification, and source assertions that
+/// no Gitea endpoint/token/source exists in the update path.
+namespace curfew.tests
+
+fn up_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+/// Start the localhost stub; returns (child, base URL). The stub prints
+/// `PORT <n>` then `ASSET_BASE <url>` — the base is not needed for the check.
+fn up_stub(scenario: str, capture: str) -> (std.sys.IoChild, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3".clone())
+    std.sys.arg(mut cmd, "-I".clone())
+    std.sys.arg(mut cmd, "fixtures/updates/stub_server.py".clone())
+    std.sys.arg(mut cmd, "--scenario".clone())
+    std.sys.arg(mut cmd, scenario.clone())
+    std.sys.arg(mut cmd, "--capture".clone())
+    std.sys.arg(mut cmd, capture.clone())
+    let envs = Vec.new<str>()
+    envs.push("PATH=/usr/bin:/bin".clone())
+    cmd.env = std.Option.Some { value: envs }
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let buf = std.bytes.Bytes.new()
+    let url = "".clone()
+    let tries = 0u64
+    while url == "" && tries < 80u64 {
+        let _n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 100000000u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let txt = try { std.bytes.to_str(buf.view_of())? } catch { std.Malformed { .. } => "".clone() }
+        if txt.contains("PORT ") {
+            for line in std.text.split(txt.clone(), "\n".clone()) {
+                if line.starts_with("PORT ") {
+                    let digits = "".clone()
+                    for ch in line.chars() {
+                        if ch >= 48u32 && ch <= 57u32 { digits = "${digits}${std.text.from_scalar(ch)}" }
+                    }
+                    if digits.len() > 0u64 { url = "http://127.0.0.1:${digits}".clone() }
+                }
+            }
+        }
+        tries += 1u64
+    }
+    (c, url)
+}
+
+test "updates: GitHub-only check against the localhost stub — ok/uptodate and named errors" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m2-upd-check")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let capture = "${td.path()}/cap".clone()
+        let st = up_stub("ok".clone(), capture.clone())?
+        let base = st.1
+        assert base.starts_with("http://127.0.0.1:".clone())
+        let api = "${base}/releases/latest".clone()
+        let ck = curfew.updates.updates_check_live(api.clone(), "2.0.0".clone())
+        assert ck.state == "ok_available" && ck.available && ck.error == ""
+        assert ck.version == "2.1.0" && ck.asset_name == "Curfew-2.1.0.dmg"
+        assert ck.sha_name == "Curfew-2.1.0.dmg.sha256"
+        assert ck.asset_size > 0u64
+        assert ck.source == "github"
+        assert ck.asset_url.starts_with("https://github.com/adelvillar1/curfew/releases/download/".clone())
+        assert !ck.notes.contains("https://".clone()) && ck.notes.contains("Settings page".clone())
+        // same version → up to date, no request needed beyond the one check
+        let same = curfew.updates.updates_check_live(api.clone(), "2.1.0".clone())
+        assert same.state == "ok_up_to_date" && !same.available && same.error == ""
+        // the only path requested is the releases metadata endpoint (no Gitea, no other host)
+        let log = up_read("${capture}/requests.log".clone())
+        let lines = std.text.split(log.clone(), "\n".clone())
+        let n = 0u64
+        for l in lines { if l.len() > 0u64 { n = n + 1u64 } }
+        assert n == 2u64 && log.contains("/releases/latest".clone())
+        assert !log.contains("gitea".clone()) && !log.contains("api/v1".clone())
+        std.sys.IoChild.abort(move st.0)
+
+        // named errors from each stub scenario
+        let sc = [
+            ("missing_asset".clone(), "no_asset".clone()),
+            ("prerelease".clone(), "malformed".clone()),
+            ("draft".clone(), "malformed".clone()),
+            ("malformed".clone(), "malformed".clone()),
+            ("rate_limited".clone(), "rate_limited".clone()),
+            ("server_error".clone(), "http_error".clone()),
+        ]
+        for i in 0..sc.len() {
+            let cap = "${capture}_${i}".clone()
+            let s2 = up_stub(sc[i].0.clone(), cap.clone())?
+            let r = curfew.updates.updates_check_live("${s2.1}/releases/latest".clone(), "2.0.0".clone())
+            std.sys.IoChild.abort(move s2.0)
+            assert r.state == "error" && r.error == sc[i].1
+            assert !r.available && r.state != "ok_available".clone()
+        }
+        // offline: a closed local port → offline (no retry loop)
+        let off = curfew.updates.updates_check_live("http://127.0.0.1:1/releases/latest".clone(), "2.0.0".clone())
+        assert off.state == "error" && off.error == "offline".clone()
+    }
+}
+
+test "updates: download_pair + verify_download against the stub (checksum, missing sha, fake dmg refused)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m2-upd-dl")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let capture = "${td.path()}/cap".clone()
+        let store = "${td.path()}/store".clone()
+        let st = up_stub("ok".clone(), capture.clone())?
+        let base = st.1
+        let expected = curfew.updates.parse_sha256_text(up_read("fixtures/updates/Curfew-2.1.0.dmg.sha256".clone()))
+        assert expected.len() == 64u64
+        let ck = curfew.updates.UpdateCheck {
+            state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
+            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
+            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
+            asset_url: "${base}/asset/Curfew-2.1.0.dmg".clone(),
+            sha_url: "${base}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            asset_size: 47u64, source: "github".clone(),
+        }
+        let dl = curfew.updates.download_pair(ck.clone(), store.clone())
+        std.sys.IoChild.abort(move st.0)
+        assert dl.ok && dl.error == ""
+        assert dl.sha256 == expected
+        assert dl.dmg_path == "${store}/updates/2.1.0/Curfew-2.1.0.dmg".clone()
+        assert dl.sha_path == "${store}/updates/2.1.0/Curfew-2.1.0.dmg.sha256".clone()
+        assert std.sys.Fs.exists(dl.dmg_path.clone())? && std.sys.Fs.exists(dl.sha_path.clone())?
+        let v = curfew.updates.verify_download(dl.dmg_path.clone(), dl.sha_path.clone())
+        assert v.ok && v.expected == expected && v.actual == expected && v.size == 47u64
+        // checksum mismatch: perturb the sha asset → refused, message names checksum-mismatch
+        let bad_sha = "${td.path()}/bad.sha256".clone()
+        let _ = std.sys.Fs.write_atomic(bad_sha.clone(), std.bytes.of_str("0000000000000000000000000000000000000000000000000000000000000000  Curfew-2.1.0.dmg\n".clone()))?;
+        let vb = curfew.updates.verify_download(dl.dmg_path.clone(), bad_sha.clone())
+        assert !vb.ok && vb.error == "checksum-mismatch".clone()
+        // missing/garbled sha asset text → no-sha-asset
+        let no_sha = "${td.path()}/empty.sha256".clone()
+        let _ = std.sys.Fs.write_atomic(no_sha.clone(), std.bytes.of_str("not a digest\n".clone()))?;
+        let vn = curfew.updates.verify_download(dl.dmg_path.clone(), no_sha)
+        assert !vn.ok && vn.error == "no-sha-asset".clone()
+        // not available → nothing downloaded
+        let na = curfew.updates.download_pair(curfew.updates.UpdateCheck {}, store.clone())
+        assert !na.ok && na.error == "not-available".clone()
+        // the fake dmg bytes are not a real disk image: mount fails, nothing staged,
+        // installed app untouched (the fixture store is the only path touched)
+        let st3 = up_stub("ok".clone(), "${td.path()}/cap3".clone())?
+        let ck3 = curfew.updates.UpdateCheck {
+            state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
+            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
+            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
+            asset_url: "${st3.1}/asset/Curfew-2.1.0.dmg".clone(),
+            sha_url: "${st3.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            asset_size: 47u64, source: "github".clone(),
+        }
+        let vr = curfew.updates.download_verify(ck3, store.clone())
+        std.sys.IoChild.abort(move st3.0)
+        assert !vr.ok && vr.error == "mount-failed".clone()
+        assert !std.sys.Fs.exists(curfew.updates.staged_app_path(store.clone(), "2.1.0".clone()))?
+        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.1.0".clone()))?
+        // missing sha asset from the stub: missing_asset scenario serves 404 for the sha
+        let cap2 = "${td.path()}/cap2".clone()
+        let st2 = up_stub("missing_asset".clone(), cap2)?
+        let ck2 = curfew.updates.UpdateCheck {
+            state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
+            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
+            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
+            asset_url: "${st2.1}/asset/Curfew-2.1.0.dmg".clone(),
+            sha_url: "${st2.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            asset_size: 47u64, source: "github".clone(),
+        }
+        let dl2 = curfew.updates.download_pair(ck2, store.clone())
+        std.sys.IoChild.abort(move st2.0)
+        assert !dl2.ok && dl2.error == "download-failed".clone()
+    }
+}
+
+test "updates: source has no Gitea endpoint/token/source and the API URL is GitHub-only" {
+    provide { std.sys.Host } {
+        let files = ["packages/curfew.updates/updates.blood".clone(), "packages/curfew.updates/client.blood".clone(),
+            "packages/curfew.updates/install.blood".clone(), "packages/curfew.cli/updates.blood".clone()]
+        for f in files {
+            let src = up_read(f.clone())
+            assert !src.contains("gitea-gitea".clone())
+            assert !src.contains("api/v1/repos".clone())
+            assert !src.contains("GITEA_TOKEN".clone())
+            assert !src.contains("git.synapticmomentum".clone())
+        }
+        let upd = up_read("packages/curfew.updates/updates.blood".clone())
+        assert upd.contains("https://api.github.com/repos/adelvillar1/curfew/releases/latest".clone())
+        assert upd.contains("\"GitHub · adelvillar1/curfew\"".clone())
+        let cli = up_read("packages/curfew.cli/main.blood".clone())
+        assert !cli.contains("gitea".clone())
+        // the only URL override is the documented test/stub env hook, never a settings field
+        assert cli.contains("CURFEW_UPDATES_API_URL".clone())
+    }
+}

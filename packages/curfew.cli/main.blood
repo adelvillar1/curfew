@@ -72,6 +72,8 @@ struct Args {
     top: str = ""
     // `advise --refresh`: bypass the cached answer (still rewrites the cache)
     refresh: bool = false
+    // `updates --check`: run one GitHub release-metadata check (explicit)
+    check: bool = false
     // `mcp uninstall` selectors (N3)
     froms: Vec<str> = []
     all: bool = false
@@ -94,6 +96,8 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.fresh = true
                 } else if v == "--refresh" {
                     a.refresh = true
+                } else if v == "--check" {
+                    a.check = true
                 } else if v == "--dry-run" {
                     a.dry_run = true
                 } else if v == "--yes" {
@@ -1336,6 +1340,111 @@ fn run_settings(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs
     0u8
 }
 
+@derive(std.Json)
+struct UpdatesDoc {
+    @std.Json(rename: "Checked")
+    checked: bool
+    @std.Json(rename: "State")
+    state: str
+    @std.Json(rename: "Error")
+    error: str
+    @std.Json(rename: "Current")
+    current: str
+    @std.Json(rename: "Build")
+    build: str
+    @std.Json(rename: "Available")
+    available: bool
+    @std.Json(rename: "Version")
+    version: str
+    @std.Json(rename: "ReleaseName")
+    release_name: str
+    @std.Json(rename: "ReleaseURL")
+    release_url: str
+    @std.Json(rename: "Notes")
+    notes: str
+    @std.Json(rename: "AssetName")
+    asset_name: str
+    @std.Json(rename: "AssetSize")
+    asset_size: u64
+    @std.Json(rename: "ShaName")
+    sha_name: str
+    @std.Json(rename: "HttpStatus")
+    http_status: u64
+    @std.Json(rename: "Source")
+    source: str
+    @std.Json(rename: "AutoCheck")
+    auto_check: bool
+    @std.Json(rename: "LastChecked")
+    last_checked: u64
+}
+
+/// Current version for the CLI: the installed app bundle's Info.plist when it
+/// can be read (the app under test for upgrade detection), else the source
+/// fallback `curfew.updates.APP_VERSION`.
+fn cli_current_version(home: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    let app = "${home}${curfew.updates.INSTALLED_APP_REL}".clone()
+    let info = curfew.updates.read_app_info(app)
+    if info.ok && info.version != "" { return (info.version, info.build) }
+    (curfew.updates.APP_VERSION.clone(), "".clone())
+}
+
+/// GitHub-only update check. `curfew updates [--check] [--json] [--store DIR]`:
+/// without `--check` it only prints current version + saved preferences (no
+/// request). With `--check` it makes one metadata request to GitHub Releases
+/// (`CURFEW_UPDATES_API_URL` overrides the endpoint for tests/stubs only) and
+/// records `LastChecked`. Exit codes: 0 check completed (up to date or
+/// available) / not checked; 1 check failed with a named error; 4 invalid flags.
+fn run_updates(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64
+        || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.rest.len() > 0u64
+        || args.use_fixtures || args.fresh || args.dry_run || args.yes || args.exact
+        || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" || args.startup_filter != "" || args.top != ""
+        || args.all || args.stop || args.quarantine_install || args.froms.len() > 0u64
+        || args.refresh {
+        err("curfew updates: inventory flags do not apply (usage: curfew updates [--check] [--json] [--store DIR])\n")
+        return 4u8
+    }
+    let home = curfew.scan.home_dir()
+    let store = store_root_for(args.store.clone(), home.clone())
+    let sl = curfew.settings.settings_load(store.clone(), home.clone())
+    let cv = cli_current_version(home.clone())
+    let ck = curfew.updates.UpdateCheck {
+        state: "not_checked".clone(), error: "".clone(), current: cv.0.clone(), available: false,
+        version: "".clone(), source: curfew.updates.UPDATES_SOURCE_ID.clone(),
+    }
+    let checked = false
+    let outck = ck.clone()
+    if args.check {
+        checked = true
+        let api = match std.sys.Env.var_non_empty("CURFEW_UPDATES_API_URL".clone()) {
+            .Some(u) => u.trim().clone(),
+            .None => curfew.updates.UPDATES_RELEASE_API.clone(),
+        }
+        outck = curfew.updates.updates_check_live(api, cv.0.clone())
+        sl.doc.updates.last_checked = curfew.scan.now_secs()
+        let _ = curfew.settings.settings_save(store.clone(), sl.doc.clone())
+    }
+    let doc = UpdatesDoc {
+        checked, state: outck.state.clone(), error: outck.error.clone(), current: cv.0.clone(), build: cv.1.clone(),
+        available: outck.available, version: outck.version.clone(), release_name: outck.release_name.clone(),
+        release_url: outck.release_url.clone(), notes: outck.notes.clone(), asset_name: outck.asset_name.clone(),
+        asset_size: outck.asset_size, sha_name: outck.sha_name.clone(), http_status: outck.http_status,
+        source: curfew.updates.UPDATES_SOURCE_ID.clone(),
+        auto_check: sl.doc.updates.auto_check, last_checked: sl.doc.updates.last_checked,
+    }
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        for l in curfew.cli.render_updates(outck.clone(), checked, cv.0.clone(), cv.1.clone(), sl.doc.updates.auto_check, sl.doc.updates.last_checked) {
+            say("${l}\n")
+        }
+    }
+    if checked && outck.error != "" { return 1u8 }
+    0u8
+}
+
 fn run_advise(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
@@ -1456,11 +1565,19 @@ pub fn main() -> u8 needs {
         usage()
         return 4u8
     }
+    if args.verb != "updates" && args.check {
+        err("curfew ${args.verb}: --check applies to `curfew updates` only\n")
+        usage()
+        return 4u8
+    }
     if args.verb == "advise" {
         return run_advise(args)
     }
     if args.verb == "settings" {
         return run_settings(args)
+    }
+    if args.verb == "updates" {
+        return run_updates(args)
     }
     if args.verb == "memory" {
         return run_memory(args)

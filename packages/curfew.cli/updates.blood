@@ -1,0 +1,30 @@
+/// Human rendering for `curfew updates` (plain lines; `--json` is the contract).
+/// Every value comes from the update check document and the saved settings —
+/// nothing is invented, no key exists, no Gitea path exists.
+namespace curfew.cli
+
+pub fn render_updates(
+    ck: curfew.updates.UpdateCheck, checked: bool, current: str, build: str,
+    auto_check: bool, last_checked: u64,
+) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("updates: source ${curfew.updates.UPDATES_SOURCE_LABEL} (read-only) · you have ${current}${if build != "" { " (build ${build})" } else { "" }}".clone())
+    out.push("  auto-check  ${if auto_check { "on (at most once per 24 h on launch)" } else { "off (default)" }}".clone())
+    out.push("  last check  ${if last_checked > 0u64 { "${last_checked}" } else { "never" }}".clone())
+    if !checked {
+        out.push("  state       not checked — run `curfew updates --check` to ask GitHub releases".clone())
+        return out
+    }
+    out.push("  state       ${ck.state}".clone())
+    out.push("  ${curfew.updates.check_headline(ck.clone())}".clone())
+    if ck.available {
+        out.push("  version     ${ck.version}".clone())
+        out.push("  release     ${ck.release_url}".clone())
+        out.push("  asset       ${curfew.updates.asset_label(ck.clone())}".clone())
+        out.push("  checksum    ${ck.sha_name} (verified after download; an asset pair is required)".clone())
+        out.push("  signature   ${curfew.updates.SIGNATURE_LABEL}".clone())
+        if ck.notes != "" { out.push("  notes       ${ck.notes}".clone()) }
+        out.push("  install     `curfew update-check` only reports; install is the app's explicit Download & verify → Install & relaunch".clone())
+    }
+    out
+}

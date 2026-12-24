@@ -294,25 +294,48 @@ fn release_page_url(html_url: str) -> str {
 
 /// Map a transport result to the named check states.
 pub fn check_from_http(status: u64, body: str, transport_error: str, current_version: str) -> UpdateCheck {
-    if transport_error != "" {
-        if transport_error == "timeout" {
+    let st = status
+    let terr = transport_error.clone()
+    // The bounded child reports HTTP errors as `http-<status>` with the status
+    // field set; fold that into the status mapping (not a transport failure).
+    if terr.starts_with("http-".clone()) {
+        if st == 0u64 {
+            let digits = terr[5u64..terr.len()].clone()
+            let parsed = parse_http_digits(digits)
+            if parsed > 0u64 { st = parsed }
+        }
+        terr = "".clone()
+    }
+    if terr != "" {
+        if terr == "timeout" {
             return check_error(current_version, "timeout".clone(), 0u64)
         }
-        if transport_error == "offline" {
+        if terr == "offline" {
             return check_error(current_version, "offline".clone(), 0u64)
         }
-        if transport_error == "response-too-large" {
+        if terr == "response-too-large" {
             return check_error(current_version, "malformed".clone(), status)
         }
         return check_error(current_version, "transport".clone(), status)
     }
-    if status == 403u64 || status == 429u64 {
-        return check_error(current_version, "rate_limited".clone(), status)
+    if st == 403u64 || st == 429u64 {
+        return check_error(current_version, "rate_limited".clone(), st)
     }
-    if status < 200u64 || status >= 300u64 {
-        return check_error(current_version, "http_error".clone(), status)
+    if st < 200u64 || st >= 300u64 {
+        return check_error(current_version, "http_error".clone(), st)
     }
     check_from_json(body, current_version)
+}
+
+fn parse_http_digits(s: str) -> u64 {
+    if s.len() == 0u64 || s.len() > 6u64 { return 0u64 }
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return 0u64 }
+        v = v * 10u64 + (b - 48u8).to_u64()
+    }
+    v
 }
 
 /// Human status line (pure, used by the CLI and the Settings card).
