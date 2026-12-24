@@ -1,0 +1,140 @@
+---
+status: draft
+created: 2026-12-24
+updated: 2026-12-24
+slug: settings-and-updates
+---
+
+# Plan: Curfew — Settings page, in-app updates, and configurable surfaces
+
+## Context
+
+Curfew 2.0.0 is installed at `~/Applications/Curfew.app` (`dev.curfew.app`, arm64, build `4d92926`) and published on GitHub (`adelvillar1/curfew`, public) and Gitea (`synapticmomentum/curfew`, private). It has 10 views and 259 tests. There is **no Settings view and no config file**: the only way to change behaviour is environment variables or editing the app. Updates require the owner to notice a release, download a DMG from a remote, quit the app and replace the bundle manually. The owner asked:
+
+> “let's create a plan to implement update through the app itself and for a settings page that includes the API key to do the AI recommendations, not sure what other surfaces are configurable but we should add them”
+
+### Measured facts (this repo, 2026-12-24)
+
+- **Store root:** `~/Library/Application Support/Curfew/v2` (`curfew.exec.STORE_REL`); no settings file exists there today.
+- **AI advisor config today:** `curfew.advise.advise_cfg_from_env()` reads only env/`.env`: `CURFEW_ADVISOR_URL`, `CURFEW_ADVISOR_MODEL`, `CURFEW_ADVISOR_API_KEY` (override), else `OPENCODE_GO_API_KEY` from the environment or `~/.hermes/.env`; defaults `ADV_URL_DEFAULT = https://opencode.ai/inference/go/openai/v1/chat/completions`, `ADV_MODEL_DEFAULT = deepseek-v4.1-flash`, timeout 20 s; cache `<store>/advice`, TTL `ADV_TTL_SECS = 604800` (7 days). The key is passed only through a bounded `/usr/bin/python3` child’s environment; never printed/logged. UI has no key field; missing key shows an `unavailable:no-api-key` note.
+- **Appearance:** `s.paper` is toggled by `ToggleTheme`/`CURFEW_THEME`; not persisted. Night/paper tokens are in `packages/curfew.app/tokens.blood`.
+- **Refresh:** 3 s tick; `refresh_ticks = 10` (30 s, doubling to 40/120 s), paused on action surfaces by `auto_refresh_paused`; not configurable. Manual `Rescan` exists.
+- **Protection:** `disk_protected_reason` / `path_is_safe` / `app_residue_safe` / `residue_refusal` use fixed sets (`~/.hermes`, Curfew store, `/System`, app bundles, `.git`, cwd, remote access); no user-extended protection list.
+- **Updates:** none. Release assets today: `Curfew-2.0.0.dmg` only; checksum is in the release body, not an asset. GitHub API unauthenticated works; Gitea API anonymous is refused (private repo, HTTP 403).
+- **UI shell:** 10-item rail (Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), ⌘K palette has 10 destinations, capture matrix 40 views (10 × 2 themes × 2 sizes) + modal/state controls. Rail has ~16 pt bottom slack at 1024×768; adding an 11th row needs measured spacing.
+- **Release baseline:** `v2.0.0` at `4d92926`; DMG 2,797,829 B sha256 `e496045d…2ee594`; MITNC-1.0 `LICENSE`; 259 tests green.
+
+## Model-fit check
+
+No new sys1 decision head is warranted. Version comparison, release/asset selection, checksum/signature/bundle verification, config validation and every guard are closed deterministic code rules; the existing AI advisor stays explicit-request, advisory-only and cannot authorize any action. No per-item classification/scoring decision is added by this plan.
+
+## Approach
+
+Add two pure packages (`curfew.settings` and `curfew.updates`), wire settings into the existing scan/advice/app layers, add an 11th **Settings** view and an update modal, and extend the release pipeline with checksum assets. Scanning stays local; the only network paths are the explicit/opted-in update check and the existing explicit AI advice request. Nothing installs silently and nothing runs as root.
+
+**Surface commitments:** Settings is the 11th rail item and palette destination reached through named `go_msg(.Settings)`, with Appearance, Background refresh, AI alternatives (masked key, save/clear status, TTL, clear cache), Updates (source, default-off auto-check, check, Download & verify, Install & relaunch), Protection, About; toggles are labeled and a static mockup is vision-read before UI code. Capture coverage is 44 views (11 nav views × night/paper × 1024/1280) plus Settings/update state captures (key saved/cleared, check errors, available, verifying, ready, installing, done, failed, protection list), each read with typed `vision_analyze` verdicts and no clipping/overlap/contrast defect. CLI `curfew updates [--check] [--json]`, `curfew settings --json` (non-secret) and `curfew advise` reflect saved settings; DESIGN, FUNCTIONAL-SPECIFICATIONS, TECHNICAL-DOCUMENTATION, `docs/features/settings-updates.md`, README, release notes and the ledger are updated; release 2.1.0 publishes DMG + `.sha256` on both remotes, installed 2.0.0 detects 2.1.0, and existing 259+ tests stay green.
+
+## Update and install design
+
+1. **Check (no install):** `curfew.updates` fetches the latest **stable** release from the configured source (GitHub default; Gitea selectable), compares `CFBundleShortVersionString` numerically (`major.minor.patch`), ignores drafts/prereleases, and returns `UpToDate`, `Available`, or a named error (offline, 403/private Gitea, malformed release, no asset). Fetch via a bounded `/usr/bin/python3 -I -c` child using stdlib urllib (same containment pattern as `curfew.advise` client; no shell, no key in argv). GitHub `/repos/adelvillar1/curfew/releases/latest`; Gitea `/api/v1/repos/synapticmomentum/curfew/releases?limit=1` (verify exact endpoint in build). No request is made unless the user clicks **Check now** or enables the default-off daily auto-check.
+2. **Assets:** a release is installable only when it carries `Curfew-<version>.dmg` **and** `Curfew-<version>.dmg.sha256` (two assets; never parse the body for checksums). Extend the release checklist/scripts and backfill the `.sha256` asset on the existing `v2.0.0` releases on both remotes. Release notes are shown sanitized (bounded length, scheme-less text).
+3. **Download + verify (explicit):** download both assets to `<store>/updates/<version>/` with a size cap and timeout; compute SHA-256 with `/usr/bin/shasum -a 256` and require equality; mount the DMG read-only with `hdiutil` (`-nobrowse -readonly -mountpoint …`), require `Curfew.app` bundle id `dev.curfew.app` and `CFBundleShortVersionString == <version>`, run `codesign --verify --deep --strict`, stage a copy under `<store>/updates/staged/…`, detach. Any mismatch refuses (`checksum mismatch`, `bundle id mismatch`, `version mismatch`, `signature failed`) and leaves the installed app untouched. Ad-hoc signature is verified structurally and labelled “ad-hoc signed, not notarized” (no Developer ID claim).
+4. **Install + relaunch (explicit confirm):** preview names current version/build → target version/build, target bundle path, asset sha256, backup path, source and “previous app will be restored if the swap fails”. Target is the directory of the running bundle (so `~/Applications/Curfew.app` works; `/Applications/Curfew.app` works only if writable). Guards: current/target bundle id is `dev.curfew.app`; never touch `dev.curfew.menubar` or `Curfew-legacy-0.2.1.app`; refuse if the app is running from a read-only/translocated DMG or target is not writable; no root. Swap: copy staged app to a sibling temp dir, move old app to `<store>/updates/previous/Curfew-<old version>.app` (or sibling backup), rename new into place, verify id/version/codesign, `open -n` the new app, quit old; on any failure restore the previous bundle. Log `{ts, from, to, sha256, source, result}` under `<store>/updates/update-log.jsonl` (no secrets). Never auto-install; no background install.
+
+## Settings surfaces
+
+All config lives in `<store>/settings.json` (schema `Version: 1`, atomic write, mode 0600; no secrets inside) with an injected keyring for the one secret. Precedence for advisor values: explicit env overrides (`CURFEW_ADVISOR_*`, used by tests/stubs) > saved settings > existing env/`.hermes/.env` key fallback > built-in defaults. `curfew.settings` is pure (defaults, parse, validate/clamp, effective-config merge); keyring and file I/O sit behind injectable layers so tests never touch the real Keychain.
+
+- **Appearance:** default theme (`night` | `paper`). Topbar toggle updates the saved default; next launch uses it. QA `CURFEW_THEME` still overrides for captures.
+- **Background refresh:** `AutoRefresh` (default on) and base interval seconds (default 30, clamp 15–300; existing adaptive backoff and `auto_refresh_paused` action-surface pause stay; manual Rescan always works; changing interval resets `focus_ticks`).
+- **AI alternatives (advisor):** `Enabled` (default on), provider URL (default current OpenAI-compatible endpoint), model (default `deepseek-v4.1-flash`), cache TTL days (default 7, clamp 1–30), **API key** (masked field with Save/Clear; stored only in macOS Keychain service `dev.curfew.app.advisor`, account `api-key`, via `/usr/bin/security` with the key passed without argv exposure; status shows `Saved in Keychain` / `Using environment` / `Using ~/.hermes/.env` / `No key`; key never rendered after save, never logged), effective-config status line, **Clear advisor cache** button (`<store>/advice`). Existing invariants unchanged: explicit request only, redacted payload, strict schema, advisory-only, cannot authorize restart/install.
+- **Updates:** source (`GitHub` default, `Gitea`), `Check automatically` (default **off**; when on, at most once per 24 h on launch, toggleable), `Last checked` timestamp, current version/build, **Check now**, available-release card (version, source, notes excerpt, asset name/size, checksum state, signature label) and **Download & verify** → **Install & relaunch…**; update modal preview + confirm; `Open release page` (existing reveal/open helper; no network beyond browser). Gitea source requires the repo to be public (see Owner decisions); when private, the check reports that clearly and never half-installs.
+- **Protection:** extra protected paths list (absolute, no `..`, cannot be `/`, `/System`, `/usr`, `/Applications`, `/Library/Application Support/Curfew`, or `~/.hermes`; add/remove; deduped; typed path). They are treated as **Keep / never swept / never quarantined / never uninstalled** by `disk_protected_reason`, `path_is_safe`, `app_residue_safe`, `residue_refusal` and the plan/apply guards; shown in Settings with why. Changing the list invalidates any open Sweep preview (selection signature includes protection revision).
+- **About:** app version + build, store/config paths, release/license links (GitHub, Gitea, MITNC-1.0), **Reset settings to defaults** (keeps the Keychain key unless separately cleared; confirm).
+- **Reset/validation:** invalid values clamp or fall back to defaults and are reported; unknown keys are preserved/ignored safely; settings load failures fall back to defaults with a visible note (never crash), and `--store` QA keeps everything under the TempDir.
+
+## UI shape
+
+Add **Settings** as the 11th rail item after Sweep (`ViewKind.Settings`, `go_msg(.Settings)`, palette 11 destinations). The view is one scrolling page using the existing night/paper tokens: section cards (Appearance, Background refresh, AI alternatives, Updates, Protection, About) with two-column field rows on wide and stacked rows at 1024×768; toggles are labeled, not color-only; the API key field is masked with a Show/Hide temporary reveal; buttons use the existing btn/disabled patterns; update states are a status card + modal (`Update available`, `Downloading`, `Verifying`, `Ready to install`, `Installing`, `Done`, `Failed`). Rail spacing must be measured so 11 rows + footer fit at 1024×768 without overlap; capture matrix extends 40 → **44 views** (11 × 2 themes × 2 sizes) plus Settings/update-modal state captures. A static mockup (`docs/plans/mockups/2026-12-24-settings-and-updates/`) is produced and vision-read before UI code (M0).
+
+## Milestones
+
+- **M0 — Plan surface + mockup + pure models:** settings schema/defaults/validation/merge and keyring interface in `curfew.settings`; release/version/assets/update-plan/refusal rules in `curfew.updates`; fixtures + tests; Settings/update static mockup (night/paper, 1024/1280) and vision read. No UI wiring yet.
+- **M1 — Config persistence + advisor + protection wiring:** atomic 0600 settings file; Keychain keyring via `security` without argv exposure; advisor effective config (URL/model/key/TTL, clear cache); theme + refresh settings; extra protected paths in `ScanContext` and disk/uninstall/restart guards; CLI `curfew settings --json` (non-secret) and `curfew advise` honoring saved settings; tests (fake keyring, TempDir).
+- **M2 — Update check + release pipeline:** GitHub/Gitea release clients through bounded Python child; semver + stable filter + asset selection; `curfew updates [--json] [--check]`; localhost stub + fixtures; `scripts/make-dmg.sh`/release checklist emits and uploads `Curfew-<v>.dmg.sha256`; backfill `.sha256` asset on existing `v2.0.0` GitHub + Gitea releases; tests.
+- **M3 — Download/verify/install:** bounded download; SHA-256; mount/read-only; bundle id/version/codesign verification; staging; exact preview + confirm; swap/backup/rollback/relaunch with injected filesystem/runner; update log; fake-app TempDir e2e; refusal tests; no real app replaced or network used in tests.
+- **M4 — Settings view + update modal:** 11th nav/view + palette + shortcuts; six section cards; masked key; toggles/fields; update check/result/download/verify/install states; QA fixture hooks (read-only); 44-view capture matrix + Settings/update state captures; rail fit measured; vision reviewer clean.
+- **M5 — Docs, ledger, reviewer, package/install:** DESIGN/FUNCTIONAL/TECHNICAL/feature page/README/release notes; ledger KI rows/Evidence; fresh reviewer matrix; package + install; legacy untouched.
+- **M6 — Release 2.1.0:** bump app version to 2.1.0; build DMG + `.sha256`; publish release with both assets to GitHub and Gitea; verify installed 2.0.0 detects 2.1.0; owner-approved real self-update verification (backup/rollback proven) or recorded KI; final Evidence.
+
+## Acceptance criteria
+
+- [ ] C0 `curfew.settings` defines schema v1 (theme, refresh, advisor non-secret fields, updates, protection paths), defaults matching current behaviour, validation/clamp, effective-config precedence, atomic 0600 load/save, and unknown-key/parse-failure fallbacks; pure tests cover every branch and never write outside TempDir.
+- [ ] C1 API key is stored/read/cleared only through the injected keyring (real implementation: macOS Keychain `dev.curfew.app.advisor`/`api-key`; key never in settings JSON, logs, output, argv, or cache); UI/status reports `Saved in Keychain` / `Using environment` / `Using ~/.hermes/.env` / `No key`; all automated tests use a fake keyring and no real key.
+- [ ] C2 Advisor honors saved URL/model/TTL and key precedence (explicit `CURFEW_ADVISOR_*` env > saved settings > env/`.hermes/.env` > defaults), cache TTL is enforced and Clear cache empties `<store>/advice`; app and CLI `advise` agree; explicit-only, redacted payload, strict schema, advisory-only and cannot-authorize invariants are unchanged.
+- [ ] C3 Configurable surfaces work: default theme persists; auto-refresh toggle + clamped base interval work with backoff/action-surface pause preserved; extra protected paths validate and are honored by disk selection/sweep, uninstall residue safety and apply guards; update preferences persist; reset restores defaults and states what it keeps.
+- [ ] C4 Update check queries the selected source (GitHub default, Gitea selectable), compares numeric semver against the running version, ignores drafts/prereleases, selects the stable newer release, and returns named offline/403/malformed/no-asset errors; no request runs unless Check now or enabled auto-check; tests use localhost stub + fixtures; CLI `curfew updates [--check] [--json]` works with documented exit codes.
+- [ ] C5 Release verification requires both `Curfew-<version>.dmg` and `Curfew-<version>.dmg.sha256`, rejects checksum mismatch, wrong bundle id, wrong version or failed `codesign --verify --deep --strict`, and leaves the installed app untouched on any refusal; release pipeline/checklist produces and uploads both assets; `v2.0.0` releases have the `.sha256` asset backfilled on both remotes.
+- [ ] C6 Update install is explicit preview → confirm with a backup and rollback path, swaps only `dev.curfew.app` at the running bundle location, refuses legacy `dev.curfew.menubar`/non-Curfew/read-only targets, never uses root, logs non-secret result, relaunches the new version, and is proven with a fake-app TempDir e2e + refusal tests (no real app replaced in automated tests).
+- [ ] C7 Settings view is the 11th rail item and palette destination (named `go_msg(.Settings)`); it has Appearance, Background refresh, AI alternatives (masked key + status/save/clear + TTL + clear cache), Updates (source, auto-check off default, check/status/available/notes, Download & verify, Install & relaunch), Protection, About; toggles are labeled; no clipping/overlap/contrast defect; settings mockup exists and is vision-read before UI code.
+- [ ] C8 Capture matrix is 44 views (11 × night/paper × 1024/1280) plus Settings/update state captures (key saved/cleared, check errors, available, verifying, ready, installing, done, failed, protection list), all read with typed vision verdicts; rail fits 11 rows + footer at 1024×768.
+- [ ] C9 Privacy/security: scanning stays local; the only network paths are explicit/opted-in update check and explicit advisor request; no telemetry; key never logged/shown; no silent install; no root; QA/automated runs use fixtures/TempDir/fake keyring and make no real network, Keychain or self-replace call; docs state these boundaries.
+- [ ] C10 CLI/docs/release: `curfew updates`, `curfew settings --json` (non-secret), and `curfew advise` reflect saved settings; DESIGN/FUNCTIONAL/TECHNICAL/`docs/features/settings-updates.md`/README/release notes updated; ledger/Evidence recorded; reviewer SHIP; 2.1.0 DMG + `.sha256` published on both remotes; installed 2.0.0 detects 2.1.0; existing 259+ tests green; package/install verified with legacy untouched.
+
+## Verification
+
+- **C0/C1/C2/C3:** `blood test -k settings`, `-k updates`, `-k advice`; TempDir store + fake keyring; round-trip settings JSON; clamp table; precedence table; key-absence assertions in file/logs/argv; extra-protected-path tests at `disk_protected_reason`, `path_is_safe`, `app_residue_safe`, `residue_refusal`, `plan_uninstall`, sweep preview invalidation; theme/refresh state tests.
+- **C4/C5:** localhost stub serving GitHub/Gitea release JSON + asset bytes; semver table; error-state table; checksum corruption, wrong bundle id/version, bad signature fixtures; release-asset listing on both remotes (`gh release view`, Gitea API); assert `Curfew-2.0.0.dmg.sha256` present and matching.
+- **C6:** fake `dev.curfew.app` bundles in TempDir with injected fs/runner: happy swap + relaunch, rollback on failure, refusal for legacy/non-Curfew/read-only; log line checks; no real `~/Applications/Curfew.app` touched by tests; manual/live install check only at M6 after explicit owner approval.
+- **C7/C8:** build app; capture matrix script 11 views × 2 themes × 2 sizes (44) + state controls; sequential `vision_analyze` reads with typed verdicts; measure rail/footer bounds at 1024×768; verify palette `11 of 11`, `Settings` nav and key button wiring by `ui_wiring_tests`.
+- **C9/C10:** source scan for secret-bearing logs/settings fields; network-off tests (no request without action); `blood check && blood test` ×2; reviewer C0–C12 matrix; `scripts/make-dmg.sh`; publish 2.1.0 to GitHub + Gitea; `gh release view` / Gitea API asset + checksum verification; installed version/build/codesign/legacy check.
+
+## Files to be touched
+
+- **New pure packages:** `packages/curfew.settings/{package.blood,settings.blood,keyring.blood}`, `packages/curfew.updates/{package.blood,updates.blood,client.blood,install.blood}`.
+- **Advisor/model/exec:** `packages/curfew.advise/{client.blood,advisor.blood}`, `packages/curfew.model/{disk.blood,types.blood}`, `packages/curfew.exec/{plan.blood,apply.blood,fsops.blood}`, `packages/curfew.scan` context builders.
+- **CLI:** `packages/curfew.cli/{main.blood,advise.blood,updates.blood,settings.blood}`, `packages/curfew.cli/package.blood`.
+- **App:** `packages/curfew.app/{state.blood,views2.blood,views4.blood,draw.blood,modals.blood,load.blood,main.blood,tokens.blood,prep.blood}`, `packages/curfew.app/package.blood`.
+- **Tests/fixtures:** `tests/{settings_tests,updates_tests,advice_tests,ui_wiring_tests,exec_tests,apps_tests}.blood`, `fixtures/settings/*`, `fixtures/updates/*`, goldens.
+- **Scripts/docs:** `scripts/make-dmg.sh` (sha asset), `scripts/package-app.sh` (version 2.1.0 at M6), `docs/plans/mockups/2026-12-24-settings-and-updates/*`, `docs/features/settings-updates.md`, `DESIGN.md`, `FUNCTIONAL-SPECIFICATIONS.md`, `TECHNICAL-DOCUMENTATION.md`, `README.md`, `docs/releases/v2.1.0.md`, `docs/known-issues.md`, `docs/plans/2026-12-24-settings-and-updates.md`.
+
+## Out of scope
+
+- Storing a Gitea access token in the app; if the Gitea repo stays private, in-app Gitea source reports an auth error and GitHub is the working default (see Owner decisions).
+- Developer ID signing / notarization; the app remains ad-hoc signed and the updater verifies structure + checksum, not a notarized publisher identity.
+- Silent/background installation or automatic relaunch without an explicit confirmation; automatic update downloads before the user clicks.
+- CLI self-replacement/self-update (the CLI is built from source; only the app bundle self-updates), beta/prerelease channels, delta updates, proxies/custom CAs, Windows/Linux.
+- Witness daemon interval, quarantine auto-purge/retention, notification center, custom scan roots, login-item auto-start, CLI key setter (key entry is UI-only so it never lands in shell history/argv).
+- Reworking existing advisor prompt/schema or any sweep/uninstall/restart safety semantics beyond honoring extra protected paths.
+
+## Linked artifacts
+
+- `docs/features/settings-updates.md` — new feature page: schema, precedence, key storage, update flow/verification, settings surfaces, privacy boundaries.
+- `DESIGN.md` — Settings view/rail 11-item layout, token usage, update modal states/copy.
+- `FUNCTIONAL-SPECIFICATIONS.md` — § Settings/config surfaces, updates/install rules, advisor config precedence/key source, protection list, QA flags, CLI `updates`/`settings`.
+- `TECHNICAL-DOCUMENTATION.md` — packages `curfew.settings`/`curfew.updates`, store layout (`settings.json`, `updates/`, update log), Keychain service, network boundary, update client/verification/install swap, release assets + pipeline, nav/view/capture counts 11/44.
+- `README.md` — settings/updates section, release asset list (`.sha256`), network boundary wording, test count.
+- `docs/releases/v2.1.0.md` — release notes for the feature release; release checklist includes DMG + `.sha256`.
+- `docs/known-issues.md` — new KI rows for anything found/left; ledger counts reconciled.
+- `docs/plans/2026-12-24-settings-and-updates.md` — this plan's Evidence at close (inside Verification per convention).
+
+## Owner decisions
+
+1. **Gitea visibility (recommended: make `synapticmomentum/curfew` public).** It is private today, so anonymous Gitea release checks return 403; the plan implements both sources but Gitea only works unauthenticated when public. If you prefer it private, GitHub is the in-app source and Gitea stays a manual mirror (no Gitea token field).
+2. **Auto-check default (recommended: off).** Preserves Curfew’s local-only default; Check now always works, and enabling daily auto-check is one toggle in Settings. Say if you want it on by default.
+3. **Update trust model (recommended: SHA-256 + bundle/version + strict codesign, ad-hoc accepted).** Without Developer ID/notarization the app cannot prove publisher identity cryptographically; the checksum asset from the trusted GitHub/Gitea release plus TLS is the integrity chain. Notarization is out of scope.
+4. **Extra protected paths (recommended: include in this plan).** They are a useful configurable surface and reuse existing guards; say if you want Settings limited to appearance/refresh/advisor/updates/About.
+
+## Risks
+
+- **Self-replacement while running:** swapping a bundle from the running process can fail on permissions/translocation; preview/backup/rollback + explicit refusal states must be tested with fake apps; no test may touch the real installed app.
+- **Keychain access via `security`:** Keychain prompts/locked keychain can fail; keep keyring injectable and show clear error/status; never fall back to plaintext settings.
+- **Gitea private:** source check fails until public (Owner decision 1); never silently fall back or partially download.
+- **Ad-hoc trust:** checksum protects integrity but not publisher identity; release channel trust must be stated in docs/release notes.
+- **Rail fit:** adding the 11th item could squeeze the footer at 1024×768; measure and adjust spacing before capture; otherwise overflow would fail C8.
+- **Network boundary drift:** auto-check is opt-in and only release metadata; review/tests assert no request without explicit action/opt-in; docs must update “no network at run time” wording to name the two explicit paths.
+- **Settings corruption/races:** atomic 0600 write + defaults fallback + unknown-key preservation; tests cover parse failure and concurrent-ish reload; `--store` QA isolation.
+
+## Dependencies
+
+- Builds on the completed `docs/plans/2026-12-23-memory-relief.md` (advisor, memory, restart) and `docs/plans/2026-12-23-startup-mcp-visibility.md`; current release `v2.0.0` at `4d92926` and both remotes are live.
