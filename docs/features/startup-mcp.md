@@ -41,9 +41,9 @@ Primary user: the Mac owner running AI coding agents locally (single uid 501, no
 
 ## Screens and views
 
-Nav order is 9 items: Overview, Processes, Ports, Disk, Sessions, **Startup**, **MCP**,
-Apps, Sweep (`⌘6` Startup, `⌘7` MCP; the Memory view is not built and will insert 3rd, making
-10). Full visual spec in `DESIGN.md` §5.
+Nav order is 10 items: Overview, Processes, **Memory**, Ports, Disk, Sessions, **Startup**,
+**MCP**, Apps, Sweep (`⌘6` Startup, `⌘7` MCP; Memory is 3rd, `⌘3`). Full visual spec in
+`DESIGN.md` §5.
 
 **Startup view.** Header state line (`N startup items need review`) and scope sentence, a
 BTM tag (`sfltool BTM unavailable`) with an `Open Login Items settings` button in the
@@ -212,8 +212,9 @@ guards, and there is no runtime network path. The plan's `wwjd` review atomised 
 12 atoms and measured 6/6 + 6/6 agreement between model heads and the code rules — and still
 0.51 ("confirm") on a guard-approved, reversible MCP uninstall, which is the evidence that a
 model head must never gate or authorize an action. The optional on-demand AI-alternatives
-advisor belongs to the Memory plan (`docs/plans/2026-12-23-memory-relief.md`) and is **not
-built**.
+advisor belongs to the Memory feature (`docs/plans/2026-12-23-memory-relief.md`,
+`docs/features/memory-restart-advisor.md`); it is advisory only and is never called by
+Startup/MCP inventory, verdicts or actions.
 
 ## Evidence and verification
 
@@ -264,12 +265,13 @@ the two views and their modals; captured, vision-read evidence.
 (`sfltool` never invoked); restarting a harness, gateway or app; editing DSH/unknown/project
 MCP configs (read-only with manual instructions); deleting anything (quarantine only);
 network probing of remote MCP URLs; LLM/model calls; the Memory view, restart app/service and
-AI-alternatives advisor (Memory plan, not built).
+AI-alternatives advisor (separate feature, `docs/features/memory-restart-advisor.md`).
 
 ## Links
 
 - Plan + Evidence: `docs/plans/2026-12-23-startup-mcp-visibility.md`
-- Queued Memory plan: `docs/plans/2026-12-23-memory-relief.md`
+- Memory plan + Evidence: `docs/plans/2026-12-23-memory-relief.md`
+- Memory/restart/advisor feature page: `docs/features/memory-restart-advisor.md`
 - Rules/behavior spec: `FUNCTIONAL-SPECIFICATIONS.md` §4.6, §4.7, §5, §8
 - Technical reference: `TECHNICAL-DOCUMENTATION.md` §4.1, §4.2, §5.1, §5.2, §7, §8.2
 - Design: `DESIGN.md` §5 (Startup, MCP), §6, §10, §11
