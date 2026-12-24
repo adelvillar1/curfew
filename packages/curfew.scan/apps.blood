@@ -15,6 +15,7 @@ pub struct AppDraft {
     bundle_id: str = ""
     version: str = ""
     last_used: Option<u64> = .None
+    last_activity: Option<u64> = .None
     bundle_key: str = ""
     residue: Vec<ResidueDraft> = []
     running_pids: Vec<u32> = []
@@ -216,6 +217,8 @@ pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<Di
         }
     }
     let nulls = 0u64
+    let activity_lists = Vec.new<Vec<str>>()
+    let activity_paths = Vec.new<str>()
     for i in 0..drafts.len() {
         if i < dates.len() {
             match dates[i] {
@@ -234,21 +237,68 @@ pub fn scan_apps(home: str, procs: Vec<curfew.model.ProcFact>, mut roots: Vec<Di
             }
         }
         // residue paths that exist, with certainty by match kind (system apps excluded)
-        if drafts[i].system { continue }
-        let cands = residue_candidates(home.clone(), drafts[i].bundle_id.clone(), drafts[i].name.clone())
-        for c in cands {
+        if !drafts[i].system {
+            let cands = residue_candidates(home.clone(), drafts[i].bundle_id.clone(), drafts[i].name.clone())
+            for c in cands {
+                if !exists(c.path.clone()) { continue }
+                let rid = drafts[i].residue.len()
+                let key = "res:${i}:${rid}".clone()
+                drafts[i].residue.push(ResidueDraft { path: c.path.clone(), kind: c.kind.clone(), match_kind: c.match_kind.clone(), key: key.clone() })
+                roots.push(DiskRoot { key: key.clone(), path: c.path.clone(), label: "app-residue".clone() })
+            }
+        }
+        // App-data activity candidates (all apps, including system apps): only
+        // user-activity-bearing Library locations; launch agents, scripts and logs
+        // are excluded because background/login activity is not user use (KI-130).
+        let alist = Vec.new<str>()
+        let acands = residue_candidates(home.clone(), drafts[i].bundle_id.clone(), drafts[i].name.clone())
+        for c in acands {
+            if !activity_kind(c.kind.clone()) { continue }
+            if c.path.starts_with("${home}/.hermes/") { continue }
             if !exists(c.path.clone()) { continue }
-            let rid = drafts[i].residue.len()
-            let key = "res:${i}:${rid}".clone()
-            drafts[i].residue.push(ResidueDraft { path: c.path.clone(), kind: c.kind.clone(), match_kind: c.match_kind.clone(), key: key.clone() })
-            roots.push(DiskRoot { key: key.clone(), path: c.path.clone(), label: "app-residue".clone() })
+            alist.push(c.path.clone())
+            activity_paths.push(c.path.clone())
+        }
+        activity_lists.push(alist.clone())
+    }
+    // One stat call for all existing activity candidates; match by path. Max mtime
+    // per app is its labelled "last activity" fallback only (never called last used).
+    if activity_paths.len() > 0u64 {
+        let sargs = Vec.new<str>()
+        sargs.push("-f".clone())
+        sargs.push("%m|%N".clone())
+        for p in activity_paths { sargs.push(p.clone()) }
+        let sbatches = Vec.new<Vec<str>>()
+        sbatches.push(sargs.clone())
+        let souts = run_tools_batch("/usr/bin/stat", sbatches, 12u64)
+        let mm = Map.new<str, u64>()
+        if souts.len() > 0u64 {
+            for m in parse_stat_mtimes(souts[0].stdout.clone()) { mm.insert(m.path.clone(), m.mtime) }
+        }
+        for i in 0..drafts.len() {
+            let best = 0u64
+            for p in activity_lists[i] {
+                let v = mm.lookup(p.clone()) ?? 0u64
+                if v > best { best = v }
+            }
+            if best > 0u64 { drafts[i].last_activity = .Some(best) }
         }
     }
+    let fallback = 0u64
+    for i in 0..drafts.len() {
+        if drafts[i].last_used is .None && drafts[i].last_activity is .Some(_) { fallback += 1u64 }
+    }
     if nulls > 0u64 {
-        notes.push("mdls: ${nulls} app bundle(s) have no Spotlight last-used date (${unreadable} unreadable by mdls; shown as Never, never guessed)".clone())
+        notes.push("mdls: ${nulls} app bundle(s) have no Spotlight last-used date (${nulls - fallback} shown as No usage data, ${fallback} labelled Active from app-data activity; never guessed)".clone())
     }
     let _ = notes
     drafts
+}
+
+fn activity_kind(kind: str) -> bool {
+    kind == "application-support" || kind == "cache" || kind == "preferences"
+        || kind == "saved-state" || kind == "container" || kind == "http-storage"
+        || kind == "webkit" || kind == "cookies"
 }
 
 /// Combine app drafts with measured bytes into model facts.
@@ -268,6 +318,7 @@ pub fn app_facts(drafts: Vec<AppDraft>, measured: Vec<Measured>) -> Vec<curfew.m
             bundle_id: d.bundle_id.clone(),
             version: d.version.clone(),
             last_used: d.last_used,
+            last_activity: d.last_activity,
             bundle_bytes: by_key.lookup(d.bundle_key.clone()) ?? 0u64,
             residue,
             running_pids: d.running_pids.clone(),

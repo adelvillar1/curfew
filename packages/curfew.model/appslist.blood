@@ -1,5 +1,5 @@
-/// `curfew apps` list view (spec §7.2, KI-54): one row per installed app with
-/// bundle/residue/total bytes, last-used label and state flags. Pure assembly
+/// `curfew apps` list view (spec §7.2, KI-54, KI-130): one row per installed app with
+/// bundle/residue/total bytes, last-used/activity label and state flags. Pure assembly
 /// over the scan report's `AppRecord`: no new eligibility, residue or last-used
 /// rules — `build_report` decides all of them and the same errors/notes carry
 /// over.
@@ -19,6 +19,10 @@ pub struct AppListRow {
     last_used: Option<u64>
     @std.Json(rename: "LastUsedLabel")
     last_used_label: str
+    @std.Json(rename: "LastActivity")
+    last_activity: Option<u64> = .None
+    @std.Json(rename: "LastActivityLabel")
+    last_activity_label: str = ""
     @std.Json(rename: "BundleBytes")
     bundle_bytes: u64
     @std.Json(rename: "ResidueBytes")
@@ -63,15 +67,28 @@ pub struct AppsDoc {
 
 /// State label for one app: the one source of truth for both the Apps view
 /// and `curfew apps` (KI-64) — Running, Protected, System · protected,
-/// Package manager, Never used, Installed. Display text only — the rules stay
-/// in `app_eligibility`.
+/// Package manager, No usage data, Installed. Display text only — the rules
+/// stay in `app_eligibility`.
 pub fn app_state_label(a: AppRecord) -> str {
     if a.eligibility is .Running { return "Running".clone() }
     if a.eligibility is .Protected { return "Protected".clone() }
     if a.eligibility is .System { return "System · protected".clone() }
     if a.eligibility is .PackageManager { return "Package manager".clone() }
-    if a.last_used is .None { return "Never used".clone() }
+    if a.last_used is .None && a.last_activity is .None { return "No usage data".clone() }
     "Installed".clone()
+}
+
+/// Label shown in list rows: Spotlight last used when present; else a clearly
+/// marked app-data activity fallback (`Active 21 Dec`); else `No date`. A missing
+/// Spotlight date is never asserted to mean the app was never used (KI-130).
+pub fn app_usage_label(a: AppRecord, now: u64) -> str {
+    match a.last_used {
+        .Some(ts) => last_used_label(.Some(ts), now),
+        .None => match a.last_activity {
+            .Some(ts) => "Active ${last_used_label(.Some(ts), now)}",
+            .None => "No date",
+        }
+    }
 }
 
 /// One list row. `TotalBytes` is bundle + **all** residue bytes (certain and
@@ -84,7 +101,9 @@ pub fn app_list_row(a: AppRecord, now: u64) -> AppListRow {
         bundle_id: a.bundle_id.clone(),
         version: a.version.clone(),
         last_used: a.last_used,
-        last_used_label: last_used_label(a.last_used, now),
+        last_used_label: app_usage_label(a.clone(), now),
+        last_activity: a.last_activity,
+        last_activity_label: last_activity_label(a.last_activity, now),
         bundle_bytes: a.bundle_bytes,
         residue_bytes: residue,
         total_bytes: a.bundle_bytes + residue,
@@ -147,7 +166,7 @@ pub fn apps_doc(corpus: Corpus, now: u64) -> AppsDoc {
     }
     let notes = Vec.new<str>()
     for n in rep.notes { notes.push(n.clone()) }
-    notes.push("apps: ${sorted.len()} installed · total = bundle + residue bytes (residue includes name-only matches); last used comes from Spotlight, a missing date is Never".clone())
+    notes.push("apps: ${sorted.len()} installed · total = bundle + residue bytes (residue includes name-only matches); last used comes from Spotlight, missing dates fall back to app-data activity (marked Active); no evidence is No date, never guessed".clone())
     AppsDoc {
         apps: sorted.clone(),
         count: sorted.len(),

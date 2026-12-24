@@ -153,6 +153,8 @@ pub struct AppFact {
     bundle_id: str = ""
     version: str = ""
     last_used: Option<u64> = .None
+    /// App-data activity fallback (max mtime of the app's own Library data; KI-130).
+    last_activity: Option<u64> = .None
     bundle_bytes: u64 = 0
     residue: Vec<ResidueFact> = []
     running_pids: Vec<u32> = []

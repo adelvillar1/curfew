@@ -19,6 +19,19 @@ pub fn last_used_label(last_used: Option<u64>, now: u64) -> str {
     }
 }
 
+pub fn last_activity_label(last_activity: Option<u64>, now: u64) -> str {
+    match last_activity {
+        .None => "No activity data".clone(),
+        .Some(ts) => {
+            if now <= ts { return "Today".clone() }
+            let days = (now - ts) / DAY
+            if days == 0u64 { "Today".clone() }
+            else if days == 1u64 { "Yesterday".clone() }
+            else { "${days} days ago".clone() }
+        }
+    }
+}
+
 pub fn app_eligibility(a: AppFact) -> UninstallEligibility {
     if a.protected_app || a.name == "Hermes" || a.name == "Curfew" {
         return .Protected
@@ -63,6 +76,7 @@ pub fn classify_app(a: AppFact, ctx: ScanContext) -> AppRecord {
         bundle_id: a.bundle_id.clone(),
         version: a.version.clone(),
         last_used: a.last_used,
+        last_activity: a.last_activity,
         bundle_bytes: a.bundle_bytes,
         residue,
         running_pids: a.running_pids.clone(),

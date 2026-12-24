@@ -143,6 +143,24 @@ pub fn fmt_day(epoch: u64, now: u64) -> str {
     "${dt.date.day.to_u64()} ${std.time.month_short(dt.date.month)}"
 }
 
+/// Apps table/inspector display (KI-130): Spotlight last used if known, else a
+/// clearly marked app-data activity fallback, else "No date" (never "Never").
+pub fn fmt_app_used(last_used: Option<u64>, last_activity: Option<u64>, now: u64) -> str {
+    match last_used {
+        .Some(ts) => {
+            if ts == 0u64 { return "No date".clone() }
+            fmt_last_used(.Some(ts), now)
+        }
+        .None => match last_activity {
+            .Some(ts) => {
+                if ts == 0u64 { return "No date".clone() }
+                "Active ${fmt_day(ts, now)}"
+            }
+            .None => "No date".clone(),
+        }
+    }
+}
+
 /// Last-used label: Today 18:01, Yesterday, 21 Dec, Never.
 pub fn fmt_last_used(epoch_opt: Option<u64>, now: u64) -> str {
     match epoch_opt {

@@ -102,6 +102,9 @@ pub struct AppRecord {
     bundle_id: str = ""
     version: str = ""
     last_used: Option<u64> = .None
+    /// Last app-data activity (max mtime of the app's own Library data), used only
+    /// as a labelled fallback when Spotlight has no last-used date (KI-130).
+    last_activity: Option<u64> = .None
     bundle_bytes: u64 = 0
     residue: Vec<ResiduePath> = []
     running_pids: Vec<u32> = []

@@ -401,7 +401,7 @@ pub fn app_indices(report: curfew.model.ScanReport, filter: u64) -> Vec<u64> {
         let ok = if filter == 0u64 {
             true
         } else if filter == 1u64 {
-            a.last_used is .None && a.eligibility is .Normal
+            a.last_used is .None && a.last_activity is .None && a.eligibility is .Normal
         } else if filter == 2u64 {
             a.eligibility is .Running
         } else {

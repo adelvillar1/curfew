@@ -52,7 +52,7 @@ test "apps list: rows, totals, state labels and the apps golden (KI-54)" {
         // golden (contract shape + order)
         let got = std.json.encode(doc.clone())
         assert got == std.sys.Fs.read_text("fixtures/apps_contract.golden")?.trim()
-        for k in ["\"Apps\":[", "\"Count\":6", "\"Total\":", "\"BundleBytes\":", "\"ResidueBytes\":", "\"Errors\":", "\"Notes\":[", "\"LastUsedLabel\":", "\"State\":", "\"Protected\":", "\"Uninstallable\":"] {
+        for k in ["\"Apps\":[", "\"Count\":6", "\"Total\":", "\"BundleBytes\":", "\"ResidueBytes\":", "\"Errors\":", "\"Notes\":[", "\"LastUsedLabel\":", "\"LastActivity\":", "\"LastActivityLabel\":", "\"State\":", "\"Protected\":", "\"Uninstallable\":"] {
             assert got.contains(k.clone())
         }
         let dec = std.json.decode<curfew.model.AppsDoc>(got.clone())?
@@ -90,7 +90,7 @@ test "apps list: rows, totals, state labels and the apps golden (KI-54)" {
         for r in doc.apps.clone() {
             if r.name == "Blender" {
                 mut_blender = true
-                assert r.state == "Never used" && r.last_used is .None && r.last_used_label == "Never"
+                assert r.state == "No usage data" && r.last_used is .None && r.last_used_label == "No date"
                 assert r.uninstallable && !r.protected
             }
             if r.name == "Hermes" { mut_hermes = true; assert r.state == "Protected" && r.protected && !r.uninstallable }
@@ -127,7 +127,15 @@ test "apps: one state-label source pins all six labels (KI-64)" {
     let never = curfew.model.AppRecord {
         name: "Never".clone(), bundle_path: "/Applications/Never.app".clone(), eligibility: .Normal,
     }
-    assert curfew.model.app_state_label(never.clone()) == "Never used"
+    assert curfew.model.app_state_label(never.clone()) == "No usage data"
+    let active = curfew.model.AppRecord {
+        name: "Active".clone(), bundle_path: "/Applications/Active.app".clone(), eligibility: .Normal,
+        last_activity: .Some(1797940000u64),
+    }
+    assert curfew.model.app_state_label(active.clone()) == "Installed"
+    assert curfew.model.app_usage_label(active.clone(), 1797940800) == "Active Today"
+    assert curfew.model.last_activity_label(.Some(1797854400u64), 1797940800) == "Yesterday"
+    assert curfew.model.last_activity_label(.None, 1797940800) == "No activity data"
     let running = curfew.model.AppRecord {
         name: "Busy".clone(), bundle_path: "/Applications/Busy.app".clone(), eligibility: .Running,
     }
@@ -155,4 +163,35 @@ test "apps: residue match certainty and last-used labels" {
     assert curfew.model.last_used_label(.Some(499900u64), 500000) == "Today"
     assert curfew.model.last_used_label(.Some(500000u64 - 86400u64), 500000) == "Yesterday"
     assert curfew.model.last_used_label(.Some(500000u64 - 3u64 * 86400u64), 500000) == "3 days ago"
+}
+
+test "apps: no Spotlight date uses labelled app-data activity fallback, never a guess (KI-130)" {
+    let now = 1797940800u64
+    let ts = now - 2u64 * 86400u64
+    let active = curfew.model.AppRecord {
+        name: "Photos".clone(), bundle_path: "/System/Applications/Photos.app".clone(),
+        bundle_id: "com.apple.Photos".clone(), last_used: .None,
+        last_activity: .Some(ts), eligibility: .System,
+    }
+    assert curfew.model.app_usage_label(active.clone(), now) == "Active 2 days ago"
+    assert curfew.model.app_state_label(active.clone()) == "System · protected"
+    assert curfew.model.last_activity_label(.Some(ts), now) == "2 days ago"
+    let undated = curfew.model.AppRecord {
+        name: "Blank".clone(), bundle_path: "/Applications/Blank.app".clone(), eligibility: .Normal,
+    }
+    assert curfew.model.app_usage_label(undated.clone(), now) == "No date"
+    assert curfew.model.app_state_label(undated.clone()) == "No usage data"
+    assert curfew.model.last_activity_label(.Some(now), now) == "Today"
+}
+
+test "apps: app-data activity mtimes parse by path, not position (KI-130)" {
+    let m = curfew.scan.parse_stat_mtimes("1797940000|/Users/owner/Library/Caches/a b\n1797930000|/Users/owner/Library/Preferences/x.plist\nbadline\n")
+    assert m.len() == 2u64
+    assert m[0].mtime == 1797940000u64 && m[0].path == "/Users/owner/Library/Caches/a b"
+    assert m[1].mtime == 1797930000u64 && m[1].path == "/Users/owner/Library/Preferences/x.plist"
+    let app = curfew.model.AppRecord {
+        name: "X".clone(), bundle_path: "/Applications/X.app".clone(), eligibility: .Normal,
+        last_used: .None, last_activity: .Some(1797940000u64),
+    }
+    assert curfew.model.app_usage_label(app.clone(), 1797940800) == "Active Today"
 }

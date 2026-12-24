@@ -439,6 +439,28 @@ pub fn parse_mdls_date(v: str) -> Option<u64> {
     }
 }
 
+/// One `stat -f '%m|%N' <paths...>` line.
+pub struct StatMtime {
+    path: str = ""
+    mtime: u64 = 0
+}
+
+/// `/usr/bin/stat -f '%m|%N' <paths...>`: `mtime|path` per readable path, in argv
+/// order (missing paths are skipped by stat and simply absent). Paths are matched
+/// by name, never positionally (KI-130).
+pub fn parse_stat_mtimes(text: str) -> Vec<StatMtime> {
+    let out = Vec.new<StatMtime>()
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 { continue }
+        let at = try { std.text.find(l.clone(), "|")? } catch { NotFound { .. } => continue }
+        if at == 0u64 || at + 1u64 >= l.len() { continue }
+        let ts = num(l[0u64..at].trim().clone())
+        out.push(StatMtime { path: l[at + 1u64..].clone(), mtime: ts })
+    }
+    out
+}
+
 /// `/usr/bin/git -C <repo> worktree list --porcelain`
 pub fn parse_git_worktrees(text: str) -> Vec<WtEntry> {
     let out = Vec.new<WtEntry>()
