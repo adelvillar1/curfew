@@ -253,6 +253,12 @@ fn qa_tick(mut s: State) -> bool needs { std.sys.Stdio } {
             s.qa_step = 1u64
             return true
         }
+        if s.qa_disk_inspect {
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, msg(.InspectDiskRow, 0u64), mut cmds)
+            s.qa_step = 10u64
+            return true
+        }
         s.qa_step = 10u64
         return true
     }
@@ -562,6 +568,7 @@ pub fn main() -> u8 needs {
             }
         }
         if std.sys.Env.var_non_empty("CURFEW_QA_PREVIEW") is .Some(_) { state.qa_preview = true }
+        if std.sys.Env.var_non_empty("CURFEW_QA_DISK_INSPECT") is .Some(_) { state.qa_mode = true; state.qa_disk_inspect = true }
         if std.sys.Env.var_non_empty("CURFEW_QA_APPLY") is .Some(_) { state.qa_apply = true }
         if std.sys.Env.var_non_empty("CURFEW_QA_LIVE_REAP") is .Some(_) { state.qa_live_reap = true }
         if std.sys.Env.var_non_empty("CURFEW_QA_UNINSTALL") is .Some(u) { state.qa_uninstall = u.clone() }

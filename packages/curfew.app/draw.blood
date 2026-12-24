@@ -72,22 +72,22 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
 
     // Keyboard: ⌘K palette, ⌘1–⌘9 + ⌘0 views (10-item nav order), ⌘⏎ Sweep, ⌘R rescan, Esc closes overlays.
     v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, msg0(.PaletteOpen))
-    v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, msg(.Go, 0u64))
-    v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, msg(.Go, 1u64))
-    v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, msg(.Go, 2u64))
-    v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, msg(.Go, 3u64))
-    v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, msg(.Go, 4u64))
-    v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, msg(.Go, 5u64))
-    v.key(.Char { ch: 55u32 }, ui.Mods { cmd: true }, msg(.Go, 6u64))
-    v.key(.Char { ch: 56u32 }, ui.Mods { cmd: true }, msg(.Go, 7u64))
-    v.key(.Char { ch: 57u32 }, ui.Mods { cmd: true }, msg(.Go, 8u64))
-    v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, msg(.Go, 9u64))
-    v.key(.Enter, ui.Mods { cmd: true }, msg(.Go, 9u64))
+    v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, go_msg(.Overview))
+    v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, go_msg(.Processes))
+    v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, go_msg(.Memory))
+    v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, go_msg(.Ports))
+    v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, go_msg(.Disk))
+    v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, go_msg(.Sessions))
+    v.key(.Char { ch: 55u32 }, ui.Mods { cmd: true }, go_msg(.Startup))
+    v.key(.Char { ch: 56u32 }, ui.Mods { cmd: true }, go_msg(.MCP))
+    v.key(.Char { ch: 57u32 }, ui.Mods { cmd: true }, go_msg(.Apps))
+    v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, go_msg(.Sweep))
+    v.key(.Enter, ui.Mods { cmd: true }, go_msg(.Sweep))
     v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, msg0(.Rescan))
     v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
     // Local search on Startup/MCP: typing filters the inventory (the palette and the
     // modal overlays own their keys in their own scopes, so they are isolated).
-    if (s.view is .Startup || s.view is .MCP) && !s.palette_open && !s.startup_modal_open && !s.mcp_modal_open && !s.restart_modal_open && !s.uninstall_open && s.restore_confirm == "" {
+    if (s.view is .Startup || s.view is .MCP) && !s.palette_open && !s.startup_modal_open && !s.mcp_modal_open && !s.restart_modal_open && !s.uninstall_open && !s.disk_inspect_open && s.restore_confirm == "" {
         let c0 = 0u64
         while c0 < 26u64 {
             v.key(.Char { ch: (97u64 + c0).to_u32() }, ui.Mods {}, msg(.SearchType, 97u64 + c0))
@@ -125,6 +125,7 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
         if s.startup_modal_open { startup_modal_overlay(mut v, s, p, sk) }
         if s.mcp_modal_open { mcp_modal_overlay(mut v, s, p, sk) }
         if s.restart_modal_open { restart_modal_overlay(mut v, s, p, sk) }
+        if s.disk_inspect_open { disk_inspect_overlay(mut v, s, p, sk, dg) }
     }
 }
 
@@ -163,22 +164,22 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
         }
         v.spacer("gap1", .Fixed { pt: 0.0 }, .Fixed { pt: 20.0 })
         v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            nav_row(mut v, p, sk, "n0", "Overview", "".clone(), s.view is .Overview, msg(.Go, 0u64))
-            nav_row(mut v, p, sk, "n1", "Processes", "${n_proc}", s.view is .Processes, msg(.Go, 1u64))
+            nav_row(mut v, p, sk, "n0", "Overview", "".clone(), s.view is .Overview, go_msg(.Overview))
+            nav_row(mut v, p, sk, "n1", "Processes", "${n_proc}", s.view is .Processes, go_msg(.Processes))
             let mem_count = if s.memory_loaded {
                 match s.memory_doc.pressure.free_pct.clone() {
                     .Some(f) => "${f}% free".clone(),
                     .None => "—".clone(),
                 }
             } else { "".clone() }
-            nav_row(mut v, p, sk, "n2", "Memory", mem_count, s.view is .Memory, msg(.Go, 2u64))
-            nav_row(mut v, p, sk, "n3", "Ports", "${n_ports}", s.view is .Ports, msg(.Go, 3u64))
-            nav_row(mut v, p, sk, "n4", "Disk", fmt_bytes(scanned), s.view is .Disk, msg(.Go, 4u64))
-            nav_row(mut v, p, sk, "n5", "Sessions", "${n_sess} trees", s.view is .Sessions, msg(.Go, 5u64))
-            nav_row(mut v, p, sk, "n6", "Startup", if s.startup_loaded { "${s.startup_doc.items.len()}" } else { "".clone() }, s.view is .Startup, msg(.Go, 6u64))
-            nav_row(mut v, p, sk, "n7", "MCP", if s.mcp_loaded { "${s.mcp_doc.servers.len()}" } else { "".clone() }, s.view is .MCP, msg(.Go, 7u64))
-            nav_row(mut v, p, sk, "n8", "Apps", "${n_apps}", s.view is .Apps, msg(.Go, 8u64))
-            nav_row(mut v, p, sk, "n9", "Sweep", "", s.view is .Sweep, msg(.Go, 9u64))
+            nav_row(mut v, p, sk, "n2", "Memory", mem_count, s.view is .Memory, go_msg(.Memory))
+            nav_row(mut v, p, sk, "n3", "Ports", "${n_ports}", s.view is .Ports, go_msg(.Ports))
+            nav_row(mut v, p, sk, "n4", "Disk", fmt_bytes(scanned), s.view is .Disk, go_msg(.Disk))
+            nav_row(mut v, p, sk, "n5", "Sessions", "${n_sess} trees", s.view is .Sessions, go_msg(.Sessions))
+            nav_row(mut v, p, sk, "n6", "Startup", if s.startup_loaded { "${s.startup_doc.items.len()}" } else { "".clone() }, s.view is .Startup, go_msg(.Startup))
+            nav_row(mut v, p, sk, "n7", "MCP", if s.mcp_loaded { "${s.mcp_doc.servers.len()}" } else { "".clone() }, s.view is .MCP, go_msg(.MCP))
+            nav_row(mut v, p, sk, "n8", "Apps", "${n_apps}", s.view is .Apps, go_msg(.Apps))
+            nav_row(mut v, p, sk, "n9", "Sweep", "", s.view is .Sweep, go_msg(.Sweep))
         }
         v.space()
         hairline(mut v, "railhr", p)
@@ -315,17 +316,17 @@ fn palette_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
         // keys its footer advertises in its own scope: the topmost overlay's bindings win.
         v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
         v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, msg0(.PaletteOpen))
-        v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, msg(.Go, 0u64))
-        v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, msg(.Go, 1u64))
-        v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, msg(.Go, 2u64))
-        v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, msg(.Go, 3u64))
-        v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, msg(.Go, 4u64))
-        v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, msg(.Go, 5u64))
-        v.key(.Char { ch: 55u32 }, ui.Mods { cmd: true }, msg(.Go, 6u64))
-        v.key(.Char { ch: 56u32 }, ui.Mods { cmd: true }, msg(.Go, 7u64))
-        v.key(.Char { ch: 57u32 }, ui.Mods { cmd: true }, msg(.Go, 8u64))
-        v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, msg(.Go, 9u64))
-        v.key(.Enter, ui.Mods { cmd: true }, msg(.Go, 9u64))
+        v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, go_msg(.Overview))
+        v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, go_msg(.Processes))
+        v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, go_msg(.Memory))
+        v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, go_msg(.Ports))
+        v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, go_msg(.Disk))
+        v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, go_msg(.Sessions))
+        v.key(.Char { ch: 55u32 }, ui.Mods { cmd: true }, go_msg(.Startup))
+        v.key(.Char { ch: 56u32 }, ui.Mods { cmd: true }, go_msg(.MCP))
+        v.key(.Char { ch: 57u32 }, ui.Mods { cmd: true }, go_msg(.Apps))
+        v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, go_msg(.Sweep))
+        v.key(.Enter, ui.Mods { cmd: true }, go_msg(.Sweep))
         let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
@@ -533,6 +534,70 @@ fn restore_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
                         v.space()
                         btn(mut v, "rconfirm", p, "Restore ${numer(q.paths.len(), "path")}", true, true, msg(.RestoreConfirm, s.restore_idx))
                         btn(mut v, "rcancel", p, "Cancel", false, true, msg0(.CloseOverlay))
+                    }
+                }
+                v.spacer("r", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}
+
+/// Explicit Disk Inspect result: the selected root row or drilled child in a centred
+/// overlay, visible at every window size and scroll position (row click still selects in
+/// the side/bottom inspector). Read-only; Close/Esc/scrim dismiss.
+fn disk_inspect_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
+    let drilled = s.disk_drill.len() > 0u64
+    let bidx = bucket_index(dg, s.disk_drill.clone())
+    let b = dg.buckets[bidx]
+    if drilled && b.children.len() == 0u64 { return }
+    if !drilled && dg.disk_rows.len() == 0u64 { return }
+    let c = if drilled {
+        b.children[selected_index(s.selected_child, b.children.len())]
+    } else {
+        dg.disk_rows[selected_index(s.selected_disk, dg.disk_rows.len())]
+    }
+    let chars = 86u64
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("dinspect", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
+        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.CloseOverlay))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("l", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(18.0),
+                })
+                v.col("dibox", ui.Box { style: box_st, w: .Fixed(640.0), h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("dihead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("t", "Inspected path", sk.h2)
+                        v.space()
+                        chip_verdict(mut v, "cv", p, c.verdict)
+                        btn(mut v, "diclose", p, "Close", false, true, msg0(.CloseOverlay))
+                    }
+                    hairline(mut v, "dihr", p)
+                    let pl = wrap_lines(c.path.clone(), chars)
+                    for j in 0..pl.len() { v.text("p${j}", pl[j].clone(), st(mut v, 12.0, ui.FACE_SEMIBOLD, p.ink)) }
+                    kv_row(mut v, "k1", p, "Size", fmt_bytes(c.bytes), chars)
+                    kv_row(mut v, "k2", p, "Age", if c.age_secs == 0u64 { "—".clone() } else { fmt_age(c.age_secs) }, chars)
+                    kv_row(mut v, "k3", p, "Verdict", verdict_word(c.verdict), chars)
+                    kv_row(mut v, "k4", p, "Rule", c.rule.clone(), chars)
+                    kv_row(mut v, "k5", p, "Origin", c.origin.clone(), chars)
+                    kv_row(mut v, "k6", p, "Rebuild", restore_text(c), chars)
+                    sec_label(mut v, sk, p, "Why")
+                    let nl = wrap_lines(if c.note.len() > 0u64 { c.note.clone() } else { c.rule.clone() }, chars)
+                    for j in 0..nl.len() { v.text("n${j}", nl[j].clone(), sk.tiny) }
+                    sec_label(mut v, sk, p, "Protected set")
+                    let psl = wrap_lines(PROTECTED_SET_TEXT.clone(), chars)
+                    for j in 0..psl.len() { v.text("ps${j}", psl[j].clone(), sk.tiny_muted) }
+                    v.row("difoot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("note", "Read-only · nothing is changed from this panel.", sk.tiny_muted)
+                        v.space()
+                        btn(mut v, "diclose2", p, "Close", true, true, msg0(.CloseOverlay))
                     }
                 }
                 v.spacer("r", .Fill, .Fixed { pt: 0.0 })

@@ -152,8 +152,8 @@ fn view_overview(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, c
             hero_body(mut v, sk, body, if body_chars < 40u64 { 40u64 } else { body_chars })
         }
         v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
-            btn(mut v, "prev", p, "Preview sweep · ${fmt_bytes(dg.disk_clear)}", true, true, msg(.Go, 6u64))
-            btn(mut v, "seedisk", p, "See all disk residue", false, true, msg(.Go, 3u64))
+            btn(mut v, "prev", p, "Preview sweep · ${fmt_bytes(dg.disk_clear)}", true, true, msg0(.PreviewSweep))
+            btn(mut v, "seedisk", p, "See all disk residue", false, true, go_msg(.Disk))
         }
     }
     v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 14.0 })
@@ -247,7 +247,7 @@ fn trees_panel(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, ts:
             v.space()
             let shown_note = if ts.len() > n { "showing ${n} · " } else { "".clone() }
             v.text("m", "${ts.len()} sessions · ${shown_note}${orphans} orphans", sk.mono_muted)
-            if ts.len() > n { btn(mut v, "allsess", p, "All →", false, true, msg(.Go, 4u64)) }
+            if ts.len() > n { btn(mut v, "allsess", p, "All →", false, true, go_msg(.Sessions)) }
         }
         if n == 0u64 {
             v.col("tempty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
@@ -334,7 +334,7 @@ fn start_here(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                 v.text_box("c3", "2d+", .Fill, .Hug, st_right(mut v, 11.5, ui.FACE_REGULAR, p.muted))
                 v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, .ClearNow) }
                 v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center, justify: .End }) { mut v =>
-                    btn(mut v, "pb", p, "Preview", true, true, msg(.Go, 6u64))
+                    btn(mut v, "pb", p, "Preview", true, true, msg0(.PreviewSweep))
                 }
             }
             hairline(mut v, "shr3", p)
@@ -357,9 +357,9 @@ fn start_here(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, cw: 
                 v.col("c4", ui.Box { w: .Fill, h: .Hug }) { mut v => chip_verdict(mut v, "cv", p, c.verdict) }
                 v.row("c5", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center, justify: .End }) { mut v =>
                     if c.verdict is .ClearNow {
-                        btn(mut v, "pb", p, "Preview", true, true, msg(.Go, 6u64))
+                        btn(mut v, "pb", p, "Preview", true, true, msg0(.PreviewSweep))
                     } else {
-                        btn(mut v, "pb", p, "Inspect", false, true, msg(.Go, 3u64))
+                        btn(mut v, "pb", p, "Inspect", false, true, msg(.OpenDiskRow, i))
                     }
                 }
             }
@@ -413,7 +413,7 @@ fn view_processes(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest, 
             hero_body(mut v, sk, body, if body_chars < 45u64 { 45u64 } else { body_chars })
         }
         v.col("ha", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
-            btn(mut v, "ports", p, "Listening ports · ${s.report.totals.ports}", false, true, msg(.Go, 2u64))
+            btn(mut v, "ports", p, "Listening ports · ${s.report.totals.ports}", false, true, go_msg(.Ports))
         }
     }
     v.spacer("g1", .Fixed { pt: 0.0 }, .Fixed { pt: 10.0 })

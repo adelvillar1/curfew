@@ -34,6 +34,8 @@ pub enum MsgKind {
     DiskBack
     PickChild
     PickDisk
+    InspectDiskRow
+    OpenDiskRow
     ToggleDisk
     PickSession
     InspectSession
@@ -109,6 +111,10 @@ pub fn view_index(k: ViewKind) -> u64 {
     }
 }
 
+/// Named navigation message: every button that changes view goes through `view_index`
+/// so inserting/reordering a view can never silently retarget a hardcoded index.
+pub fn go_msg(k: ViewKind) -> Msg { Msg { kind: .Go, a: view_index(k), b: 0u64 } }
+
 /// Move to palette destination `i` (clamped to 0..9), close the palette and clear the query.
 pub fn palette_go(mut s: State, i: u64) {
     s.palette_open = false
@@ -158,6 +164,7 @@ pub struct State {
     disk_drill: str = ""
     selected_child: u64 = 0
     selected_disk: u64 = 0
+    disk_inspect_open: bool = false
     checked: Vec<str> = []
     checked_init: bool = false
     app_filter: u64 = 0
@@ -227,6 +234,7 @@ pub struct State {
     qa_select: Vec<str> = []
     qa_preview: bool = false
     qa_apply: bool = false
+    qa_disk_inspect: bool = false
     qa_live_reap: bool = false
     qa_uninstall: str = ""
     qa_uninstall_confirm: bool = false
@@ -724,6 +732,22 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PickChild => { s.selected_child = msg.a }
         .PickDisk => { s.selected_disk = msg.a }
+        .InspectDiskRow => {
+            // Explicit Inspect action: select AND open the disk detail overlay so it is
+            // visible at every window size/scroll position (row click still selects).
+            if msg.b == 1u64 { s.selected_child = msg.a } else { s.selected_disk = msg.a }
+            s.view = .Disk
+            s.disk_inspect_open = true
+        }
+        .OpenDiskRow => {
+            // Overview Start-here Inspect: open the root Disk row and its inspector.
+            s.disk_drill = "".clone()
+            s.selected_disk = msg.a
+            s.view = .Disk
+            s.disk_inspect_open = true
+            s.palette_open = false
+            s.palette_query = "".clone()
+        }
         .ToggleDisk => {
             let dg = digest(s.report)
             if msg.a < dg.disk_rows.len() {
@@ -773,11 +797,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CloseOverlay => {
-            let had_overlay = s.uninstall_open || s.palette_open || s.startup_modal_open || s.mcp_modal_open || s.restart_modal_open || s.restore_confirm != ""
+            let had_overlay = s.uninstall_open || s.palette_open || s.startup_modal_open || s.mcp_modal_open || s.restart_modal_open || s.restore_confirm != "" || s.disk_inspect_open
             s.uninstall_open = false
             s.palette_open = false
             s.palette_query = "".clone()
             s.restore_confirm = "".clone()
+            s.disk_inspect_open = false
             if !s.startup_busy && !s.startup_planning {
                 s.startup_modal_open = false
                 s.want_startup_plan = false
@@ -822,8 +847,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PreviewSweep => {
-            // Request a preview of the exact plan for the current selection. Nothing is
-            // applied. Empty selection or a pending scan never starts a preview.
+            // Request a preview of the exact plan for the current selection and go to
+            // Sweep so the preview/confirm surface is visible. Nothing is applied. Empty
+            // selection or a pending scan still lands on Sweep (which explains why).
+            s.view = .Sweep
+            s.want_store_load = true
+            s.palette_open = false
+            s.palette_query = "".clone()
             if !s.want_scan && !s.scanning && !s.apply_inflight && sweep_ids(s).len() > 0u64 {
                 s.want_preview = true
                 s.previewed = false

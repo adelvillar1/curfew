@@ -1,0 +1,64 @@
+/// UI action-wiring regression tests (source-level, no UI needed): every view-changing
+/// button goes through named `go_msg(ViewKind)` (never a hardcoded nav index), Preview
+/// buttons fire `PreviewSweep` (which lands on Sweep with the preview), and Disk Inspect
+/// opens the explicit detail overlay. See `docs/known-issues.md` KI-126/KI-127.
+namespace curfew.tests
+
+fn uw_read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path.clone())?
+}
+
+test "ui wiring: all navigation uses named destinations, no hardcoded Go indexes" {
+    provide { std.sys.Host } {
+        let files = ["draw.blood".clone(), "views.blood".clone(), "views2.blood".clone(), "views3.blood".clone(), "views4.blood".clone(), "modals.blood".clone()]
+        for f in files {
+            let src = uw_read("packages/curfew.app/${f}".clone())?
+            assert !src.contains("msg(.Go,")
+        }
+        let v1 = uw_read("packages/curfew.app/views.blood".clone())?
+        assert v1.contains("go_msg(.Disk)")
+        assert v1.contains("go_msg(.Ports)")
+        assert v1.contains("go_msg(.Sessions)")
+        let v2 = uw_read("packages/curfew.app/views2.blood".clone())?
+        assert v2.contains("go_msg(.Disk)")
+        let draw = uw_read("packages/curfew.app/draw.blood".clone())?
+        assert draw.contains("go_msg(.Overview)")
+        assert draw.contains("go_msg(.Memory)") && draw.contains("go_msg(.Sweep)") && draw.contains("go_msg(.Startup)")
+    }
+}
+
+test "ui wiring: Disk/Overview Preview buttons fire PreviewSweep and Inspect opens the overlay" {
+    provide { std.sys.Host } {
+        let q = std.text.from_scalar(34u32)
+        let v1 = uw_read("packages/curfew.app/views.blood".clone())?
+        assert v1.contains("btn(mut v, ${q}seedisk${q}, p, ${q}See all disk residue${q}, false, true, go_msg(.Disk))")
+        assert v1.contains("btn(mut v, ${q}pb${q}, p, ${q}Preview${q}, true, true, msg0(.PreviewSweep))")
+        assert v1.contains("btn(mut v, ${q}pb${q}, p, ${q}Inspect${q}, false, true, msg(.OpenDiskRow, i))")
+        let v2 = uw_read("packages/curfew.app/views2.blood".clone())?
+        assert v2.contains("btn(mut v, ${q}prev2${q}, p, ${q}Preview sweep${q}, true, true, msg0(.PreviewSweep))")
+        assert v2.contains("btn(mut v, ${q}pb${q}, p, ${q}Preview${q}, false, true, msg0(.PreviewSweep))")
+        assert v2.contains("msg(.InspectDiskRow, i)")
+        assert v2.contains("Msg { kind: .InspectDiskRow, a: i, b: 1u64 }")
+        assert !v2.contains("msg(.Go, 6u64)") && !v1.contains("msg(.Go, 6u64)")
+    }
+}
+
+test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wired" {
+    provide { std.sys.Host } {
+        let q = std.text.from_scalar(34u32)
+        let st = uw_read("packages/curfew.app/state.blood".clone())?
+        assert st.contains("pub fn go_msg(k: ViewKind) -> Msg")
+        assert st.contains(".PreviewSweep => {")
+        assert st.contains("s.view = .Sweep")
+        assert st.contains(".InspectDiskRow => {")
+        assert st.contains("s.disk_inspect_open = true")
+        assert st.contains(".OpenDiskRow => {")
+        assert st.contains(".CloseOverlay => {") && st.contains("s.disk_inspect_open = false")
+        let draw = uw_read("packages/curfew.app/draw.blood".clone())?
+        assert draw.contains("if s.disk_inspect_open { disk_inspect_overlay(mut v, s, p, sk, dg) }")
+        assert draw.contains("fn disk_inspect_overlay(")
+        assert draw.contains("${q}Inspected path${q}")
+        assert draw.contains("btn(mut v, ${q}diclose${q}, p, ${q}Close${q}, false, true, msg0(.CloseOverlay))")
+        assert draw.contains("btn(mut v, ${q}diclose2${q}, p, ${q}Close${q}, true, true, msg0(.CloseOverlay))")
+    }
+}

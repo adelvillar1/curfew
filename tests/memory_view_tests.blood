@@ -326,7 +326,7 @@ test "memory view: source safety — restart affordances and the advice card are
         let draw = mv2_read("packages/curfew.app/draw.blood".clone())?
         assert draw.contains("nav_row(mut v, p, sk, ${q}n2${q}, ${q}Memory${q}")
         assert draw.contains("nav_row(mut v, p, sk, ${q}n9${q}, ${q}Sweep${q}")
-        assert draw.contains("msg(.Go, 2u64)") && draw.contains("msg(.Go, 9u64)")
+        assert draw.contains("go_msg(.Memory)") && draw.contains("go_msg(.Sweep)")
         assert draw.contains(".Memory => view_memory(mut v, s, p, sk, cw, wide)")
         assert draw.contains("ch: 48u32")
     }

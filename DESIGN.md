@@ -264,7 +264,7 @@ Every visualization opens a real destination; back paths are explicit buttons (n
 | Overview atlas tile | select tile, `Open in Disk →` | Disk view drilled into that bucket (`disk_drill = bucket key`; topbar `Disk / <bucket>`; `← All residue` returns to root) |
 | Overview session tree | select tree, `Open in Processes →` | Processes view with `proc_session = session item id` (matches root pid, direct children, and cwd under the store path), filter `All`, chip `Drilled from session: …` + `← All processes` |
 | Overview `All →` (when >3 trees) | click | Sessions view |
-| Overview `Preview sweep · <bytes>` / Disk hero / action bar | click | Sweep view (selection as currently checked + guard-approved reap candidates) |
+| Overview `Preview sweep · <bytes>` / Disk hero / action bar / row `Preview` | click | `PreviewSweep`: lands on Sweep view and builds the exact preview (selection as currently checked + guard-approved reap candidates) |
 | Sessions `Inspect tree` | click | Same filtered Processes view |
 | Processes filter chip, session chip clear | click | Updates/clears the filtered table; inspector falls back to first row |
 | Disk root treemap tile | click | Drill into bucket children (one level: bucket → children; child tile click selects the child, not a deeper drill) |
@@ -272,6 +272,8 @@ Every visualization opens a real destination; back paths are explicit buttons (n
 | Disk child row / tile | click | Select child → inspector (`Selected path`, verdict, rule, rebuild/restore cost, why, protected set) |
 | Disk checkbox | click (non-Keep only) | Toggle id in selection; any change invalidates an existing preview |
 | Apps row / `Uninstall…` | click | Inspector residue breakdown; modal preview of bundle + residue, or refusal reason |
+| Disk row `Inspect` (root/child) | click | Select the row and open the read-only `Inspected path` overlay (path, verdict, size, age, rule, origin, rebuild, why, protected set, Close); visible at every window size/scroll; Esc/scrim closes. Row click still selects in the side/bottom inspector. |
+| Overview Start-here `Inspect` | click | Disk view root with that row selected and the `Inspected path` overlay open |
 | Sweep `Back to disk`, `Preview selection`, `Confirm & apply`, `Restore…` | click | Return to Disk; build exact preview; apply previewed plan; open restore confirmation |
 | Memory app row | click | Select the app → inspector (facts, restart path, flags, top processes, restart button, AI card) |
 | Memory `Restart <App>…` / `Restart app…` / `Restart service…` | click | Open the restart preview modal; the exec planner builds the plan (fixture mode: the pure snapshot preview) and nothing runs until Confirm. A guarded target opens the modal in its protected state (no Confirm) |

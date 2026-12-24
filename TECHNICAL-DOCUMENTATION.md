@@ -244,12 +244,12 @@ scripts/
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (51,151 B)
   make-icon.py           reproducible icon generator
-tests/                   29 files: 25 *_tests.blood modules + helpers.blood, package.blood,
-                         advice_cli_e2e.py, cli_failure_e2e.py; 253 tests total (rules, disk,
+tests/                   30 files: 26 *_tests.blood modules + helpers.blood, package.blood,
+                         advice_cli_e2e.py, cli_failure_e2e.py; 256 tests total (rules, disk,
                          apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
                          startup_mcp_view, memory, memory_view, restart, advice, palette,
                          tile_label, action_golden, property, lifecycle, why, all, sanitize,
-                         witness, golden)
+                         witness, golden, ui_wiring)
 fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, memory,
                          memory_history, advice, restart app/service/refused, action docs)
 docs/                    plans/, features/, known-issues.md
@@ -1169,8 +1169,8 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **253 tests** (`ok listed=0 picked=253 executed=176 passed=253
-  failed=0 skipped=0 refused=0 cached=77`, 2026-12-24 after M5e; two consecutive runs) — growth: 189 at
+- `~/.blood/bin/blood test` → **256 tests** (`ok listed=0 picked=256 executed=179 passed=256
+  failed=0 skipped=0 refused=0 cached=77`, 2026-12-24 after M5f action-wiring fix) — growth: 189 at
   `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
   memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9
   `restart_tests`) → **238** (M4: +8 `advice_tests`) → **242** (M5a: +4 golden tests in
@@ -1178,7 +1178,8 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
   and `advice_contract`) → **250** (M5c: +7 `tile_label_tests`, +1 layout test in
   `memory_view_tests`) → **252** (M5c review fix: +1 `numer`/`plural` `-es` test and +1
   inspector-copy guard in `memory_view_tests`) → **253** (M5e: +1 app-brand source/copy guard
-  in `startup_mcp_view_tests`). Per-file `^test ` counts:
+  in `startup_mcp_view_tests`) → **256** (M5f: +3 `ui_wiring_tests`: named nav destinations,
+  PreviewSweep wiring, Inspect overlay). Per-file `^test ` counts:
   `memory_tests` 22, `restart_tests` 9, `advice_tests` 8, `memory_view_tests` 9,
   `tile_label_tests` 7, `witness_tests` 9, `palette_tests` 8, `collector_tests` 23, `why_tests` 22, `all_tests` 14,
   `exec_tests` 13, `mcp_exec_tests` 13, `startup_tests` 13, `startup_exec_tests` 13,
