@@ -68,7 +68,7 @@ pub fn uninstall_refusal(entry: PlanEntry, ctx: curfew.model.ScanContext) -> str
     }
     // Residue paths must be safe targets; the bundle itself is exempt (explicit uninstall).
     for i in 1..entry.paths.len() {
-        let (_r, why) = safe_target(entry.paths[i].orig.clone(), ctx.clone())
+        let (_r, why) = residue_target(entry.paths[i].orig.clone(), ctx.clone())
         if why != "" { return "residue refused (${why}): ${entry.paths[i].orig}" }
     }
     ""
@@ -84,7 +84,7 @@ fn canonicalize_entry(entry: PlanEntry, ctx: curfew.model.ScanContext) -> (PlanE
         let resolved = resolve_live(out.paths[0].orig.clone())
         if resolved != "" { out.paths[0].orig = resolved.clone(); out.target = resolved }
         for i in 1..out.paths.len() {
-            let (r, w) = safe_target(out.paths[i].orig.clone(), ctx.clone())
+            let (r, w) = residue_target(out.paths[i].orig.clone(), ctx.clone())
             let _ = w
             if r != "" { out.paths[i].orig = r }
         }

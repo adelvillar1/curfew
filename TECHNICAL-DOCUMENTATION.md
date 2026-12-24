@@ -245,7 +245,7 @@ scripts/
   Curfew.icns            generated 10-image icon set (51,151 B)
   make-icon.py           reproducible icon generator
 tests/                   30 files: 26 *_tests.blood modules + helpers.blood, package.blood,
-                         advice_cli_e2e.py, cli_failure_e2e.py; 258 tests total (rules, disk,
+                         advice_cli_e2e.py, cli_failure_e2e.py; 259 tests total (rules, disk,
                          apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
                          startup_mcp_view, memory, memory_view, restart, advice, palette,
                          tile_label, action_golden, property, lifecycle, why, all, sanitize,
@@ -1169,8 +1169,8 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **258 tests** (`ok listed=0 picked=258 executed=179 passed=258
-  failed=0 skipped=0 refused=0 cached=79`, 2026-12-24 after M5i apps usage-source fix) — growth: 189 at
+- `~/.blood/bin/blood test` → **259 tests** (`ok listed=0 picked=259 executed=180 passed=259
+  failed=0 skipped=0 refused=0 cached=79`, 2026-12-24 after M5j uninstall residue-root fix) — growth: 189 at
   `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
   memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9
   `restart_tests`) → **238** (M4: +8 `advice_tests`) → **242** (M5a: +4 golden tests in
@@ -1180,7 +1180,7 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
   inspector-copy guard in `memory_view_tests`) → **253** (M5e: +1 app-brand source/copy guard
   in `startup_mcp_view_tests`) → **256** (M5f: +3 `ui_wiring_tests`: named nav destinations,
   PreviewSweep wiring, Inspect overlay) → **258** (M5i: +2 apps tests: activity fallback labels
-  and `parse_stat_mtimes`). Per-file `^test ` counts:
+  and `parse_stat_mtimes`) → **259** (M5j: +1 exec test for uninstall residue roots). Per-file `^test ` counts:
   `memory_tests` 22, `restart_tests` 9, `advice_tests` 8, `memory_view_tests` 9,
   `tile_label_tests` 7, `witness_tests` 9, `palette_tests` 8, `collector_tests` 23, `why_tests` 22, `all_tests` 14,
   `exec_tests` 13, `mcp_exec_tests` 13, `startup_tests` 13, `startup_exec_tests` 13,

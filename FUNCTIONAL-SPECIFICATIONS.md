@@ -9,7 +9,7 @@ $ ~/.blood/bin/blood --version
 blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)
 
 $ ~/.blood/bin/blood test
-ok listed=0 picked=258 executed=179 passed=258 failed=0 skipped=0 refused=0 cached=79
+ok listed=0 picked=259 executed=180 passed=259 failed=0 skipped=0 refused=0 cached=79
 ```
 
 Plan Evidence records the full command log per milestone (M0–M5b2a; N0–N4, N5a for Startup/MCP; M0–M4 for memory relief). The installed app (`~/Applications/Curfew.app`, `dev.curfew.app`, 2.0.0) and the last real scan were captured on 2026-12-23. Real-machine **sweep/reap/uninstall/restore, startup/MCP actions, a restart of a real app or user service, and a call to the owner's paid advisor provider have not been run as product evidence**: those paths are verified against fixture corpora, TempDir stores, injected simulators, one TempDir dummy-app restart and a localhost stub (KI-25, KI-33, KI-31).
@@ -192,6 +192,8 @@ Eligibility order:
 Last-used date comes primarily from Spotlight `kMDItemLastUsedDate` via batched `mdls`, length-checked per batch against its arg count (a shortfall re-queries trailing paths per path; KI-57). Spotlight has no date for many apps (66 of 108 on this Mac, including system apps with real container activity and third-party apps like Codex/ChatGPT/Outlook/Teams), so a null falls back to the max mtime of the app's own Library data, shown as **Active <date>** (table) / **Last activity** (inspector). No evidence at all is **No usage data** / **No date** — never "Never used" and never guessed (KI-130). Live validation: 42 Spotlight + 47 Active fallback + 19 No usage data (previously 42 + 66 Never).
 
 Residue map (existing paths only): `~/Library/Application Support/<name|id>`, `~/Library/Caches/<id|name>`, `~/Library/Preferences/<id>.plist`, `~/Library/Saved Application State/<id>.savedState`, `~/Library/LaunchAgents/<id>.plist`, `~/Library/Logs/<name>`, `~/Library/Containers/<id>`, `~/Library/Group Containers/*<id>*`, `~/Library/HTTPStorages/<id>`, `~/Library/WebKit/<id>`, `~/Library/Application Scripts/<id>`, `~/Library/Cookies/<id>.binarycookies`. Matches by bundle id (or exact) are `certain: true`; name-only matches are `certain: false` ("possible residue"). The UI "Total" shows bundle + **all** residue; the uninstall plan moves the bundle + **certain** residue only, and lists name-only residue as a note (never counted in the plan total).
+
+Uninstall residue safety (KI-131) uses `APP_RESIDUE_ROOTS` — `${home}/Library/{Application Support,Caches,Preferences,Saved Application State,LaunchAgents,Containers,Group Containers,HTTPStorages,WebKit,Application Scripts,Cookies,Logs}` — via `app_residue_safe` in planning and `residue_refusal`/`residue_target` at apply. Protected paths (Curfew store, Tailscale, `~/.hermes`, app bundles, `.git`, cwd) and `..` are still refused; disk sweep continues to use the stricter `CACHE_ROOTS` `path_is_safe` allowlist.
 
 Uninstall plan (`curfew.exec.plan_uninstall`): refuses unknown app, non-Normal eligibility, protected names/paths (`~/.hermes`, Curfew store, bundle path containing `/Hermes` or `/Curfew`, `/System`), bundle not ending `.app` or not under `/Applications/` or `$HOME/Applications/`, and any unsafe (protected/outside allowed root) residue path. One `Uninstall` entry: id `app:<name>`, target bundle path, paths = bundle + certain residue, rule `app.uninstall`, reversible `true`. Uninstall never deletes: it moves paths to quarantine (restorable).
 

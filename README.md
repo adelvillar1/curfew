@@ -45,9 +45,9 @@ are protected and never counted or swept. Curfew never runs as root.
 - **Safe actions everywhere:** dry-run default, preview + confirm, journal intent→outcome,
   quarantine/restore, no deletion, no root, Hermes/Curfew self protection, graceful restart
   only.
-- **Tested and audited:** **258 tests**, 9 action goldens, property/lifecycle models, 66-capture
+- **Tested and audited:** **259 tests**, 9 action goldens, property/lifecycle models, 66-capture
   visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
-  with C0–C12 PASS, KI ledger **130 rows (46 fixed, 5 verified, 62 accepted, 17 table-only,
+  with C0–C12 PASS, KI ledger **131 rows (47 fixed, 5 verified, 62 accepted, 17 table-only,
   0 open)**.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
@@ -82,7 +82,7 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (258 tests)
+# check + tests (259 tests)
 "$BLOOD" check
 "$BLOOD" test
 "$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
@@ -328,7 +328,7 @@ packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, 
                          advise)
 packages/curfew.app      pkg/ui window, 10 views (incl. Memory), inspectors, Startup/MCP
                          modals, restart preview modal, AI alternatives card, QA overrides
-tests/                   28 *.blood files (26 *_tests.blood + helpers/package), 258 tests
+tests/                   28 *.blood files (26 *_tests.blood + helpers/package), 259 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
                          startup_exec, startup_mcp_view, memory, memory_view, tile_label,
                          restart, advice, palette, action_golden, property, lifecycle, why,
@@ -408,7 +408,7 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (130 rows through KI-130; 46 fixed, 5 verified,
+- `docs/known-issues.md` — KI ledger (131 rows through KI-131; 47 fixed, 5 verified,
   62 accepted, 17 table-only, 0 open).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.

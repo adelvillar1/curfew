@@ -99,6 +99,30 @@ pub fn canonical_ctx(ctx: curfew.model.ScanContext) -> curfew.model.ScanContext 
     }
 }
 
+/// Pure safety verdict for an uninstall residue path (already resolved, no I/O):
+/// protected paths are refused; otherwise it must be under `app_residue_safe`.
+pub fn residue_refusal(resolved: str, ctx: curfew.model.ScanContext) -> str {
+    if resolved == "" || !resolved.starts_with("/") { return "not absolute" }
+    if curfew.model.has_dotdot(resolved.clone()) { return "path contains .." }
+    let prot = curfew.model.disk_protected_reason(resolved.clone(), ctx.clone(), false, [])
+    if prot != "" { return "protected: ${prot}" }
+    if !curfew.model.app_residue_root(resolved.clone(), ctx) { return "outside app residue roots" }
+    "".clone()
+}
+
+/// Live safety check for an uninstall residue target (canonicalize, then
+/// residue_refusal). Used only by app uninstall planning/canonicalization.
+pub fn residue_target(path: str, ctx: curfew.model.ScanContext) -> (str, str) needs { std.sys.Fs } {
+    if path.len() == 0u64 { return ("".clone(), "empty path".clone()) }
+    if !path.starts_with("/") { return ("".clone(), "relative path".clone()) }
+    if curfew.model.has_dotdot(path.clone()) { return ("".clone(), "path contains ..".clone()) }
+    let resolved = resolve_live(path.clone())
+    if resolved == "" { return ("".clone(), "symlink loop or unreadable link".clone()) }
+    let cctx = canonical_ctx(ctx.clone())
+    let why = residue_refusal(resolved.clone(), cctx)
+    (resolved, why)
+}
+
 /// Live safety check for a write: canonicalize, then refuse relative paths,
 /// `..`, protected paths (~/.hermes, Curfew store, /System, /usr, .git, cwd,
 /// .ssh, remote access) and anything outside the allowed roots.

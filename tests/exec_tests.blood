@@ -556,6 +556,47 @@ test "exec: uninstall eligibility refusals and bundle + certain residue quaranti
     }
 }
 
+test "exec: uninstall allows per-app Library residue roots (Preferences/App Support) but refuses protected and dotdot (KI-131)" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4a-uninstall-roots")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let ctx = temp_ctx(base.clone())
+        let bundle = "${base}/Applications/Calc.app"
+        let pref = "${base}/Library/Preferences/com.example.calc.plist"
+        let appsup = "${base}/Library/Application Support/com.example.calc"
+        plant("${bundle}/Contents/Info.plist", "plistdata")
+        plant(pref.clone(), "prefs")
+        plant("${appsup}/state.bin", "state")
+        let calc = curfew.model.AppFact {
+            name: "Calc".clone(), bundle_path: bundle.clone(), bundle_id: "com.example.calc".clone(), version: "1.0".clone(),
+            last_used: .None, bundle_bytes: 9u64,
+            residue: [
+                curfew.model.ResidueFact { path: pref.clone(), bytes: 5u64, kind: "preferences".clone(), match_kind: "bundle-id".clone() },
+                curfew.model.ResidueFact { path: appsup.clone(), bytes: 5u64, kind: "application-support".clone(), match_kind: "bundle-id".clone() },
+            ],
+        }
+        let report = curfew.model.build_report(curfew.model.Corpus { meta: corpus_meta(base.clone()), apps: [calc.clone()] })
+        let plan = curfew.exec.plan_sweep(report.clone(), ctx.clone(), [], curfew.exec.Selection { apps: ["Calc".clone()] })
+        assert plan.refused.len() == 0u64 && plan.entries.len() == 1u64
+        assert plan.entries[0].paths.len() == 3u64
+        assert curfew.exec.uninstall_refusal(plan.entries[0].clone(), ctx.clone()) == ""
+        assert curfew.model.app_residue_safe(pref.clone(), ctx.clone())
+        assert !curfew.model.app_residue_safe("${base}/Library/Application Support/Curfew/keep".clone(), ctx.clone())
+        assert !curfew.model.app_residue_safe("${base}/Library/Preferences/../Preferences/com.example.calc.plist".clone(), ctx.clone())
+
+        let store_keep = "${base}/Library/Application Support/Curfew/keep"
+        plant("${store_keep}/x.json", "x")
+        let bad = curfew.model.AppFact {
+            name: "BadStore".clone(), bundle_path: "${base}/Applications/BadStore.app".clone(), bundle_id: "com.example.bad".clone(),
+            residue: [curfew.model.ResidueFact { path: store_keep.clone(), bytes: 1u64, kind: "application-support".clone(), match_kind: "bundle-id".clone() }],
+        }
+        let r2 = curfew.model.build_report(curfew.model.Corpus { meta: corpus_meta(base.clone()), apps: [bad.clone()] })
+        let p2 = curfew.exec.plan_sweep(r2, ctx.clone(), [], curfew.exec.Selection { apps: ["BadStore".clone()] })
+        assert p2.entries.len() == 0u64 && p2.refused.len() >= 1u64 && p2.refused[0].contains("unsafe residue path")
+    }
+}
+
 test "exec: explicit id selects a Review build_stale item for Quarantine; default plan excludes it" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("m4a-quarantine")?

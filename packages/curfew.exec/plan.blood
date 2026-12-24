@@ -206,7 +206,7 @@ pub fn plan_uninstall(move plan: Plan, report: curfew.model.ScanReport, ctx: cur
             uncertain.push(r.path.clone())
             continue
         }
-        if !curfew.model.path_is_safe(r.path.clone(), ctx.clone()) {
+        if !curfew.model.app_residue_safe(r.path.clone(), ctx.clone()) {
             plan.refused.push("app ${name}: refused (unsafe residue path: ${r.path})")
             return plan
         }

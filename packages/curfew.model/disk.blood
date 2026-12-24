@@ -85,6 +85,37 @@ pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_
     ""
 }
 
+/// Per-app Library locations where uninstall residue legitimately lives. Disk
+/// sweep stays restricted to CACHE_ROOTS; app uninstall needs these extra roots
+/// (Preferences, Application Support, Containers, …) because every app's residue
+/// map is drawn from them (KI-131). Protected paths (Curfew store, Tailscale,
+/// `.hermes`, app bundles, `.git`, cwd) are still refused by `disk_protected_reason`.
+const APP_RESIDUE_ROOTS: [str; 12] = [
+    "/Library/Application Support", "/Library/Caches", "/Library/Preferences",
+    "/Library/Saved Application State", "/Library/LaunchAgents", "/Library/Containers",
+    "/Library/Group Containers", "/Library/HTTPStorages", "/Library/WebKit",
+    "/Library/Application Scripts", "/Library/Cookies", "/Library/Logs",
+]
+
+pub fn app_residue_root(path: str, ctx: ScanContext) -> bool {
+    let p = normalize_path(path)
+    let home = ctx.home.clone()
+    for c in APP_RESIDUE_ROOTS {
+        if path_under(p.clone(), "${home}${c}") { return true }
+    }
+    false
+}
+
+/// Safety for one uninstall residue path: absolute, no "..", inside the per-app
+/// Library roots above and not protected. Explicit uninstall is the only caller;
+/// disk sweep continues to use `path_is_safe` (allowed_root).
+pub fn app_residue_safe(path: str, ctx: ScanContext) -> bool {
+    if !path.starts_with("/") { return false }
+    if has_dotdot(path.clone()) { return false }
+    if disk_protected_reason(path.clone(), ctx.clone(), false, []).len() > 0 { return false }
+    app_residue_root(path, ctx)
+}
+
 /// Allowed roots: user cache/temp/build locations and project dirs; never system paths.
 pub fn allowed_root(path: str, ctx: ScanContext) -> bool {
     let p = normalize_path(path)
