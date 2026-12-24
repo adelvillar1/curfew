@@ -43,7 +43,7 @@ as root.
 ### Current release — 2.0.3
 
 - **Tag:** `v2.0.3` at `2ee4788` (main moves ahead with docs); published on GitHub and Gitea
-  with `Curfew-2.0.3.dmg` **3,005,577 B**, SHA-256
+  (release id 143) with `Curfew-2.0.3.dmg` **3,005,577 B**, SHA-256
   `7c8dc6e16ea2e295f834db7947e9cf0381d039f639c9a7d95be17a632809bc0e`, and
   `Curfew-2.0.3.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
