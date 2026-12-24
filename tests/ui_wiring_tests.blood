@@ -61,6 +61,7 @@ test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wir
         let draw = uw_read("packages/curfew.app/draw.blood".clone())?
         assert draw.contains("if s.disk_inspect_open { disk_inspect_overlay(mut v, s, p, sk, dg) }")
         assert draw.contains("fn disk_inspect_overlay(")
+        assert draw.contains("v.scroll(ckey") && draw.contains("let ckey = ") && draw.contains("view_index(s.view)")
         assert draw.contains("${q}Inspected path${q}")
         assert draw.contains("btn(mut v, ${q}diclose${q}, p, ${q}Close${q}, false, true, msg0(.CloseOverlay))")
         assert draw.contains("btn(mut v, ${q}diclose2${q}, p, ${q}Close${q}, true, true, msg0(.CloseOverlay))")

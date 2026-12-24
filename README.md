@@ -47,7 +47,7 @@ are protected and never counted or swept. Curfew never runs as root.
   only.
 - **Tested and audited:** **256 tests**, 9 action goldens, property/lifecycle models, 66-capture
   visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
-  with C0–C12 PASS, KI ledger **128 rows (44 fixed, 5 verified, 62 accepted, 17 table-only,
+  with C0–C12 PASS, KI ledger **129 rows (45 fixed, 5 verified, 62 accepted, 17 table-only,
   0 open)**.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
@@ -408,7 +408,7 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (128 rows through KI-128; 44 fixed, 5 verified,
+- `docs/known-issues.md` — KI ledger (129 rows through KI-129; 45 fixed, 5 verified,
   62 accepted, 17 table-only, 0 open).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.
@@ -421,7 +421,7 @@ The app honours capture/QA environment overrides: `CURFEW_THEME=paper`,
 `fixtures/startup` + `fixtures/mcp` + `fixtures/memory`), `CURFEW_STORE` (store root),
 `CURFEW_STARTUP_FIXTURES`, `CURFEW_MCP_FIXTURES`, `CURFEW_MEMORY_FIXTURES`,
 `CURFEW_MEMORY_HISTORY` (`none` or a whitelisted `fixtures/memory/history/<case>.jsonl`
-case), `CURFEW_ADVICE_FIXTURES` and `CURFEW_QA_MCP_HOME` (a seeded TempDir home so MCP previews never read the host `$HOME`/`/Applications`), `CURFEW_QA_PREVIEW` (from any view: lands on Sweep with the exact preview built) and `CURFEW_QA_DISK_INSPECT` (opens the Disk `Inspected path` overlay). The `CURFEW_QA_*` scripted flags
+case), `CURFEW_ADVICE_FIXTURES` and `CURFEW_QA_MCP_HOME` (a seeded TempDir home so MCP previews never read the host `$HOME`/`/Applications`), `CURFEW_QA_PREVIEW` (from any view: lands on Sweep with the exact preview built), `CURFEW_QA_LIVE_PREVIEW` (read-only live QA: after the first real scan, run PreviewSweep on the real selection and build the preview; no apply flags are honoured outside fixture mode) and `CURFEW_QA_DISK_INSPECT` (opens the Disk `Inspected path` overlay). The `CURFEW_QA_*` scripted flags
 (`SELECT`, `PREVIEW`, `APPLY`, `UNINSTALL`, `UNINSTALL_CONFIRM`, `RESTORE`,
 `RESTORE_CONFIRM`, `LIVE_REAP`, `TARGET`, `MODAL` = `startup-disable|startup-enable|
 startup-quarantine|startup-login-remove|mcp-uninstall`, `FROM`, `INSTALL_QUARANTINE`,

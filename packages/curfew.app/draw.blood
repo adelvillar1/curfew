@@ -114,7 +114,12 @@ pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
             v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 draw_topbar(mut v, s, p, sk, dg)
                 let cpad = ui.Insets { left: 28.0, top: 2.0, right: 28.0, bottom: 24.0 }
-                v.scroll("content", ui.Box { w: .Fill, h: .Fill, pad: cpad, gap: 0.0 }) { mut v =>
+                // Scroll state is per view (and per Disk drill bucket): a single shared
+                // "content" key carried Disk's deep offset onto Sweep, leaving the shorter
+                // Sweep page scrolled past its end (blank body under the fixed topbar).
+                let ckey = "content_${view_index(s.view)}".clone()
+                if s.view is .Disk { ckey = "${ckey}_${bucket_index(dg, s.disk_drill.clone())}".clone() }
+                v.scroll(ckey, ui.Box { w: .Fill, h: .Fill, pad: cpad, gap: 0.0 }) { mut v =>
                     draw_content(mut v, s, p, sk, dg, cw, wide)
                 }
             }
