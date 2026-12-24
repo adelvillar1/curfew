@@ -172,9 +172,13 @@ kept in `build/` for rollback. `scripts/make-icon.py build/Curfew.iconset script
 regenerates `scripts/Curfew.icns` from the same crescent+dot geometry as the in-app rail logo
 (`paint_logo`), and `scripts/Info.plist` names it explicitly (`CFBundleIconFile = Curfew.icns`).
 Only the new crescent icon is used anywhere: all bundle copies share SHA-256 `a13dbd06…f5ec92886`
-and the stale old-icon `build/pkgcheck` copy was removed (KI-144). If Finder ever shows a stale
+and the stale old-icon `build/pkgcheck` copy was removed (KI-144). If Finder or Spotlight ever shows a stale
 icon after an in-place replacement, unregister/refresh with `lsregister -f -R ~/Applications/Curfew.app`,
-clear `~/Library/Caches/com.apple.iconservices.store`, and restart Finder/Dock.
+remove the **user IconServices cache** (`$(getconf DARWIN_USER_CACHE_DIR)/com.apple.iconservices/store.index`),
+kill the user `iconservicesagent` (`killall -9 iconservicesagent`), and restart Finder/Dock.
+Spotlight resolves app icons through that user `iconservicesagent` cache (the old icon was
+still in `store.index` from before the icon change); deleting `~/Library/Caches/com.apple.iconservices.store`
+does nothing because that path does not exist — the real cache is under `getconf DARWIN_USER_CACHE_DIR`.
 
 Cut a distributable DMG (builds + signs the app, stages it with an `/Applications` symlink,
 mounts the image read-only to verify it, writes the `.sha256`):
