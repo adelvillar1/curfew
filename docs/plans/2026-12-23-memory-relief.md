@@ -486,3 +486,39 @@ Date: 2026-12-23 (CST 18:57–19:2x). Scope: **M4 only** — finish the AI alter
 **Ledger recount** (`docs/known-issues.md`, updated in this pass): **122 rows (KI-1..KI-122) — 40 fixed, 4 verified/resolved, 61 listed accepted/documented, 17 table-only (KI-68..KI-84), 0 open** (40 + 4 + 61 + 17 = 122).
 
 **Remaining for M5** (not started): DESIGN/FUNCTIONAL/TECHNICAL/feature/README docs, `curfew advise` goldens/help docs, 40/40 capture matrix + mockup PNG recapture, reviewer SHIP, package/install to `~/Applications/Curfew.app`, ledger final pass, memory plan completion.
+
+## Evidence — M5 (pre-review)
+
+**Commits (this milestone):** `565b4e0` deterministic JSON goldens for `advise` success (localhost stub, no key) and `restart app|service` dry-run + refusal plans; `88ae805` FUNCTIONAL + DESIGN docs; `06fa38b` TECHNICAL docs; `d4cc3f2` README + `docs/features/memory-restart-advisor.md` + stale-nav cleanup in `startup-mcp.md`; final docs/captures/Evidence commit (this one) updates DESIGN §10, refreshes Memory mockup PNGs, and lands this Evidence. Plan stays **active**.
+
+**Checks/tests (verified after final docs edits):**
+- `~/.blood/bin/blood check` → `ok: check` (exit 0).
+- Full `~/.blood/bin/blood test` ×2 → both `picked=242 executed=172 passed=242 failed=0 skipped=0 refused=0 cached=70` (189 N5a + 17 memory/advice tests through M5a: 206→215→221→230→238→242).
+- Builds: `curfew.main` + `curfew.app.main` ok at `bcf2ca6`/`d4cc3f2`; CLI `--help`/`startup`/`mcp`/`restart`/`advise` intact; 9 action goldens (N5a 5 + M5a 4: restart app/service dry-run, restart refusal, advice success) deterministic, no secrets.
+- `tests/advice_cli_e2e.py` (localhost stub only, TempDir stores) 28/28; no live paid API call was made in any milestone; key absent from outputs/cache/request body.
+- Real-machine checks from M0–M3 remain the live evidence: `curfew memory --json --store <TempDir>` matched `ps`/`sysctl`/`memory_pressure`; real dummy-app restart (Swift AppKit app, KI-113) restarted+verified; restart/startup/MCP dry-runs with empty TempDir stores and unchanged configs/pids. No real user app/service/startup/MCP/config was mutated in any test or capture.
+
+**Docs:** DESIGN.md (10-item nav, Memory/restart/advice surfaces, M5 capture note), FUNCTIONAL-SPECIFICATIONS.md (§4.6–4.10 rules, §7 witness memory record, §8 CLI/JSON/exit/fixtures, §9 10-view keyboard, §10 KIs 95–122 + host-conditional numbers), TECHNICAL-DOCUMENTATION.md (packages/collectors/contracts/privacy/transport/cache, 242-test breakdown, pending captures/package wording), README.md (10 views, Memory/restart/advise CLI, safety, 242 tests, links), new `docs/features/memory-restart-advisor.md`, `docs/features/startup-mcp.md` stale-nav cleanup. Stale-claim grep for current-state "9 views / 9-item / Memory absent / not built / queued Memory / 189|238 tests" returned no current-state hits (historical N4/N5a rows remain labeled historical). All repo paths referenced resolve.
+
+**Final M5 capture matrix:** `~/.hermes/profiles/builder/cache/scratch/m5/` — **40 view captures** = 10 views (Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep) × {night, paper} × {1280×880, 1024×768}, plus **26 state/modal controls**: `m5-advice-{cached,error,idle,loading,unavailable}-*` (7), `m5-startup-{disable,refused}-modal-*` (5), `m5-mcp-{uninstall,refused}-modal-*` (5), `m5-restart-{app-preview,service-preview,protected-app,protected-service,refused}-*` (9) = **66 PNGs**, with `provenance.json` and `capture_m5.py`. Every capture: QA TempDir store entries `[]`, real store untouched, no real action/network, 10-item nav with Memory 3rd. **Mockup PNGs refreshed** to the 10-item rail this pass (`memory-night.png`, `memory-paper.png`, `restart-modal.png` recaptured from the updated `index.html`, 1280×1500).
+
+**Vision status (honest, partial in M5a):** M5a read two captures before session-lease interruptions: `m5-restart-refused-night-1280x880.png` — clean (Protected modal, single Close, no Confirm; UI-guard branch, not exec refusal — KI-114); `m5-memory-paper-1024x768-s.png` — known **KI-108**: fixture QA rail says `Witness not started` while Memory history says `Witness armed · 3 samples` (fixture-only mismatch); no horizontal clipping; 1024 inspector below fold (KI-62/KI-109 family). The other **64 captures remain unread by the builder** (one parallel vision attempt lost its session lease; delegated subagents were interrupted at ~65 s). No claim of 40/40 clean is made here. **Reviewer gate is asked to perform the final 40/40 + controls vision audit**; any real visual defect found becomes an M5b fix/recapture or a KI disposition before plan completion.
+
+**Acceptance map (C0–C12), pre-review:**
+- C0 PASS — check/test 242 ×2, builds, baseline unbroken.
+- C1 PASS — M0 live facts match probes; RSS caveat in docs/UI; host drift recorded (plan context + Evidence).
+- C2 PASS — pressure/app/process/service rules tests; growth only from history.
+- C3 PASS — witness memory records bounded top 12/12, 8 MiB/day + 7-day pruning; `--store` isolated.
+- C4 **PARTIAL** — 10-item nav/Memory view/restart modal/advice card implemented; 40 views + 26 controls captured, mockup PNGs refreshed; 2/66 vision reads; final 40/40 audit pending reviewer.
+- C5 PASS — guards, graceful quit 8 s → reopen 10 s → verify new PID, no force-kill/SIGKILL, journal, real Swift dummy-app e2e (KI-113 deviation), protected/refusal dry-runs; no real app touched.
+- C6 PASS — service kickstart -k user-domain only, guards, simulator tests; no real service restarted.
+- C7 PASS — standalone rows show inspect-only/no restart; inspector explains.
+- C8 PASS — explicit-only CLI/card, redacted payload, strict schema, installed/system tagging, cache/TTL/refresh, unavailable/error/no-key/offline states, stub 28/28; no real API call; advisory/no install/no authority.
+- C9 PASS — memory/restart/advise JSON contracts + 9 action goldens + exit codes; `--store` isolation.
+- C10 **PARTIAL** — docs complete incl. feature page and ledger; reviewer SHIP + package/install planned M5b; plan not yet completed.
+- C11 PASS — no root, no secrets in outputs/cache/goldens/docs, Hermes runtime untouched, preview+confirm, single explicit network path.
+- C12 PASS — all mutation tests TempDir/simulator/dummy; real dry-runs only; store empty; no real startup/MCP/config/app/service mutated.
+
+**Ledger:** 122 rows (KI-1..KI-122) — 40 fixed, 4 verified/resolved, 61 listed accepted, 17 table-only, 0 open; no new rows added in M5a. KI-107 (`Version` still `2.0.0-memory-m0`) remains accepted/unfixed.
+
+**Remaining for M5b:** reviewer 40/40 capture audit + SHIP; fix any real finding; `sh scripts/package-app.sh --install` and verify installed `~/Applications/Curfew.app` (`dev.curfew.app` 2.0.0, codesign, legacy backup untouched); flip plan to `completed` and check C0–C12 with evidence.
