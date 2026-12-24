@@ -231,7 +231,7 @@ packages/
                          (selected_mem_app/proc), advice state, QA flags
     draw.blood           shell/rail (11 nav incl. Settings, Memory 3rd)/topbar/banners/palette
                          {11 entries + text filter}/uninstall/restore/disk-inspect overlays
-    views_settings.blood Settings view (six cards, masked key, update card) + update modal;
+    views_settings.blood Settings view (seven cards incl. 2.0.2 Witness, masked key, update card) + update modal;
                          settings.blood/updates_ui.blood state helpers
     views.blood          Overview, Processes, Ports
     views2.blood         Disk, Sessions, Apps, Sweep
@@ -257,7 +257,7 @@ scripts/
   make-icon.py           reproducible icon generator (same geometry as paint_logo)
 tests/                   36 files: 32 *_tests.blood modules + helpers.blood, package.blood,
                          advice_cli_e2e.py, cli_failure_e2e.py, settings_cli_e2e.py,
-                         updates_cli_e2e.py; 296 tests total (… rules, disk, apps, collector,
+                         updates_cli_e2e.py; 298 tests total (… rules, disk, apps, collector,
                          exec, mcp, mcp_exec, startup, startup_exec, startup_mcp_view, memory,
                          memory_view, restart, advice, palette, tile_label, settings,
                          settings_ui, updates, updates_client, updates_install, action_golden,
@@ -994,7 +994,7 @@ witness events and ledger. The `Sweep`/`Uninstall`/`Reap`/`Restore` flows call
 `curfew.exec` only after an explicit preview + Confirm; the Memory restart button calls
 `restart_plan`/`restart_apply` only from the preview modal's Confirm; no automatic action
 exists. The app
-calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.0.1):
+calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.0.1; Witness card added 2.0.2):
 `views_settings.blood` renders six cards (Appearance, Background refresh, AI alternatives,
 Updates, Protection, About) + the update modal; masked key field with Show/Hide; labeled
 On/Off toggles; fields take printable keys while focused; update source is the read-only
@@ -1198,7 +1198,7 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **296 tests** (`ok listed=0 picked=296 executed=199 passed=296
+- `~/.blood/bin/blood test` → **298 tests** (`ok listed=0 picked=298 executed=209 passed=298
   failed=0 skipped=0 refused=0 cached=97`, 2026-12-24 after the Settings/updates UI) — growth: 259 at M5n → **263** (M0 settings model) → **283** (M1 settings wiring/advice/CLI) → **289** (M2/M3 update check/download/install tests) → **296** (M4 palette 11, settings_ui); earlier growth: 189 at
   `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
   memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9

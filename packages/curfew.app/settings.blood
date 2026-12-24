@@ -79,6 +79,9 @@ pub fn settings_load_app(mut s: State) needs { std.sys.Fs, std.sys.Process, std.
     s.adv_model_input = sl.doc.advisor.model.clone()
     settings_apply(mut s)
     settings_refresh_effective(mut s)
+    s.witness_ticks = 0u64
+    s.witness_note = "".clone()
+    s.want_witness_sample = sl.doc.witness.enabled
 }
 
 /// Fulfil `want_settings_save`: atomic 0600 write (the run loop calls this).
@@ -109,6 +112,17 @@ pub fn settings_toggle_theme(mut s: State) {
 pub fn settings_toggle_auto(mut s: State) {
     s.settings.refresh.auto = !s.settings.refresh.auto
     s.focus_ticks = 0u64
+    settings_request_save(mut s)
+}
+
+/// Arm / pause the in-app witness sampler. Enabling queues one immediate sample
+/// (between turns); sampling then repeats every 5 app ticks (15 s) while Curfew
+/// is open. Disabling stops new samples; existing ledger files are untouched.
+pub fn settings_toggle_witness(mut s: State) {
+    s.settings.witness.enabled = !s.settings.witness.enabled
+    s.witness_ticks = 0u64
+    s.witness_note = "".clone()
+    s.want_witness_sample = s.settings.witness.enabled
     settings_request_save(mut s)
 }
 
@@ -292,6 +306,9 @@ pub fn settings_reset_now(mut s: State) {
     s.protect_note = "".clone()
     s.adv_note = "".clone()
     s.adv_cache_note = "".clone()
+    s.witness_ticks = 0u64
+    s.want_witness_sample = false
+    s.witness_note = "".clone()
     s.previewed = false
     s.preview_built = false
     s.preview_sig = "".clone()

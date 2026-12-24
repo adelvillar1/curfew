@@ -1,5 +1,5 @@
 /// M4 Settings view + update modal wiring tests: 11th nav/view/palette entry,
-/// named navigation, six section cards, masked key field, labeled toggles,
+/// named navigation, seven section cards, masked key field, labeled toggles,
 /// GitHub-only read-only source, update modal states, and source guards that the
 /// view layer can never reach the network, a process or a file write.
 namespace curfew.tests
@@ -46,7 +46,7 @@ test "settings ui: Settings is the 11th nav/view/palette entry with named naviga
             "SettingsModelType", "SettingsModelBackspace", "SettingsAdvSave", "SettingsKeyType", "SettingsKeyBackspace",
             "SettingsKeyReveal", "SettingsKeySave", "SettingsKeyClear", "SettingsClearCache", "SettingsProtectType",
             "SettingsProtectBackspace", "SettingsProtectAdd", "SettingsProtectRemove", "SettingsFocus", "SettingsReset",
-            "SettingsCheckNow", "SettingsToggleAutoCheck", "SettingsDownloadVerify", "SettingsInstallAsk",
+            "SettingsCheckNow", "SettingsToggleAutoCheck", "SettingsToggleWitness", "SettingsDownloadVerify", "SettingsInstallAsk",
             "SettingsInstallConfirm", "SettingsUpdateClose", "SettingsOpenRelease"]
         for k in kinds {
             assert st.contains("    ${k}".clone())
@@ -55,17 +55,17 @@ test "settings ui: Settings is the 11th nav/view/palette entry with named naviga
     }
 }
 
-test "settings ui: six section cards, masked key, labeled toggles, GitHub-only read-only source" {
+test "settings ui: seven section cards, masked key, labeled toggles, GitHub-only read-only source" {
     provide { std.sys.Host } {
         let views = su_read("packages/curfew.app/views_settings.blood".clone())
-        for title in ["APPEARANCE".clone(), "BACKGROUND REFRESH".clone(), "AI ALTERNATIVES (ADVISOR)".clone(), "UPDATES".clone(), "PROTECTION".clone(), "ABOUT".clone()] {
+        for title in ["APPEARANCE".clone(), "BACKGROUND REFRESH".clone(), "AI ALTERNATIVES (ADVISOR)".clone(), "UPDATES".clone(), "PROTECTION".clone(), "WITNESS".clone(), "ABOUT".clone()] {
             assert views.contains("\"${title}\"".clone())
         }
         // every card control is a message
         let msgs = ["SettingsSetTheme", "SettingsToggleAuto", "SettingsIntervalDown", "SettingsIntervalUp",
             "SettingsToggleAdvisor", "SettingsTtlDown", "SettingsTtlUp", "SettingsAdvSave", "SettingsKeyReveal",
             "SettingsKeySave", "SettingsKeyClear", "SettingsClearCache", "SettingsProtectAdd", "SettingsProtectRemove",
-            "SettingsToggleAutoCheck", "SettingsCheckNow", "SettingsOpenRelease", "SettingsDownloadVerify",
+            "SettingsToggleAutoCheck", "SettingsToggleWitness", "SettingsCheckNow", "SettingsOpenRelease", "SettingsDownloadVerify",
             "SettingsInstallAsk", "SettingsInstallConfirm", "SettingsUpdateClose", "SettingsReset", "SettingsFocus"]
         for m in msgs { assert views.contains(".${m}".clone()) }
         // API key: masked display via the helper, Show/Hide toggle, Save disabled while empty
@@ -79,6 +79,12 @@ test "settings ui: six section cards, masked key, labeled toggles, GitHub-only r
         // toggles are labeled with words, not colour alone
         assert views.contains("if on { \"On\" } else { \"Off\" }".clone())
         assert views.contains("Default off; at most once per 24 h on launch".clone())
+        // 2.0.2: Witness card arms/pauses the in-app sampler from Settings
+        assert views.contains("WITNESS".clone())
+        assert views.contains("if s.settings.witness.enabled { \"Pause witness\" } else { \"Arm witness\" }".clone())
+        assert views.contains("msg0(.SettingsToggleWitness)".clone())
+        assert views.contains("witness_rail_title(s.witness.clone())".clone())
+        assert views.contains("witness_rail_sub(s.witness.clone())".clone())
         // release source is the read-only GitHub chip; no Gitea control exists
         assert views.contains("curfew.updates.UPDATES_SOURCE_LABEL.clone()".clone())
         assert views.contains("fixed — no selector".clone())
@@ -232,4 +238,19 @@ test "settings ui: every modal overlay paints the scrim (bd rect uses p.scrim, n
         let parts = std.text.split(modals.clone(), "let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })".clone())
         assert parts.len() == 5u64
     }
+}
+
+test "settings ui: witness arm toggle persists, queues one sample, and pauses cleanly" {
+    let s = curfew.app.State { app_home: "/Users/owner".clone() }
+    s.settings = curfew.settings.settings_default()
+    assert !s.settings.witness.enabled && !s.want_witness_sample
+    curfew.app.settings_toggle_witness(mut s)
+    assert s.settings.witness.enabled && s.want_settings_save && s.want_witness_sample && s.witness_ticks == 0u64
+    curfew.app.settings_toggle_witness(mut s)
+    assert !s.settings.witness.enabled && !s.want_witness_sample && s.want_settings_save
+    // fixture/QA never writes a witness ledger: the drive path clears the flag
+    let q = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+    q.settings = curfew.settings.settings_default()
+    curfew.app.settings_toggle_witness(mut q)
+    assert q.want_witness_sample && q.settings.witness.enabled
 }

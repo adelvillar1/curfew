@@ -1,13 +1,13 @@
 # Settings, in-app updates, and configurable surfaces
 
-Feature page for the 2.0.1 release (plan: `docs/plans/2026-12-24-settings-and-updates.md`,
+Feature page for the 2.0.1 release, updated for **2.0.2** (plan: `docs/plans/2026-12-24-settings-and-updates.md`,
 status active; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-updates/`).
 
 ## What it is
 
-- **Settings** is the 11th rail item (⌘,, palette row 11, `go_msg(.Settings)`) with six
+- **Settings** is the 11th rail item (⌘,, palette row 11, `go_msg(.Settings)`) with seven
   section cards on one scrolling page: **Appearance**, **Background refresh**,
-  **AI alternatives (Advisor)**, **Updates**, **Protection**, **About**.
+  **AI alternatives (Advisor)**, **Updates**, **Protection**, **Witness**, **About**.
 - **Settings file**: `<store>/settings.json` (`store` = `~/Library/Application Support/Curfew/v2`
   by default, `CURFEW_STORE` / `--store DIR` override), schema v1, mode 0600, atomic
   write, no secrets. Missing/corrupt/unknown keys fall back to defaults with a visible
@@ -28,7 +28,8 @@ status active; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-up
                "Model": "deepseek-v4.1-flash",
                "TtlDays": 7 },                                // 1–30, clamped
   "Updates": { "AutoCheck": false, "LastChecked": 0 },        // auto-check default off
-  "Protection": { "ExtraPaths": [] }                          // ≤64 absolute paths, ≤1024 chars
+  "Protection": { "ExtraPaths": [] },                         // ≤64 absolute paths, ≤1024 chars
+  "Witness": { "Enabled": false }                             // 2.0.2, default off
 }
 ```
 
@@ -41,6 +42,18 @@ status active; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-up
   the store root, the home directory itself), length ≤1024, ≤64 entries, deduped.
   Honored by disk protection reasons, sweep selection, the apply guard, and uninstall
   bundle/residue guards. Changing the list invalidates an open Sweep preview.
+- **Witness (2.0.2)**: `Witness.Enabled` defaults off. The Witness card's **Arm witness**
+  button starts the in-app sampler; **Pause witness** stops it while keeping existing
+  ledger files. While enabled and Curfew is open, the app runs one witness tick
+  immediately on Arm and then every 5 app ticks (15 s), writing the same bounded JSONL
+  ledger as `curfew witness` under `<store>/witness` (7-day retention, 8 MiB/day cap).
+  The rail status and Sessions/Memory panels refresh from the ledger after each sample.
+  Fixture/QA mode never samples or writes a ledger. The sampler does not run when the app
+  is closed; a separate `curfew witness` process is still needed for sampling while Curfew
+  is not open. The card shows the state chip (Not started / Armed · fresh sample / Stale),
+  `witness_rail_title` + sub-line, a saved On/Off note, the last sample note, and a help
+  line; the card sits below Protection and above About (page scrolls; 2.0.2 scrolled
+  capture `as-built-witness-card-2.0.2.png`).
 - **Reset settings to defaults** restores every field and states it keeps the Keychain
   API key unless cleared separately.
 

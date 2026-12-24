@@ -7,7 +7,7 @@
 # 2. assembles <out>/Curfew.app:
 #      Contents/MacOS/Curfew            (the built binary)
 #      Contents/Resources/Curfew.icns   (scripts/Curfew.icns)
-#      Contents/Info.plist              (scripts/Info.plist: dev.curfew.app, 2.0.1, 14.0)
+#      Contents/Info.plist              (scripts/Info.plist: dev.curfew.app, 2.0.2, 14.0)
 # 3. ad-hoc codesign (`codesign --force --deep --sign -`) and strict verify
 # 4. `--install` copies the bundle to ~/Applications/Curfew.app. It refuses to
 #    replace a bundle whose CFBundleIdentifier is not `dev.curfew.app`: the v1
@@ -24,7 +24,7 @@ cd "$REPO"
 
 BUNDLE_ID="dev.curfew.app"
 LEGACY_ID="dev.curfew.menubar"
-VERSION="2.0.1"
+VERSION="2.0.2"
 OUT="$REPO/build"
 DO_BUILD=1
 DO_INSTALL=0

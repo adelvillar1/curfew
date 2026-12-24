@@ -111,6 +111,7 @@ pub enum MsgKind {
     // Updates (M2-M4): GitHub-only check / download+verify / install+relaunch.
     SettingsCheckNow
     SettingsToggleAutoCheck
+    SettingsToggleWitness
     SettingsDownloadVerify
     SettingsInstallAsk
     SettingsInstallConfirm
@@ -444,6 +445,11 @@ pub struct State {
     want_cache_clear: bool = false
     qa_update_done: bool = false
     settings_focus: u64 = 0u64
+    // Witness sampler armed from Settings: samples every 5 ticks (15 s) while
+    // Curfew is open and not in fixture/QA mode; persisted in settings.Witness.
+    witness_ticks: u64 = 0u64
+    want_witness_sample: bool = false
+    witness_note: str = ""
     cur_version: str = ""
     cur_build: str = ""
 }
@@ -767,6 +773,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.focus_ticks = 0u64
                     s.want_scan = true
                     if s.refresh_ticks < 40u64 { s.refresh_ticks = s.refresh_ticks * 2u64 }
+                }
+            }
+            // Settings-armed witness sampler: every 5 ticks (15 s), independent
+            // of the scan auto-refresh pause. Fixture/QA never writes a ledger.
+            if s.settings.witness.enabled && !s.fixture && !s.qa_mode {
+                s.witness_ticks = s.witness_ticks + 1u64
+                if s.witness_ticks >= 5u64 {
+                    s.witness_ticks = 0u64
+                    s.want_witness_sample = true
                 }
             }
         }
@@ -1306,6 +1321,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SettingsReset => { settings_reset_now(mut s) }
         .SettingsCheckNow => { settings_check_now(mut s) }
         .SettingsToggleAutoCheck => { settings_toggle_auto_check(mut s) }
+        .SettingsToggleWitness => { settings_toggle_witness(mut s) }
         .SettingsDownloadVerify => { settings_download_verify_ask(mut s) }
         .SettingsInstallAsk => { settings_install_ask(mut s) }
         .SettingsInstallConfirm => { settings_install_confirm(mut s) }

@@ -1,8 +1,8 @@
-/// M4 Settings view and update modal overlay.
+/// M4 Settings view, 2.0.2 Witness card and update modal overlay.
 ///
-/// One scrolling page with six section cards (Appearance, Background refresh,
-/// AI alternatives, Updates, Protection, About), matching the approved mockup
-/// (`docs/plans/mockups/2026-12-24-settings-and-updates/`). Every control is a
+/// One scrolling page with seven section cards (Appearance, Background refresh,
+/// AI alternatives, Updates, Protection, Witness, About), matching the approved
+/// mockup (`docs/plans/mockups/2026-12-24-settings-and-updates/`). Every control is a
 /// message; persistence and host operations happen between turns in
 /// `load.blood`/`settings.blood`. The API key is shown only in a fixed mask
 /// (12 dots) while typing or when Show is toggled; a saved key is never
@@ -290,6 +290,28 @@ pub fn view_settings(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, 
         set_line(mut v, p, "prot_builtin", "Built-in protections: ~/.hermes, Curfew store, /System, /usr, app bundles, .git, current session cwd, live write-held paths, remote-access config. Changing this list invalidates an open Sweep preview.", p.muted, chars)
     }
     v.spacer("g5", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- Witness (2.0.2): arm/pause the in-app sampler from Settings
+    v.col("witness", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        set_title_row(mut v, p, "WITNESS", "Optional local sampler: process ancestry, orphan candidates and top-12 app/process memory every 15 s while Curfew is open. No root, no network.")
+        v.row("wit_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Witness sampler", "Samples run every 15 s; one sample is taken immediately when armed")
+            v.space()
+            btn(mut v, "wit_btn", p, if s.settings.witness.enabled { "Pause witness" } else { "Arm witness" }, s.settings.witness.enabled, true, msg0(.SettingsToggleWitness))
+        }
+        v.row("wit_stat_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let wcol = witness_dot_color(p, s.witness.clone())
+            chip(mut v, "wit_chip", 10.5, p, if s.witness.state == "fresh".clone() { "Armed · fresh sample" } else if s.witness.state == "stale".clone() { "Stale · last sample is cold" } else { "Not started" }, wcol)
+            v.text("wit_title", witness_rail_title(s.witness.clone()), st(mut v, 12.0, ui.FACE_SEMIBOLD, p.ink2))
+            v.text("wit_sub", witness_rail_sub(s.witness.clone()), st(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+        }
+        v.text("wit_persist", if s.settings.witness.enabled { "Settings: witness sampling is On (saved). It runs only while Curfew is open." } else { "Settings: witness sampling is Off (saved). Existing samples remain on disk." }.clone(), sk.small_muted)
+        if s.witness_note.len() > 0u64 {
+            v.text("wit_note", ellip(s.witness_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, if s.witness_note.starts_with("Witness sample recorded".clone()) { p.sage } else { p.amber }))
+        }
+        set_line(mut v, p, "wit_help", "Writes the same bounded JSONL ledger as `curfew witness` under <store>/witness (7-day retention, 8 MiB/day cap). Feeds the Sessions ancestry events and Memory history/trends; no history exists until the first sample. Pausing stops new samples and keeps existing files.", p.muted, chars)
+    }
+    v.spacer("g6", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
     // ---- About
     let store_dir = settings_store_dir(s)

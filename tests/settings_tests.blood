@@ -21,6 +21,7 @@ test "settings: schema v1 defaults match current behaviour" {
     assert d.advisor.model == "deepseek-v4.1-flash" && d.advisor.ttl_days == 7u64
     assert !d.updates.auto_check && d.updates.last_checked == 0u64
     assert d.protection.extra_paths.len() == 0u64
+    assert !d.witness.enabled
     // the duplicated advisor defaults match the advisor package constants
     assert curfew.settings.ADVISOR_URL_DEFAULT == curfew.advise.ADV_URL_DEFAULT
     assert curfew.settings.ADVISOR_MODEL_DEFAULT == curfew.advise.ADV_MODEL_DEFAULT
@@ -32,6 +33,7 @@ test "settings: JSON round-trip is exact" {
     let text = curfew.settings.settings_encode(d.clone())
     assert text.contains("\"Version\":1")
     assert text.contains("\"Theme\":\"night\"")
+    assert text.contains("\"Witness\":{\"Enabled\":false}")
     assert curfew.settings.settings_parse(text.clone(), "/Users/owner".clone()).ok
     let back = curfew.settings.settings_parse(text, "/Users/owner".clone()).doc
     assert back == d
@@ -44,6 +46,7 @@ test "settings: validation clamps ranges and reports notes" {
         refresh: curfew.settings.RefreshSettings { auto: false, interval_secs: 5u64 },
         advisor: curfew.settings.AdvisorSettings { enabled: false, url: "ftp://x".clone(), model: "".clone(), ttl_days: 99u64 },
         protection: curfew.settings.ProtectionSettings { extra_paths: strs(["relative".clone(), "/Users/owner/Keep".clone(), "/Users/owner/Keep/".clone()]) },
+        witness: curfew.settings.WitnessSettings { enabled: true },
     }
     let v = curfew.settings.settings_validate(d, home.clone())
     assert v.doc.theme == "night"
@@ -53,6 +56,7 @@ test "settings: validation clamps ranges and reports notes" {
     assert v.doc.advisor.model == curfew.settings.ADVISOR_MODEL_DEFAULT
     assert v.doc.advisor.ttl_days == 30u64
     assert v.doc.protection.extra_paths.len() == 1u64 && v.doc.protection.extra_paths[0] == "/Users/owner/Keep"
+    assert v.doc.witness.enabled
     let joined = std.text.join(v.notes, " | ".clone())
     assert joined.contains("Theme") && joined.contains("clamped")
     assert joined.contains("advisor URL") && joined.contains("TTL") && joined.contains("ignored protected path")
@@ -76,6 +80,8 @@ test "settings: unsupported version, parse failure and unknown keys fall back sa
     let empty = curfew.settings.settings_parse("  ".clone(), home.clone())
     assert !empty.ok && empty.notes[0].contains("empty")
     // unknown keys are ignored; known partial keys keep their values and the rest default
+    let legacy = curfew.settings.settings_parse("{\"Version\":1,\"Theme\":\"paper\"}".clone(), "/Users/owner".clone())
+    assert legacy.ok && !legacy.doc.witness.enabled
     let partial = curfew.settings.settings_parse("{\"Theme\":\"paper\",\"Unknown\":123,\"Updates\":{\"AutoCheck\":true,\"Nope\":1}}".clone(), home)
     assert partial.ok
     assert partial.doc.theme == "paper" && partial.doc.updates.auto_check
@@ -231,6 +237,7 @@ test "settings: file save is atomic 0600 and round-trips inside a TempDir" {
             advisor: curfew.settings.AdvisorSettings { ttl_days: 10u64 },
             updates: curfew.settings.UpdateSettings { auto_check: true, last_checked: 1797940800u64 },
             protection: curfew.settings.ProtectionSettings { extra_paths: strs(["/Users/owner/Keep".clone()]) },
+            witness: curfew.settings.WitnessSettings { enabled: true },
         }
         assert curfew.settings.settings_save(store.clone(), d.clone())
         let path = curfew.settings.settings_path(store.clone())

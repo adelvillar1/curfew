@@ -72,6 +72,12 @@ pub struct ProtectionSettings {
 }
 
 @derive(Eq, std.Json)
+pub struct WitnessSettings {
+    @std.Json(rename: "Enabled")
+    enabled: bool = false
+}
+
+@derive(Eq, std.Json)
 pub struct SettingsDoc {
     @std.Json(rename: "Version")
     version: u64 = SETTINGS_VERSION
@@ -85,6 +91,8 @@ pub struct SettingsDoc {
     updates: UpdateSettings = UpdateSettings {}
     @std.Json(rename: "Protection")
     protection: ProtectionSettings = ProtectionSettings {}
+    @std.Json(rename: "Witness")
+    witness: WitnessSettings = WitnessSettings {}
 }
 
 /// Result of validation: the clamped document plus human notes about every
@@ -119,6 +127,7 @@ pub fn settings_default() -> SettingsDoc {
         },
         updates: UpdateSettings { auto_check: false, last_checked: 0u64 },
         protection: ProtectionSettings { extra_paths: Vec.new<str>() },
+        witness: WitnessSettings { enabled: false },
     }
 }
 
@@ -294,6 +303,7 @@ pub fn settings_validate(doc: SettingsDoc, home: str) -> SettingsValid {
         advisor: AdvisorSettings { enabled: doc.advisor.enabled, url, model, ttl_days: ttl },
         updates: UpdateSettings { auto_check: doc.updates.auto_check, last_checked: doc.updates.last_checked },
         protection: ProtectionSettings { extra_paths: validated.0.clone() },
+        witness: WitnessSettings { enabled: doc.witness.enabled },
     }
     out
 }

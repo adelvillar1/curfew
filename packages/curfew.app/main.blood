@@ -122,6 +122,37 @@ fn load_store(mut s: State) needs { std.sys.Fs } {
     s.store_loaded = true
 }
 
+/// One in-app witness tick when armed in Settings (every 5 app ticks = 15 s;
+/// first tick immediately on Arm). Writes the same bounded JSONL ledger as
+/// `curfew witness`; fixture/QA mode is refused by the caller and here.
+fn do_witness_sample(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    s.want_witness_sample = false
+    if s.qa_mode || s.fixture { return }
+    let root = if s.store_override.len() > 0u64 { s.store_override.clone() }
+        else if s.store.root.len() > 0u64 { s.store.root.clone() }
+        else if s.app_home.len() > 0u64 { curfew.exec.store_of_home(s.app_home.clone()).root }
+        else { "".clone() }
+    if root.len() == 0u64 {
+        s.witness_note = "Witness cannot sample: store path unavailable".clone()
+        return
+    }
+    s.witness_dir = curfew.witness.witness_dir(root)
+    let now = curfew.witness.now_secs()
+    let o = curfew.witness.run_once_at(s.witness_dir.clone(), now, s.app_home.clone())
+    if o.err.len() > 0u64 {
+        s.witness_note = "Witness sample failed: ${o.err}".clone()
+    } else if o.capped {
+        s.witness_note = "Witness sample capped (daily cap reached)".clone()
+    } else if o.mem_err.len() > 0u64 {
+        s.witness_note = "Witness sampled ancestry; memory record failed: ${o.mem_err}".clone()
+    } else {
+        s.witness_note = "Witness sample recorded".clone()
+    }
+    let wl = curfew.witness.read_ledger(s.witness_dir.clone())
+    s.witness = curfew.witness.status(wl.clone(), now)
+    s.witness_events = curfew.witness.events(wl)
+}
+
 /// Build the exact preview plan for the current selection. Fixture plans are previews
 /// (fixture pids are not live), mirroring the CLI; CURFEW_QA_LIVE_REAP opts into live
 /// reap identity capture for a QA fixture whose pid is a real spawned test process.
@@ -447,6 +478,10 @@ fn drive(mut s: State) -> bool needs {
         if s.want_advice_load { did = true; do_advice(mut s) }
         if s.want_settings_save { did = true; settings_save_now(mut s) }
         if s.want_key_save || s.want_key_clear || s.want_adv_refresh || s.want_cache_clear { did = true; do_settings_ops(mut s) }
+        if s.want_witness_sample {
+            if !s.fixture && !s.qa_mode { did = true; do_witness_sample(mut s) }
+            else { s.want_witness_sample = false }
+        }
         if s.want_update_check { did = true; do_update_check(mut s) }
         if s.want_update_download { did = true; do_update_download(mut s) }
         if s.want_update_preview { did = true; do_update_preview(mut s) }
