@@ -1,33 +1,71 @@
 # Curfew
 
-Curfew is a macOS (arm64, macOS 14+) observatory and limited cleaner for what coding-agent
-sessions leave behind: orphan/leftover processes, listening ports and launchd jobs, disk
-residue (caches, build artifacts, worktrees, session stores), installed apps with their
-last-used date and residue, **startup items (launch agents, daemons, login items)**, **MCP
-servers together with which harnesses use them**, **memory pressure and runaway apps** (with
-a graceful restart of a running app or a user launchd service, and an explicit on-demand AI
-alternatives advisor), and a rolling witness ledger of agent session activity.
+**Control your unruly mac.**
 
-It has a native window app (`Curfew.app`, **10 views**: Overview, Processes, Memory, Ports,
-Disk, Sessions, Startup, MCP, Apps, Sweep) and a CLI (`curfew`) with JSON output and stable
-exit codes. Every verdict, eligibility, attribution, source, memory flag and warning comes
-from code rules; nothing is guessed and no action runs without an explicit preview and
-confirmation. **One path talks to the network:** the explicit `curfew advise <app>` (or the
-Memory inspector's button), which sends a redacted payload to the owner's configured
-provider and returns advisory suggestions only — it can never install, change settings or
-authorize a restart. `~/.hermes/**` runtime and cache are protected and never counted or
-swept. Curfew never runs as root.
+Curfew is a native macOS (arm64, macOS 14+) system observatory and safe cleaner for what
+coding-agent sessions, background services and runaway apps leave behind. Version 2 is a
+**clean-slate Blood 0.0.19 rewrite** — one native window app (`Curfew.app`, 10 views) and one
+CLI (`curfew`) with JSON output and stable exit codes, no Swift/AppKit, no root, no network at
+build or run time.
 
-The memory relief work (Memory view, restart app/service, AI alternatives advisor) is built
-and documented in `docs/features/memory-restart-advisor.md`; its plan and Evidence are in
-`docs/plans/2026-12-23-memory-relief.md`.
+It covers:
 
-See `TECHNICAL-DOCUMENTATION.md` for the design, `docs/features/agent-residue.md`,
-`docs/features/startup-mcp.md` and `docs/features/memory-restart-advisor.md` for the
-feature pages, `docs/plans/2026-12-22-curfew-rewrite.md`,
-`docs/plans/2026-12-23-startup-mcp-visibility.md` and
-`docs/plans/2026-12-23-memory-relief.md` for the plans and recorded evidence, and
-`docs/known-issues.md` for open defects and limitations.
+- **Agent residue** — orphan/leftover processes, listening ports, launchd jobs, disk residue
+  (caches, build artifacts, worktrees, session stores) and installed apps with last-used date,
+  residue and uninstall.
+- **Startup visibility** — user LaunchAgents, `/Library` agents/daemons, login items,
+  unregistered loaded labels and Apple hidden jobs, with rules-only verdicts (`Protected`,
+  `Retired app`, `Restart loop`, `Orphaned`, `Admin required`, `Disabled`, `App-managed`,
+  `Normal`) and reversible user-domain actions.
+- **MCP servers** — running MCP processes plus which harnesses use them (Hermes, Codex,
+  Claude, OpenCode, ZCode, omp, DSH where readable), shared-server grouping, review queue,
+  and quarantined uninstall/restore with config backups.
+- **Memory relief** — pressure state with rule reasons, app/process/service memory snapshot,
+  memory atlas, 24 h witness history and growth flags, graceful restart of an app or user
+  launchd service (**no force-kill/SIGKILL**), and an explicit on-demand **AI alternatives
+  advisor** (redacted payload, cached, advisory-only — it can never install or authorize a
+  restart).
+- **Witness ledger** — rolling ancestry and memory samples for causal attribution.
+
+The native window has **10 views**: Overview, Processes, **Memory**, Ports, Disk, Sessions,
+**Startup**, **MCP**, Apps, Sweep. Every verdict, eligibility, attribution, source, memory
+flag and warning comes from code rules; nothing is guessed and no action runs without an
+explicit preview and confirmation. The **only network path** is the explicit
+`curfew advise <app>` / Memory inspector button: it sends a redacted payload to the owner's
+configured provider and returns advisory suggestions only. `~/.hermes/**` runtime and cache
+are protected and never counted or swept. Curfew never runs as root.
+
+### What's new in v2 (Blood-based rewrite)
+
+- Rebuilt from scratch in **Blood 0.0.19** (`~/.blood/bin/blood`), replacing the v1 SwiftUI
+  menubar app (kept as `~/Applications/Curfew-legacy-0.2.1.app`; the v2 bundle is
+  `~/Applications/Curfew.app`, `dev.curfew.app` 2.0.0).
+- **10-view native observatory** with drill-down inspectors, Startup/MCP inventories, Memory
+  view, restart previews and the AI alternatives card.
+- **Safe actions everywhere:** dry-run default, preview + confirm, journal intent→outcome,
+  quarantine/restore, no deletion, no root, Hermes/Curfew self protection, graceful restart
+  only.
+- **Tested and audited:** **253 tests**, 9 action goldens, property/lifecycle models, 66-capture
+  visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
+  with C0–C12 PASS, KI ledger **125 rows (41 fixed, 5 verified, 62 accepted, 17 table-only,
+  0 open)**.
+- Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
+  lights; KI-125 fixed in M5e).
+
+### Screens
+
+| Memory | Startup | MCP |
+| --- | --- | --- |
+| <img src="docs/plans/mockups/2026-12-23-memory-relief/memory-night.png" width="260" alt="Memory view"> | <img src="docs/plans/mockups/2026-12-23-memory-relief/startup-night.png" width="260" alt="Startup view"> | <img src="docs/plans/mockups/2026-12-23-memory-relief/mcp-night.png" width="260" alt="MCP view"> |
+
+The memory relief work (Memory view, restart app/service, AI alternatives advisor) is
+documented in `docs/features/memory-restart-advisor.md`; its plan and Evidence are in
+`docs/plans/2026-12-23-memory-relief.md`. Startup/MCP are in `docs/features/startup-mcp.md`
+and `docs/plans/2026-12-23-startup-mcp-visibility.md`; the Blood rewrite is in
+`docs/plans/2026-12-22-curfew-rewrite.md`.
+
+See `TECHNICAL-DOCUMENTATION.md` for the design, `docs/features/agent-residue.md` for the
+residue model, and `docs/known-issues.md` for accepted limitations (0 open defects).
 
 ## Requirements
 
@@ -44,10 +82,10 @@ feature pages, `docs/plans/2026-12-22-curfew-rewrite.md`,
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (242 tests)
+# check + tests (253 tests)
 "$BLOOD" check
 "$BLOOD" test
-"$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journ)
+"$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
 "$BLOOD" test -k lifecycle                # pkg/verify sweep lifecycle model
 
 # CLI binary
@@ -75,9 +113,9 @@ bundle is moved aside to `build/Curfew-prev.app` instead of deleted. The earlier
 this machine was backed up (moved, not deleted) to
 `~/Applications/Curfew-legacy-0.2.1.app` and the v2 bundle occupies
 `~/Applications/Curfew.app` (KI-1). Options: `--out DIR`, `--no-build`, `--force`.
-The memory-relief build was packaged and installed this way on 2026-12-24
-(`dev.curfew.app` 2.0.0, ad-hoc signature verified; legacy backup untouched — plan
-Evidence M5d). `scripts/make-icon.py` regenerates `scripts/Curfew.icns`.
+The memory-relief build (M5e owner fix) was packaged and installed this way on 2026-12-24
+(`dev.curfew.app` 2.0.0 (`c6bbf0a`), ad-hoc signature verified; legacy backup untouched).
+`scripts/make-icon.py` regenerates `scripts/Curfew.icns`.
 
 ## CLI quick reference
 
@@ -290,11 +328,11 @@ packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, 
                          advise)
 packages/curfew.app      pkg/ui window, 10 views (incl. Memory), inspectors, Startup/MCP
                          modals, restart preview modal, AI alternatives card, QA overrides
-tests/                   26 *.blood files (24 *_tests.blood + helpers/package), 242 tests
+tests/                   27 *.blood files (25 *_tests.blood + helpers/package), 253 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
-                         startup_exec, startup_mcp_view, memory, memory_view, restart,
-                         advice, palette, action_golden, property, lifecycle, why, all,
-                         sanitize, witness, golden) + cli_failure_e2e.py,
+                         startup_exec, startup_mcp_view, memory, memory_view, tile_label,
+                         restart, advice, palette, action_golden, property, lifecycle, why,
+                         all, sanitize, witness, golden) + cli_failure_e2e.py,
                          advice_cli_e2e.py
 fixtures/                corpora + golden JSON contracts (scan, why, all, apps, startup,
                          mcp, action docs, memory + memory history, advice stub/responses
@@ -368,9 +406,10 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-startup-mcp-visibility.md` — Startup/MCP plan with Evidence
   (N0–N4, N5a) and the recorded model-fit review.
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
-  AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5d: reviewer
-  SHIP, 40/40 views + 26/26 controls audited, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (rows through KI-125; fixed and accepted rows kept).
+  AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
+  SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
+- `docs/known-issues.md` — KI ledger (125 rows through KI-125; 41 fixed, 5 verified,
+  62 accepted, 17 table-only, 0 open).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.
 
@@ -407,7 +446,10 @@ were vision-read; the **final M5 matrix** (`m5/`, 40 views + 26 state/modal cont
 recaptured after the M5c polish (whole-word treemap labels; Memory inspector/advice card
 above the fold) and the fresh reviewer audited it clean — 40/40 views + 26/26 controls all
 PASS (Phase 1/1b/2, 2026-12-24; every documented residual matched its KI row) — recorded
-under `Evidence — M5c` / `Evidence — M5d` in `docs/plans/2026-12-23-memory-relief.md`.
+under `Evidence — M5c` / `Evidence — M5d` in `docs/plans/2026-12-23-memory-relief.md`. M5e
+then fixed the rail/traffic-light clearance (KI-125), changed the subtitle to
+`control your unruly mac`, and recaptured the same 66 paths (11:41–11:54 CST; targeted crop
+read); the reviewer audit above was on the M5c build.
 
 ## License
 

@@ -9,7 +9,7 @@ $ ~/.blood/bin/blood --version
 blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)
 
 $ ~/.blood/bin/blood test
-ok listed=0 picked=242 executed=172 passed=242 failed=0 skipped=0 refused=0 cached=70
+ok listed=0 picked=253 executed=176 passed=253 failed=0 skipped=0 refused=0 cached=77
 ```
 
 Plan Evidence records the full command log per milestone (M0–M5b2a; N0–N4, N5a for Startup/MCP; M0–M4 for memory relief). The installed app (`~/Applications/Curfew.app`, `dev.curfew.app`, 2.0.0) and the last real scan were captured on 2026-12-23. Real-machine **sweep/reap/uninstall/restore, startup/MCP actions, a restart of a real app or user service, and a call to the owner's paid advisor provider have not been run as product evidence**: those paths are verified against fixture corpora, TempDir stores, injected simulators, one TempDir dummy-app restart and a localhost stub (KI-25, KI-33, KI-31).
