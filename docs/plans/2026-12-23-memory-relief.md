@@ -410,3 +410,79 @@ Date: 2026-12-23 (CST). Scope: **M3 only** — restart app/service execution in 
 **Ledger recount** (`docs/known-issues.md`, updated in this pass): **117 rows (KI-1..KI-117) — 40 fixed, 4 verified/resolved, 56 listed accepted/documented, 17 table-only (KI-68..KI-84), 0 open** (40 + 4 + 56 + 17 = 117; the section header that still said "46 listed" was stale since M1 and now says 56/73).
 
 **Remaining for M4/M5** (not started): M4 `curfew.advise` + alternatives card (provider client, redaction, schema, cache, errors, stub-server tests), M5 docs (DESIGN/FUNCTIONAL/TECHNICAL/feature/README), CLI goldens/docs, reviewer SHIP, package/install, 40/40 vision read of the non-Memory cells, mockup PNG recapture, memory plan completion (status stays `active`).
+
+## Evidence — M4
+
+Date: 2026-12-23 (CST 18:57–19:2x). Scope: **M4 only** — finish the AI alternatives advisor delivered in `2b61916` (`curfew.advise`, CLI `curfew advise`, Memory inspector card): commit the pending card-text/layout edits, rebuild, recapture the 13 M4 captures, read all 13 with vision (one call at a time), tests ×2, KIs. **Not in this pass:** M5 docs (DESIGN/FUNCTIONAL/TECHNICAL/feature/README), CLI goldens/docs, reviewer, package/install, 40/40 capture matrix, mockup PNG recapture, memory plan completion. Started from `2b61916` (uncommitted advisor/views4/tests edits); commits `bf21bb0` (card polish + tests) and the docs commit that follows this section. Plan stays `active`. **No live paid API call was made** in this pass — every advisor proof below used the localhost stub or the built-in QA fixture document.
+
+**Committed edits (`bf21bb0`, 4 files)**
+
+- `packages/curfew.advise/advisor.blood` — new constants `ADV_NOTE_SEES` (`sees only: app name, bundle id, version, arch, memory stats, app flags, top process names + RSS, RAM, macOS version, installed app names + bundle ids`) and `ADV_NOTE_NEVER` (`never: paths, usernames, hostname, command lines, environment, files, config or secrets`); kept terse so the card states the redaction in full without a mid-sentence cap. `ADV_NOTE_PAYLOAD`/`ADV_NOTE_PYTHON` unchanged for the CLI/doc.
+- `packages/curfew.app/views4.blood` — `advice_card`: the result/cached alternatives render before the error branch (error/`unavailable` card is its own branch with headline, model, reason ≤4 wrapped lines, `nf` line `Nothing was fabricated: …`), and the two redaction lines + `nof` = `advisory only — no install, no settings change, no restart; rules stay authoritative.` render after the block, matching the mockup card order. Known limits replaced by the two-line copy (no mid-sentence ellipsis).
+- `tests/advice_tests.blood` — asserts `ADV_NOTE_SEES` starts `sees only: app name, bundle id, version`, contains `installed app names + bundle ids`, `ADV_NOTE_NEVER` starts `never: paths, usernames, hostname`, both length-capped (≤160 / ≤120); source-safety assertion updated to the new `nof` copy.
+- `tests/memory_view_tests.blood` — source-safety copy assertion updated to `advisory only — no install, no settings change, no restart`.
+
+**Checks, builds, tests** (final tree, after the commit)
+
+- `~/.blood/bin/blood check` → `ok: check` (before the commit and again after the last edit).
+- `~/.blood/bin/blood test` **×2** → both `ok listed=0 picked=238 executed=168 passed=238 failed=0 skipped=0 refused=0 cached=70`. Baseline at `2b61916` was 238 (the pending edits added assertions inside existing tests, no new test names).
+- `~/.blood/bin/blood test -k advice` → `ok listed=0 picked=9 executed=7 passed=9 failed=0 skipped=0 refused=0 cached=2`.
+- `~/.blood/bin/blood build curfew.main -o build/curfew` → `ok: built curfew.main -> build/curfew`; `~/.blood/bin/blood build curfew.app.main -o build/curfew-ui` → `ok: built curfew.app.main -> build/curfew-ui` (both rebuilt from the committed tree before the captures).
+
+**CLI e2e (`python3 tests/advice_cli_e2e.py`, localhost stub only, TempDir `--store`, `HOME` emptied for the no-key case): 28/28 checks passed, exit 0**
+
+- Fresh answer: exit 0, doc keys exactly `App, BundleID, GeneratedAt, Model, Cached, Alternatives, Note, Error`, 3 alternatives, `Cached:false`, `Error:""`, `model=deepseek-v4.1-flash`; chips `[('Safari','installed',True,0.55), ('Orion','third_party',False,0.35), ('LibreWolf','third_party',False,0.3)]`.
+- Redaction: stub received the key only in `Authorization: Bearer` (from the child's environment, `key_in_body=false`); request body contains no `/Users`, no `/Applications`, no key, no `--` command token; body carries `"model":"deepseek-v4.1-flash"` and the `STRICT JSON ONLY` system prompt.
+- Secret hygiene: `KEY not in stdout and KEY not in stderr`; cache file (`<store>/advice/<sha256>.json`, 69-char name) contains no key and no `Bearer`; the whole scratch tree walked → `key absent from every scratch file`; real store checked → `real store has no advice dir`.
+- Cache: fresh run wrote exactly one cache file; second run with the stub killed → exit 0, `Cached:true`, same `GeneratedAt`, no second request file, note says cached; `--refresh` → exit 0, `Cached:false`, new request captured.
+- Exit codes / states: no key → exit **5** `unavailable:no-api-key`, no cache dir; offline (`127.0.0.1:1`) → exit **5** `unavailable:offline`; HTTP 500 stub → exit **5** `unavailable:http-500`; malformed reply → exit **5** `error:bad-shape`, `Alternatives: []`; unknown app → exit **2** `not a running app`; usage (`advise` with no app, extra arg, `--refresh` on `memory`, `advise --yes`) → exit **4** ×4; `--help` → exit 0 and lists `curfew advise <app> [--json] [--refresh] [--store DIR]`; bundle-id target resolves → exit 0.
+- Human output: `AI suggestion · advisory, not a benchmark` present, `no install action` present, no key, no `brew`.
+
+**Captures (`capture_m4.py --force`, `scratch/m4/`, provenance `provenance.json`)**
+
+- 13 PNG + 13 `-s.png` + 13 `.log`, QA env: `CURFEW_FIXTURES`, `CURFEW_MEMORY_FIXTURES`, `CURFEW_ADVICE_FIXTURES=<nonexistent>` (built-in deterministic fixture doc), `CURFEW_STORE=<TempDir>`, `CURFEW_QA_MCP_HOME=<seeded TempDir>`, `CURFEW_QA_ADVICE=fixture|cached|none|error|loading|""`, `CURFEW_QA_MEM_APP=0`. Every run printed `entries: 0` for the TempDir store and `real_store_equal: True` (real `~/Library/Application Support/Curfew/v2` listing identical before/after).
+- Tall windows are clamped by this display to `1280x1022`; the file names say `1280x1400` (same as M3, KI-109).
+- **Capture hiccup, fixed:** the first `--force` pass printed `could not create image from window` for one job and left `m4-advice-tall-night-1280x1400.png` stale (`18:41:19`, while its `-s.png` was fresh) although the script reported `ok` (it only checks existence). Re-ran `capture_m4.py --force --only tall-night` → `ok` at `19:01:30`; all 13 PNG now carry mtimes 18:58:35–19:01:30, i.e. after the commit.
+- Extra probe (scratch only, not in the repo): `scratch/m4/scroll_probe.py` relaunches the tall-night job, posts synthetic scroll-wheel events over the content column, and screencaptures the scrolled window → `m4-advice-scrolled-night-1280x1022.png` (store TempDir entries 0, `real_store_equal True`). It is the only capture that shows the bottom of the suggestions card.
+
+**Vision reads — all 13, sequential (one call per image, no timeouts, nothing unread)**
+
+| capture | verdict |
+| --- | --- |
+| `m4-memory-night-1280x880` | Clean. 10 nav items, Memory 3rd selected (`54% free`); inspector `Inspect in Processes` + blue `Restart Aurora…` intact; card `Better-citizen alternatives` / `↻ Regenerate` / `AI suggestion · advisory, not a benchmark` / green-dot `Generated on request` / `generated 00:58:23 · fresh` / `model deepseek-v4.1-flash`; Safari `System` 55%, Orion `Not installed`; bottom cut by the viewport after Orion's tradeoff (scrollable, see KI-118). |
+| `m4-memory-paper-1280x880` | Clean. Same card, `generated 00:58:49 · fresh`; paper contrast legible (muted metadata thin but readable); Hermes bundle id middle-elided as before (KI-15 family). |
+| `m4-memory-night-1024x768` | Clean reflow: single stacked column, no horizontal overflow, nothing past a panel edge, no mid-word clipping; inspector/alternatives card below the fold (KI-62/KI-109 family). |
+| `m4-memory-paper-1024x768` | Same as night 1024; no low-contrast illegible text; inspector below the fold. |
+| `m4-advice-cached-night-1280x880` | Clean. Headline `Cached answer — not a fresh call`, provenance `generated 19:59:14 · cached`, model line; card cut by the viewport after Orion's tradeoff. |
+| `m4-advice-cached-paper-1280x880` | Clean. Same cached headline/provenance; no overlap; Orion's second tradeoff line is sliced by the viewport edge (scrollable). |
+| `m4-advice-loading-night-1280x880` | Clean and honest. Button dimmed to `Asking…`, blue-dot `Asking the configured model…`, note `one bounded request to your configured provider (20 s cap); nothing else in Curfew talks to the network`, both redaction lines and the `advisory only …` line fully visible; **no fabricated alternatives**; card not clipped. |
+| `m4-advice-idle-night-1280x880` | Clean. Button `Suggest alternatives` (no arrow), `Generated on request: press Suggest alternatives.` + `Nothing is sent until you ask.`, full `sees only:` and `never:` lines and `advisory only — no install, no settings change, no restart; rules stay authoritative.`; no suggestion rows; card fully visible, `Processes` follows below. |
+| `m4-advice-unavailable-night-1280x880` | Clean. Red-dot `Advisor unavailable`, `model deepseek-v4.1-flash`, reason `unavailable: no API key — set OPENCODE_GO_API_KEY in the environment or ~/.hermes/.env, then press Regenerate.`, `Nothing was sent and no alternative was fabricated`, `Nothing was fabricated: …` line, then both redaction lines; no alternative rows; card bottom below the viewport. |
+| `m4-advice-unavailable-paper-1280x880` | Clean. Same content in paper; reason wraps fully; `never:` line starts and is cut by the viewport (not clipped mid-word). |
+| `m4-advice-error-night-1280x880` | Clean. Red-dot `Advisor reply rejected`, model line, reason `the model reply was not strict JSON of the expected shape, so the whole reply was rejected; nothing was fabricated`, the `Nothing was fabricated: …` line, **then** both redaction lines (`sees only: …` / `never: paths, usernames, hostname, command lines, environment, files, config or secrets`) — confirming the new error-then-redaction order. |
+| `m4-advice-tall-night-1280x1400` | Clean. Card header through all three alternatives (Safari/System 55%, Orion/Not installed 35%, LibreWolf/Not installed 30%), `generated 01:01:18 · fresh`; bottom cut by the 1022-px clamp mid-`sees only:` (KI-118). |
+| `m4-advice-tall-paper-1280x1400` | Clean. Same three alternatives, `generated 01:00:56 · fresh`, `sees only:` first 3 lines visible; muted copy faint but readable; bottom cut by the clamp. |
+
+- Extra reads (scratch): `m4-advice-scrolled-night-1280x1022.png` (synthetic scroll) shows the **card bottom fully visible** and the complete note block verbatim: `sees only: app name, bundle id, version, arch, memory stats, app flags, top process names + RSS, RAM, macOS version, installed app names + bundle ids` / `never: paths, usernames, hostname, command lines, environment, files, config or secrets` / `advisory only — no install, no settings change, no restart; rules stay authoritative.` No overlap, no mid-line clipping. Two pixel-coordinate crops (captures are 2×: 2560×2044) confirmed the confidences are 55% / 35% / 30% and that no line is clipped mid-glyph.
+- No capture shows an `Installed` chip (the fixture's installed alternative is Safari, rendered as `System`); recorded as KI-120.
+- No install button, `adv_install`, brew, or restart coupling appears in any state; the card never replaces the `Restart Aurora…` action.
+
+**Decisions / deviations for Steward**
+
+- **Provenance and model are two card lines** (`generated HH:MM:SS · fresh|cached` then `model <id>`) rather than one — carried from `2b61916`, unchanged here.
+- **Final card copy**: redaction is stated as two explicit lines (`ADV_NOTE_SEES` / `ADV_NOTE_NEVER`) after the suggestions, plus `advisory only — no install, no settings change, no restart; rules stay authoritative.` The earlier single capped payload note (`ADV_NOTE_PAYLOAD` wrapped to 3 lines) was replaced; `ADV_NOTE_PAYLOAD` still exists for the CLI/doc.
+- **Error-card order** is error block (headline, model, reason, `Nothing was fabricated`) and then the redaction lines; result/cached is alternatives and then the redaction lines.
+- **Button labels** by state: `Suggest alternatives` (idle), `Asking…` (loading, disabled), `↻ Regenerate` (result/cached/error/unavailable) — `advisor.blood` `advise_view_button`.
+- **Scope**: no new features, no M5 docs, no README/goldens, no install; plan status stays `active`.
+
+**Known issues filed (all Low, accepted, none fixed here)**
+
+- **KI-118** at 1280×880 and at the 1280×1022 clamp the advice card is cut by the viewport bottom after the first alternatives; the `sees only:`/`never:`/`advisory only` lines and the card bottom are only reachable by scrolling (content panel scrolls, `v.scroll("content")`). At 1024×768 the whole inspector is below the fold. No horizontal clipping.
+- **KI-119** the committed 13-capture set cannot show the bottom of the suggestions card in any state; the proof that the full redaction block renders inside the card comes from a separate scratch scroll probe (`scroll_probe.py`), not from `capture_m4.py`.
+- **KI-120** no capture exercises the `Installed` chip: the fixture's installed-adjacent alternative (Safari) is derived as `System`, so only `System` and `Not installed` chips are visually verified (CLI e2e covers `installed`/`third_party` kinds).
+- **KI-121** the provider transport depends on `/usr/bin/python3` (a bounded stdlib-urllib child, `ADV_NOTE_PYTHON`); on a macOS host without Command Line Tools the advisor degrades to `unavailable` rather than speaking HTTP natively.
+- **KI-122** advisor cache bucket granularity: the key uses a 256 MiB summed-RSS bucket and a 4-process-count bucket plus app/bundle/version/model, so a small memory change re-uses the entry and a bucket crossing re-asks; TTL 7 days.
+
+**Ledger recount** (`docs/known-issues.md`, updated in this pass): **122 rows (KI-1..KI-122) — 40 fixed, 4 verified/resolved, 61 listed accepted/documented, 17 table-only (KI-68..KI-84), 0 open** (40 + 4 + 61 + 17 = 122).
+
+**Remaining for M5** (not started): DESIGN/FUNCTIONAL/TECHNICAL/feature/README docs, `curfew advise` goldens/help docs, 40/40 capture matrix + mockup PNG recapture, reviewer SHIP, package/install to `~/Applications/Curfew.app`, ledger final pass, memory plan completion.
