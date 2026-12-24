@@ -58,6 +58,12 @@ test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wir
         assert st.contains("s.selected_app = row") && !st.contains("s.report.apps[ai[s.selected_app]]")
         let v2u = uw_read("packages/curfew.app/views2.blood".clone())?
         assert v2u.contains("msg(.OpenUninstall, i)") && v2u.contains("msg(.OpenUninstall, sel)")
+        // App icon must use the same crescent geometry as the in-app rail mark (KI-133).
+        let wdg = uw_read("packages/curfew.app/widgets.blood".clone())?
+        let mk = uw_read("scripts/make-icon.py".clone())?
+        assert wdg.contains("fill_circle(mut c, 12.0, 13.5, 10.5") && mk.contains("C_ACCENT = (12.0, 13.5, 10.5)")
+        assert wdg.contains("fill_circle(mut c, 15.5, 11.0, 9.0") && mk.contains("C_CUT = (15.5, 11.0, 9.0)")
+        assert wdg.contains("fill_circle(mut c, 18.5, 6.0, 1.7") && mk.contains("C_STAR = (18.5, 6.0, 1.7)")
         assert st.contains("pub fn auto_refresh_paused(s: State) -> bool")
         assert st.contains("!auto_refresh_paused(s)")
         assert st.contains("s.view is .Sweep || s.view is .Disk")

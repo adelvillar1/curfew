@@ -242,8 +242,8 @@ packages/
 scripts/
   package-app.sh         build + assemble + ad-hoc sign + --install
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
-  Curfew.icns            generated 10-image icon set (51,151 B)
-  make-icon.py           reproducible icon generator
+  Curfew.icns            generated 10-image icon set (crescent + dot mark; 87,324 B)
+  make-icon.py           reproducible icon generator (same geometry as paint_logo)
 tests/                   30 files: 26 *_tests.blood modules + helpers.blood, package.blood,
                          advice_cli_e2e.py, cli_failure_e2e.py; 259 tests total (rules, disk,
                          apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
@@ -1031,7 +1031,7 @@ and read-only holders are advisory text in the note (KI-9).
 
 1. builds `curfew.app.main` to `build/curfew-ui` (skipped with `--no-build`);
 2. assembles `<out>/Curfew.app` = `Contents/MacOS/Curfew` + `Contents/Resources/Curfew.icns`
-   (`scripts/Curfew.icns`, 51,151 B) + `Contents/Info.plist` rendered from `scripts/Info.plist`
+   (`scripts/Curfew.icns`, 87,324 B; crescent + dot matching the in-app rail logo) + `Contents/Info.plist` rendered from `scripts/Info.plist`
    (`CFBundleIdentifier=dev.curfew.app`, `CFBundleShortVersionString=2.0.0`,
    `CFBundleVersion=<git short HEAD>`, `LSMinimumSystemVersion=14.0`, high-res);
 3. ad-hoc signs (`codesign --force --deep --sign -`) and strictly verifies; prints binary and

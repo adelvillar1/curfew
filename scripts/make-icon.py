@@ -1,8 +1,36 @@
 #!/usr/bin/env python3
-import os, struct, sys, zlib
+"""Generate the Curfew app icon from the same geometry as the in-app crescent mark.
+
+The in-app rail logo (`paint_logo` in packages/curfew.app/widgets.blood) is drawn on a
+26x26 canvas: accent circle (12, 13.5, r10.5), bg2 cutout circle (15.5, 11, r9.0),
+ink star dot (18.5, 6, r1.7). This script rasterises exactly that mark (night palette
+bg2 = 15,19,26; accent = 106,169,255; ink = 233,238,245) on a rounded-square tile so the
+Dock/Finder icon matches what the app shows in its own rail.
+
+Usage:
+  python3 scripts/make-icon.py [iconset_dir] [out.icns]
+  python3 scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns
+"""
+import os
+import struct
+import subprocess
+import sys
+import zlib
+
+BG = (15, 19, 26)          # night bg2 (rail behind the in-app mark)
+ACCENT = (106, 169, 255)   # night accent
+INK = (233, 238, 245)      # night ink (star)
+
+# In-app paint_logo geometry (26x26 canvas).
+CANVAS = 26.0
+C_ACCENT = (12.0, 13.5, 10.5)
+C_CUT = (15.5, 11.0, 9.0)
+C_STAR = (18.5, 6.0, 1.7)
+
 
 def chunk(tag, data):
     return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+
 
 def write_png(path, w, h, pixels):
     rows = []
@@ -18,60 +46,81 @@ def write_png(path, w, h, pixels):
     data += chunk(b'IEND', b'')
     open(path, 'wb').write(data)
 
-BG = (11, 14, 19)
-ACCENT = (106, 169, 255)
-AMBER = (242, 184, 92)
-SAGE = (95, 211, 160)
-RUST = (255, 123, 138)
-SLATE = (143, 163, 184)
-PANEL = (18, 24, 33)
 
-def rounded_inside(px, py, w, h, r):
-    cx = min(max(px, r), w - 1 - r)
-    cy = min(max(py, r), h - 1 - r)
+def rounded_inside(px, py, n, r):
+    cx = min(max(px, r), n - r)
+    cy = min(max(py, r), n - r)
     dx = px - cx
     dy = py - cy
     return dx * dx + dy * dy <= r * r + 0.5
 
+
+def in_circle(x, y, c):
+    dx = x - c[0]
+    dy = y - c[1]
+    return dx * dx + dy * dy <= c[2] * c[2]
+
+
+def logo_color(x, y):
+    """Color of the in-app mark at canvas coordinate (x, y), or None if empty.
+
+    Draw order matches paint_logo: accent circle, bg2 cutout, ink star. The star
+    circle is painted last and even where it pokes outside the accent circle (its
+    top-right edge) — clipping it by the accent radius would cut the dot in half.
+    """
+    col = None
+    if in_circle(x, y, C_ACCENT):
+        col = ACCENT
+    if in_circle(x, y, C_CUT):
+        col = BG
+    if in_circle(x, y, C_STAR):
+        col = INK
+    return col
+
+
 def make(path, n):
-    r = n * 0.22
-    pad = n * 0.16
-    gap = max(1.0, n * 0.025)
-    x0 = pad
-    y0 = pad
-    x1 = n - pad
-    y1 = n - pad
-    split = x0 + (x1 - x0) * 0.56
-    rsplit = y0 + (y1 - y0) * 0.46
-    midx = split + gap
-    midy = rsplit + gap
-    sx = midx + (x1 - midx) * 0.48
+    # Supersample for clean anti-aliased edges (4x up to 128 px, 2x above).
+    ss = 4 if n <= 128 else 2
+    m = n * ss
+    r = n * 0.225
+    hi = []
+    scale = CANVAS / m
+    for yy in range(m):
+        cy = (yy + 0.5) * scale
+        for xx in range(m):
+            cx = (xx + 0.5) * scale
+            if not rounded_inside((xx + 0.5) / ss, (yy + 0.5) / ss, n, r):
+                hi.append((0, 0, 0, 0))
+                continue
+            col = logo_color(cx, cy)
+            if col is None:
+                col = BG
+            hi.append((col[0], col[1], col[2], 255))
     pixels = []
     for y in range(n):
         for x in range(n):
-            if not rounded_inside(x + 0.5, y + 0.5, n, n, r):
+            sr = sg = sb = sa = 0
+            for dy in range(ss):
+                row = (y * ss + dy) * m + x * ss
+                for dx in range(ss):
+                    p = hi[row + dx]
+                    # premultiplied accumulation of straight-alpha samples
+                    a = p[3]
+                    sr += p[0] * a
+                    sg += p[1] * a
+                    sb += p[2] * a
+                    sa += a
+            k = ss * ss
+            if sa == 0:
                 pixels.append((0, 0, 0, 0))
-                continue
-            col = BG
-            inside_pad = x0 <= x < x1 and y0 <= y < y1
-            if inside_pad:
-                if x < split and y < y1:
-                    col = ACCENT
-                elif x >= midx and y < rsplit:
-                    col = AMBER
-                elif x >= midx and y >= midy and x < sx:
-                    col = SAGE
-                elif x >= sx and y >= midy and x < x1:
-                    col = SLATE
-                elif x >= midx and y >= rsplit and y < midy:
-                    col = BG
-                else:
-                    col = RUST if x >= sx and y < rsplit else PANEL
-            pixels.append((col[0], col[1], col[2], 255))
+            else:
+                pixels.append((sr // sa, sg // sa, sb // sa, sa // k))
     write_png(path, n, n, pixels)
 
+
 if __name__ == '__main__':
-    outdir = sys.argv[1]
+    outdir = sys.argv[1] if len(sys.argv) > 1 else 'Curfew.iconset'
+    icns = sys.argv[2] if len(sys.argv) > 2 else (outdir[:-9] + '.icns' if outdir.endswith('.iconset') else None)
     os.makedirs(outdir, exist_ok=True)
     sizes = [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024]
     names = [
@@ -82,3 +131,6 @@ if __name__ == '__main__':
     for name, n in zip(names, sizes):
         make(os.path.join(outdir, name), n)
     print('wrote', len(names), 'icon files to', outdir)
+    if icns:
+        subprocess.run(['/usr/bin/iconutil', '-c', 'icns', outdir, '-o', icns], check=True)
+        print('wrote', icns)

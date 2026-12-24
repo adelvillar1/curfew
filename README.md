@@ -47,7 +47,7 @@ are protected and never counted or swept. Curfew never runs as root.
   only.
 - **Tested and audited:** **259 tests**, 9 action goldens, property/lifecycle models, 66-capture
   visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
-  with C0–C12 PASS, KI ledger **132 rows (48 fixed, 5 verified, 62 accepted, 17 table-only,
+  with C0–C12 PASS, KI ledger **133 rows (49 fixed, 5 verified, 62 accepted, 17 table-only,
   0 open)**.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
@@ -115,7 +115,8 @@ this machine was backed up (moved, not deleted) to
 `~/Applications/Curfew.app` (KI-1). Options: `--out DIR`, `--no-build`, `--force`.
 The memory-relief build (M5e owner fix) was packaged and installed this way on 2026-12-24
 (`dev.curfew.app` 2.0.0 (`c6bbf0a`), ad-hoc signature verified; legacy backup untouched).
-`scripts/make-icon.py` regenerates `scripts/Curfew.icns`.
+`scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns` regenerates `scripts/Curfew.icns`
+from the same crescent+dot geometry as the in-app rail logo (`paint_logo`).
 
 ## CLI quick reference
 
@@ -408,7 +409,7 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (132 rows through KI-132; 48 fixed, 5 verified,
+- `docs/known-issues.md` — KI ledger (133 rows through KI-133; 49 fixed, 5 verified,
   62 accepted, 17 table-only, 0 open).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.
