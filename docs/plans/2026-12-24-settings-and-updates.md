@@ -209,3 +209,11 @@ All commands run in `/Users/alejandrodelvillar/Projects/curfew` on 2026-12-24 (C
 - **Reviewer SHIP not recorded:** no reviewer profile run was available to Builder; plan remains `status: active`. Acceptance checkboxes C0–C10 are left for the reviewer/orchestrator; M0–M6 evidence above is the builder's proof.
 - **Test count:** 297 (was 259 at plan start), not 296: the KI-141 regression test was added after the M4/M5 counts.
 - **Build/machine facts:** screen height 1280×1024 clamps tall captures to 1280×1022; About card is verified by scroll capture (KI-136). `~/Applications/Curfew.app` is now 2.0.1 (`818ee9b`).
+
+## Evidence — version correction to 2.0.1 (orchestrator, 2026-12-24)
+
+Owner correction: “didn't I ask this to be 2.0.1”. Release version corrected from 2.1.0 to **2.0.1** everywhere: `curfew.updates.APP_VERSION`, `scripts/package-app.sh`, `scripts/make-dmg.sh`, tests/fixtures/goldens (`fixtures/updates/Curfew-2.0.1.dmg.bin`, `Curfew-2.0.1.dmg.sha256`, `release_2.0.1.json`), docs, mockup HTML, and `docs/releases/v2.0.1.md` (renamed from `v2.1.0.md`). Superseded `v2.1.0` local tag and draft releases will be deleted; `v2.0.1` tag points at the version-bump commit `a66d8d9`.
+
+Rebuilt at `a66d8d9`: `Curfew-2.0.1.dmg` **2,939,508 B**, sha256 **`41eb84b82d9810a52665f3d04d78502359c03295169d69d868f4e890ab2b34b2`**; `Curfew-2.0.1.dmg.sha256` 83 B; app `dev.curfew.app 2.0.1 (a66d8d9)`, binary sha256 `520675443b24e758b35ac6dfe8fb3f097c9feded12c537578e86eaf5006d2f4a`, icon `a13dbd06…f5ec92886`; `codesign --verify --deep --strict` OK (ad-hoc). `blood check` ok; `blood test` 297/297.
+
+The M6 Evidence above records the superseded 2.1.0 draft build (`818ee9b`, sha `cb1d69f1…50a8bce`); it is retained as history. Current artifacts are the `a66d8d9` 2.0.1 build.
