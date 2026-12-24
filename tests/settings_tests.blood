@@ -1,0 +1,263 @@
+/// Settings schema v1, validation/clamp, effective advisor precedence, extra
+/// protected path rules, keyring injection, and the atomic settings file.
+/// Every file test runs in a TempDir and every key test uses the fake keyring.
+namespace curfew.tests
+
+fn st_mode(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/stat".clone())
+    std.sys.arg(mut cmd, "-f".clone())
+    std.sys.arg(mut cmd, "%Lp".clone())
+    std.sys.arg(mut cmd, path.clone())
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "".clone() }
+    out.stdout.trim().clone()
+}
+
+test "settings: schema v1 defaults match current behaviour" {
+    let d = curfew.settings.settings_default()
+    assert d.version == 1u64
+    assert d.theme == "night"
+    assert d.refresh.auto && d.refresh.interval_secs == 30u64
+    assert d.advisor.enabled && d.advisor.url == curfew.settings.ADVISOR_URL_DEFAULT
+    assert d.advisor.model == "deepseek-v4.1-flash" && d.advisor.ttl_days == 7u64
+    assert !d.updates.auto_check && d.updates.last_checked == 0u64
+    assert d.protection.extra_paths.len() == 0u64
+    // the duplicated advisor defaults match the advisor package constants
+    assert curfew.settings.ADVISOR_URL_DEFAULT == curfew.advise.ADV_URL_DEFAULT
+    assert curfew.settings.ADVISOR_MODEL_DEFAULT == curfew.advise.ADV_MODEL_DEFAULT
+    assert curfew.settings.KEY_ENV_NAME == curfew.advise.ADV_KEY_ENV
+}
+
+test "settings: JSON round-trip is exact" {
+    let d = curfew.settings.settings_default()
+    let text = curfew.settings.settings_encode(d.clone())
+    assert text.contains("\"Version\":1")
+    assert text.contains("\"Theme\":\"night\"")
+    assert curfew.settings.settings_parse(text.clone(), "/Users/owner".clone()).ok
+    let back = curfew.settings.settings_parse(text, "/Users/owner".clone()).doc
+    assert back == d
+}
+
+test "settings: validation clamps ranges and reports notes" {
+    let home = "/Users/owner".clone()
+    let d = curfew.settings.SettingsDoc {
+        theme: "sepia".clone(),
+        refresh: curfew.settings.RefreshSettings { auto: false, interval_secs: 5u64 },
+        advisor: curfew.settings.AdvisorSettings { enabled: false, url: "ftp://x".clone(), model: "".clone(), ttl_days: 99u64 },
+        protection: curfew.settings.ProtectionSettings { extra_paths: strs(["relative".clone(), "/Users/owner/Keep".clone(), "/Users/owner/Keep/".clone()]) },
+    }
+    let v = curfew.settings.settings_validate(d, home.clone())
+    assert v.doc.theme == "night"
+    assert !v.doc.refresh.auto && v.doc.refresh.interval_secs == 15u64
+    assert !v.doc.advisor.enabled
+    assert v.doc.advisor.url == curfew.settings.ADVISOR_URL_DEFAULT
+    assert v.doc.advisor.model == curfew.settings.ADVISOR_MODEL_DEFAULT
+    assert v.doc.advisor.ttl_days == 30u64
+    assert v.doc.protection.extra_paths.len() == 1u64 && v.doc.protection.extra_paths[0] == "/Users/owner/Keep"
+    let joined = std.text.join(v.notes, " | ".clone())
+    assert joined.contains("Theme") && joined.contains("clamped")
+    assert joined.contains("advisor URL") && joined.contains("TTL") && joined.contains("ignored protected path")
+    // high interval clamps to 300
+    let hi = curfew.settings.SettingsDoc { refresh: curfew.settings.RefreshSettings { interval_secs: 999u64 } }
+    assert curfew.settings.settings_validate(hi, home.clone()).doc.refresh.interval_secs == 300u64
+    // valid values stay untouched with no notes
+    let okv = curfew.settings.settings_validate(curfew.settings.settings_default(), home)
+    assert okv.notes.len() == 0u64 && okv.doc == curfew.settings.settings_default()
+}
+
+test "settings: unsupported version, parse failure and unknown keys fall back safely" {
+    let home = "/Users/owner".clone()
+    let v2 = curfew.settings.settings_parse("{\"Version\":2,\"Theme\":\"paper\"}".clone(), home.clone())
+    assert v2.ok
+    assert v2.doc.version == 1u64 && v2.doc.theme == "night"
+    assert v2.notes.len() > 0u64 && v2.notes[0].contains("unsupported settings Version 2")
+    let bad = curfew.settings.settings_parse("not json".clone(), home.clone())
+    assert !bad.ok && bad.doc == curfew.settings.settings_default()
+    assert bad.notes[0].contains("not valid JSON")
+    let empty = curfew.settings.settings_parse("  ".clone(), home.clone())
+    assert !empty.ok && empty.notes[0].contains("empty")
+    // unknown keys are ignored; known partial keys keep their values and the rest default
+    let partial = curfew.settings.settings_parse("{\"Theme\":\"paper\",\"Unknown\":123,\"Updates\":{\"AutoCheck\":true,\"Nope\":1}}".clone(), home)
+    assert partial.ok
+    assert partial.doc.theme == "paper" && partial.doc.updates.auto_check
+    assert partial.doc.refresh.auto && partial.doc.refresh.interval_secs == 30u64
+    assert partial.doc.advisor.enabled && partial.doc.advisor.ttl_days == 7u64
+}
+
+test "settings: extra protected path validation and matching" {
+    let home = "/Users/owner".clone()
+    assert curfew.settings.extra_path_refusal("".clone(), home.clone()) == "empty path"
+    assert curfew.settings.extra_path_refusal("relative/path".clone(), home.clone()) == "must be an absolute path"
+    assert curfew.settings.extra_path_refusal("/Users/owner/a/../b".clone(), home.clone()) == "must not contain .."
+    assert curfew.settings.extra_path_refusal("/".clone(), home.clone()).contains("root")
+    assert curfew.settings.extra_path_refusal("/System".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/usr".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Applications".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Library/Application Support/Curfew".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Users/owner/Library/Application Support/Curfew/v2".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Users/owner/.hermes".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Users/owner/.hermes/skills".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Users/owner".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Library".clone(), home.clone()).contains("reserved")
+    assert curfew.settings.extra_path_refusal("/Users/owner/Projects/keep".clone(), home.clone()) == ""
+    let big = "/${std.text.join(vec_of_repeat("x", 1100u64), "".clone())}"
+    assert curfew.settings.extra_path_refusal(big, home.clone()) == "path is too long"
+    // validate dedupes and keeps order
+    let res = curfew.settings.extra_paths_validate(strs(["/Users/owner/Keep".clone(), "/Users/owner/Keep/".clone(), "/Users/owner/Other".clone(), "/etc".clone()]), home.clone())
+    assert res.0.len() == 2u64 && res.0[0] == "/Users/owner/Keep" && res.0[1] == "/Users/owner/Other"
+    assert res.1.len() == 1u64 && res.1[0].contains("/etc")
+    // matching protects the path and its descendants, not a sibling prefix
+    let extra = strs(["/Users/owner/Keep".clone()])
+    assert curfew.settings.extra_path_protected("/Users/owner/Keep".clone(), extra.clone())
+    assert curfew.settings.extra_path_protected("/Users/owner/Keep/sub/file".clone(), extra.clone())
+    assert !curfew.settings.extra_path_protected("/Users/owner/Keeper".clone(), extra.clone())
+    assert !curfew.settings.extra_path_protected("/tmp/x".clone(), extra)
+    // revision is order independent and changes with the list
+    let r1 = curfew.settings.protection_revision(strs(["/b".clone(), "/a".clone()]))
+    let r2 = curfew.settings.protection_revision(strs(["/a".clone(), "/b".clone()]))
+    let r3 = curfew.settings.protection_revision(strs(["/a".clone()]))
+    assert r1 == r2 && r1 != r3
+}
+
+fn strs(items: [str]) -> Vec<str> {
+    let v = Vec.new<str>()
+    for x in items { v.push(x.clone()) }
+    v
+}
+
+fn vec_of_repeat(s: str, n: u64) -> Vec<str> {
+    let v = Vec.new<str>()
+    for _ in 0..n { v.push(s.clone()) }
+    v
+}
+
+test "settings: effective advisor precedence env > saved > default" {
+    let d = curfew.settings.SettingsDoc {
+        advisor: curfew.settings.AdvisorSettings {
+            enabled: true, url: "https://saved.example/v1".clone(), model: "saved-model".clone(), ttl_days: 3u64,
+        },
+    }
+    let e1 = curfew.settings.advisor_effective(d.clone(), "".clone(), "".clone())
+    assert e1.url == "https://saved.example/v1" && e1.model == "saved-model"
+    assert e1.ttl_secs == 3u64 * 86400u64 && e1.enabled
+    let e2 = curfew.settings.advisor_effective(d.clone(), "http://127.0.0.1:9/v1".clone(), "env-model".clone())
+    assert e2.url == "http://127.0.0.1:9/v1" && e2.model == "env-model"
+    let e3 = curfew.settings.advisor_effective(curfew.settings.settings_default(), "".clone(), "".clone())
+    assert e3.url == curfew.settings.ADVISOR_URL_DEFAULT && e3.model == curfew.settings.ADVISOR_MODEL_DEFAULT
+    assert e3.ttl_secs == 7u64 * 86400u64
+    let off = curfew.settings.SettingsDoc { advisor: curfew.settings.AdvisorSettings { enabled: false } }
+    assert !curfew.settings.advisor_effective(off, "".clone(), "".clone()).enabled
+    // URL/model validation
+    assert curfew.settings.advisor_url_ok("https://x.example/v1".clone())
+    assert curfew.settings.advisor_url_ok("http://127.0.0.1:8080/v1".clone())
+    assert !curfew.settings.advisor_url_ok("file:///etc/passwd".clone())
+    assert !curfew.settings.advisor_url_ok("https://".clone())
+    assert !curfew.settings.advisor_url_ok("https://x y".clone())
+    assert curfew.settings.advisor_model_ok("deepseek-v4.1-flash".clone())
+    assert !curfew.settings.advisor_model_ok("".clone())
+    assert !curfew.settings.advisor_model_ok("a b".clone())
+}
+
+test "settings: key resolution precedence with the fake keyring and .env" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-keys")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let home = "${td.path()}/home".clone()
+        let d = curfew.settings.settings_default()
+        // 1. explicit env override beats everything
+        let kr = curfew.settings.keyring_fake()
+        let _ = curfew.settings.keyring_save(mut kr, "k-from-keyring".clone())
+        let r1 = curfew.settings.advisor_key_resolve(kr.clone(), "k-override".clone(), "k-env".clone(), home.clone())
+        assert r1.0 == "k-override" && r1.1 == curfew.settings.KEY_SOURCE_ENV_OVERRIDE
+        // 2. keyring beats env plain and .env
+        plant("${home}/.hermes/.env".clone(), "OPENCODE_GO_API_KEY=from-dotenv\n".clone())
+        let r2 = curfew.settings.advisor_key_resolve(kr.clone(), "".clone(), "k-env".clone(), home.clone())
+        assert r2.0 == "k-from-keyring" && r2.1 == curfew.settings.KEY_SOURCE_KEYCHAIN
+        // 3. env plain beats .env when the keyring has no key
+        let empty = curfew.settings.keyring_fake()
+        let r3 = curfew.settings.advisor_key_resolve(empty.clone(), "".clone(), "k-env".clone(), home.clone())
+        assert r3.0 == "k-env" && r3.1 == curfew.settings.KEY_SOURCE_ENV
+        // 4. .env fallback when nothing else has a key
+        let r4 = curfew.settings.advisor_key_resolve(empty.clone(), "".clone(), "".clone(), home.clone())
+        assert r4.0 == "from-dotenv" && r4.1 == curfew.settings.KEY_SOURCE_DOTENV
+        // 5. none
+        let home2 = "${td.path()}/home2".clone()
+        let r5 = curfew.settings.advisor_key_resolve(empty.clone(), "".clone(), "".clone(), home2.clone())
+        assert r5.0 == "" && r5.1 == curfew.settings.KEY_SOURCE_NONE
+        // labels
+        assert curfew.settings.key_source_label(curfew.settings.KEY_SOURCE_KEYCHAIN.clone()) == "Saved in Keychain"
+        assert curfew.settings.key_source_label(curfew.settings.KEY_SOURCE_ENV.clone()) == "Using environment"
+        assert curfew.settings.key_source_label(curfew.settings.KEY_SOURCE_ENV_OVERRIDE.clone()) == "Using environment"
+        assert curfew.settings.key_source_label(curfew.settings.KEY_SOURCE_DOTENV.clone()) == "Using ~/.hermes/.env"
+        assert curfew.settings.key_source_label(curfew.settings.KEY_SOURCE_NONE.clone()) == "No key"
+        let _ = d
+    }
+}
+
+test "settings: fake keyring save/get/clear and key input guards" {
+    provide { std.sys.Host } {
+    let kr = curfew.settings.keyring_fake()
+    assert !curfew.settings.keyring_get(kr.clone()).present
+    let saved = curfew.settings.keyring_save(mut kr, "sk-test-123".clone())
+    assert saved.ok
+    let got = curfew.settings.keyring_get(kr.clone())
+    assert got.present && got.value == "sk-test-123" && got.error == ""
+    let cleared = curfew.settings.keyring_clear(mut kr)
+    assert cleared.ok && !curfew.settings.keyring_get(kr.clone()).present
+    // empty and control-character keys are rejected (never injected into security -i)
+    assert !curfew.settings.keyring_save(mut kr, "".clone()).ok
+    assert !curfew.settings.keyring_save(mut kr, "line1\nadd-generic-password".clone()).ok
+    assert curfew.settings.keyring_key_ok("abc-123_XYZ".clone())
+    assert !curfew.settings.keyring_key_ok("a\tb".clone())
+    // quote escaping for the interactive command line
+    assert curfew.settings.keyring_quote("a\"b\\c".clone()) == "\"a\\\"b\\\\c\""
+    let dollar = std.text.from_scalar(36u32)
+    assert curfew.settings.keyring_quote("${dollar}HOME".clone()) == "\"\\${dollar}HOME\"".clone()
+    }
+}
+
+test "settings: file save is atomic 0600 and round-trips inside a TempDir" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-file")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = "${td.path()}/store".clone()
+        let home = "${td.path()}/home".clone()
+        // missing file → defaults, no notes
+        let l0 = curfew.settings.settings_load(store.clone(), home.clone())
+        assert l0.doc == curfew.settings.settings_default() && l0.notes.len() == 0u64 && !l0.from_file
+        // save then load
+        let d = curfew.settings.SettingsDoc {
+            theme: "paper".clone(),
+            refresh: curfew.settings.RefreshSettings { auto: false, interval_secs: 45u64 },
+            advisor: curfew.settings.AdvisorSettings { ttl_days: 10u64 },
+            updates: curfew.settings.UpdateSettings { auto_check: true, last_checked: 1797940800u64 },
+            protection: curfew.settings.ProtectionSettings { extra_paths: strs(["/Users/owner/Keep".clone()]) },
+        }
+        assert curfew.settings.settings_save(store.clone(), d.clone())
+        let path = curfew.settings.settings_path(store.clone())
+        assert std.sys.Fs.exists(path.clone())?
+        assert st_mode(path.clone()) == "600"
+        let l1 = curfew.settings.settings_load(store.clone(), home.clone())
+        assert l1.from_file && l1.doc == d && l1.notes.len() == 0u64
+        // a corrupt file falls back to defaults with a visible note (never crashes)
+        std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str("{oops".clone()))?
+        let l2 = curfew.settings.settings_load(store.clone(), home.clone())
+        assert !l2.from_file && l2.doc == curfew.settings.settings_default()
+        assert l2.notes.len() == 1u64 && l2.notes[0].contains("not valid JSON")
+        // reset returns defaults
+        assert curfew.settings.settings_reset() == curfew.settings.settings_default()
+    }
+}
+
+test "settings: saved settings never contain a secret" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-nosecret")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = "${td.path()}/store".clone()
+        let kr = curfew.settings.keyring_fake()
+        let _ = curfew.settings.keyring_save(mut kr, "SECRET-KEY-VALUE-999".clone())
+        assert curfew.settings.settings_save(store.clone(), curfew.settings.settings_default())
+        let text = std.sys.Fs.read_text(curfew.settings.settings_path(store.clone()))?
+        assert !text.contains("SECRET-KEY-VALUE-999")
+        assert !text.contains("api_key") && !text.contains("ApiKey") && !text.contains("API_KEY")
+    }
+}

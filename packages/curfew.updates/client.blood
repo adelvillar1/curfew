@@ -1,0 +1,272 @@
+/// GitHub-only release client for in-app updates.
+///
+/// Transport: a bounded `/usr/bin/python3 -I -c` child using only stdlib
+/// urllib (same containment pattern as the advisor client): no shell, no key in
+/// argv or env, JSON request over stdin, capped response over stdout / a capped
+/// file write for assets. One attempt, no retries. The only host contacted is
+/// the URL the caller passes; the CLI/app pass the fixed GitHub API URL
+/// (`curfew.updates.UPDATES_RELEASE_API`) and GitHub asset URLs; tests pass a
+/// localhost stub. Nothing here knows about Gitea — there is no Gitea endpoint,
+/// token, source selector or fallback anywhere in this package.
+namespace curfew.updates
+
+/// One GET returning the body (release metadata). `error` is `""` on success,
+/// else `timeout` | `offline` | `http-<status>` | `response-too-large` |
+/// `client-error` | `spawn-failed` | `client-exit`.
+pub struct UpdHttp {
+    ok: bool = false
+    status: u64 = 0u64
+    body: str = ""
+    error: str = ""
+}
+
+/// One GET streamed to a local file (asset download). `error` is `""` on
+/// success, else `timeout` | `offline` | `http-<status>` | `too-large` |
+/// `client-error` | `spawn-failed` | `client-exit` | `write-failed`.
+pub struct UpdFile {
+    ok: bool = false
+    status: u64 = 0u64
+    bytes: u64 = 0u64
+    error: str = ""
+}
+
+@derive(std.Json)
+struct UpdChildReq {
+    url: str = ""
+    dest: str = ""
+    timeout_s: u64 = 0u64
+    max_bytes: u64 = 0u64
+    ua: str = ""
+    accept: str = ""
+}
+
+@derive(std.Json)
+struct UpdChildRes {
+    ok: Option<bool> = std.Option<bool>.None
+    status: Option<u64> = std.Option<u64>.None
+    body: Option<str> = std.Option<str>.None
+    bytes: Option<u64> = std.Option<u64>.None
+    error: Option<str> = std.Option<str>.None
+}
+
+/// Stdlib-only GET returning the body as text. Reads `{url, timeout_s,
+/// max_bytes, ua, accept}` from stdin and prints `{ok, status, body, error}`.
+const UPD_JSON_PY: str = r#"import json, sys, socket, urllib.request, urllib.error
+def run():
+    req = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    url = req.get('url', '')
+    tmo = float(req.get('timeout_s', 20))
+    maxb = int(req.get('max_bytes', 262144))
+    ua = req.get('ua', 'curfew-updater')
+    accept = req.get('accept', 'application/vnd.github+json')
+    out = {'ok': False, 'status': 0, 'body': '', 'error': ''}
+    if not (url.startswith('https://') or url.startswith('http://127.0.0.1:') or url.startswith('http://localhost:')):
+        out['error'] = 'client-error'
+        sys.stdout.write(json.dumps(out))
+        return
+    try:
+        r = urllib.request.Request(url)
+        r.add_header('Accept', accept)
+        r.add_header('User-Agent', ua)
+        with urllib.request.urlopen(r, timeout=tmo) as resp:
+            st = int(getattr(resp, 'status', 0))
+            raw = resp.read(maxb + 1)
+            out['status'] = st
+            if len(raw) > maxb:
+                out['error'] = 'response-too-large'
+            else:
+                out['ok'] = 200 <= st < 300
+                out['body'] = raw.decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        try:
+            out['status'] = int(e.code)
+        except Exception:
+            out['status'] = 0
+        try:
+            out['body'] = e.read(maxb + 1)[:maxb].decode('utf-8', 'replace')
+        except Exception:
+            out['body'] = ''
+        out['error'] = 'http-%d' % out['status']
+    except (socket.timeout, TimeoutError):
+        out['error'] = 'timeout'
+    except urllib.error.URLError as e:
+        why = getattr(e, 'reason', None)
+        if isinstance(why, (socket.timeout, TimeoutError)):
+            out['error'] = 'timeout'
+        else:
+            out['error'] = 'offline'
+    except Exception:
+        out['error'] = 'client-error'
+    sys.stdout.write(json.dumps(out))
+try:
+    run()
+except Exception:
+    sys.stdout.write(json.dumps({'ok': False, 'status': 0, 'body': '', 'error': 'client-error'}))
+"#;
+
+/// Stdlib-only GET streamed to `dest` with a hard byte cap (writes `.part`
+/// then `os.replace`). Reads `{url, dest, timeout_s, max_bytes, ua, accept}`
+/// from stdin and prints `{ok, status, bytes, error}`.
+const UPD_FILE_PY: str = r#"import json, os, sys, socket, urllib.request, urllib.error
+def run():
+    req = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    url = req.get('url', '')
+    dest = req.get('dest', '')
+    tmo = float(req.get('timeout_s', 180))
+    maxb = int(req.get('max_bytes', 268435456))
+    ua = req.get('ua', 'curfew-updater')
+    out = {'ok': False, 'status': 0, 'bytes': 0, 'error': ''}
+    if not dest or not (url.startswith('https://') or url.startswith('http://127.0.0.1:') or url.startswith('http://localhost:')):
+        out['error'] = 'client-error'
+        sys.stdout.write(json.dumps(out))
+        return
+    tmp = dest + '.part'
+    try:
+        r = urllib.request.Request(url)
+        r.add_header('Accept', 'application/octet-stream')
+        r.add_header('User-Agent', ua)
+        with urllib.request.urlopen(r, timeout=tmo) as resp:
+            st = int(getattr(resp, 'status', 0))
+            out['status'] = st
+            if not (200 <= st < 300):
+                out['error'] = 'http-%d' % st
+            else:
+                total = 0
+                try:
+                    with open(tmp, 'wb') as f:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > maxb:
+                                out['error'] = 'too-large'
+                                break
+                            f.write(chunk)
+                    if out['error']:
+                        try:
+                            os.remove(tmp)
+                        except Exception:
+                            pass
+                    else:
+                        os.replace(tmp, dest)
+                        out['ok'] = True
+                        out['bytes'] = total
+                except Exception:
+                    try:
+                        os.remove(tmp)
+                    except Exception:
+                        pass
+                    out['error'] = 'write-failed'
+    except urllib.error.HTTPError as e:
+        try:
+            out['status'] = int(e.code)
+        except Exception:
+            out['status'] = 0
+        out['error'] = 'http-%d' % out['status']
+    except (socket.timeout, TimeoutError):
+        out['error'] = 'timeout'
+    except urllib.error.URLError as e:
+        why = getattr(e, 'reason', None)
+        if isinstance(why, (socket.timeout, TimeoutError)):
+            out['error'] = 'timeout'
+        else:
+            out['error'] = 'offline'
+    except Exception:
+        out['error'] = 'client-error'
+    sys.stdout.write(json.dumps(out))
+try:
+    run()
+except Exception:
+    sys.stdout.write(json.dumps({'ok': False, 'status': 0, 'bytes': 0, 'error': 'client-error'}))
+"#;
+
+fn upd_child_run(py: str, req: UpdChildReq, cap_s: u64) -> (Option<UpdChildRes>, str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/python3".clone())
+    std.sys.arg(mut cmd, "-I".clone())
+    std.sys.arg(mut cmd, "-c".clone())
+    std.sys.arg(mut cmd, py.clone())
+    let envs = Vec.new<str>()
+    envs.push("PATH=/usr/bin:/bin".clone())
+    cmd.env = std.Option.Some { value: envs }
+    std.sys.timeout(mut cmd, cap_s * 1000000000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => return (.None, "spawn-failed".clone()) }
+    let wrote = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(std.json.encode(req.clone())))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    let out = try { std.sys.PipeChild.close(move child)? } catch { std.sys.IoError { .. } => return (.None, "client-exit".clone()) }
+    if out.timed_out { return (.None, "timeout".clone()) }
+    if !wrote { return (.None, "client-error".clone()) }
+    let exit_ok = match out.status {
+        std.sys.Exit.Code { code: c } => c == 0u8,
+        std.sys.Exit.Signal { number: _ } => false,
+        std.sys.Exit.Unknown => false,
+    }
+    if !exit_ok { return (.None, "client-exit".clone()) }
+    let decoded: Option<UpdChildRes> = try { .Some(std.json.decode<UpdChildRes>(out.stdout.clone())?) } catch {
+        std.json.Bad { .. } => .None
+    }
+    match decoded {
+        .Some(r) => (.Some(r), "".clone()),
+        .None => (.None, "client-error".clone()),
+    }
+}
+
+/// Fetch release JSON text through the bounded child.
+pub fn updates_fetch_json(url: str, timeout_s: u64, max_bytes: u64, ua: str) -> UpdHttp needs { std.sys.Process } {
+    let req = UpdChildReq {
+        url: url.clone(), dest: "".clone(), timeout_s, max_bytes, ua: ua.clone(),
+        accept: "application/vnd.github+json".clone(),
+    }
+    let res = upd_child_run(UPD_JSON_PY.clone(), req, timeout_s + 2u64)
+    match res.0 {
+        .Some(r) => UpdHttp {
+            ok: r.ok ?? false, status: r.status ?? 0u64, body: r.body ?? "".clone(),
+            error: r.error ?? "".clone(),
+        },
+        .None => UpdHttp { ok: false, status: 0u64, body: "".clone(), error: res.1.clone() },
+    }
+}
+
+/// Download one asset URL to `dest` with a byte cap through the bounded child.
+pub fn updates_download_file(url: str, dest: str, timeout_s: u64, max_bytes: u64, ua: str) -> UpdFile needs { std.sys.Process } {
+    let req = UpdChildReq {
+        url: url.clone(), dest: dest.clone(), timeout_s, max_bytes, ua: ua.clone(),
+        accept: "application/octet-stream".clone(),
+    }
+    let res = upd_child_run(UPD_FILE_PY.clone(), req, timeout_s + 2u64)
+    match res.0 {
+        .Some(r) => UpdFile {
+            ok: r.ok ?? false, status: r.status ?? 0u64, bytes: r.bytes ?? 0u64,
+            error: r.error ?? "".clone(),
+        },
+        .None => UpdFile { ok: false, status: 0u64, bytes: 0u64, error: res.1.clone() },
+    }
+}
+
+/// Check the latest stable GitHub release against `current_version`. No request
+/// is made to any other host; `api_url` empty uses the fixed GitHub endpoint
+/// (tests pass a localhost stub URL).
+pub fn updates_check_live(api_url: str, current_version: str) -> UpdateCheck needs { std.sys.Process } {
+    let url = if api_url.len() > 0u64 { api_url.clone() } else { UPDATES_RELEASE_API.clone() }
+    let r = updates_fetch_json(url, UPDATES_HTTP_TIMEOUT, UPDATES_MAX_JSON, UPDATES_UA.clone())
+    check_from_http(r.status, r.body, r.error, current_version)
+}
+
+/// SHA-256 of a local file through `/usr/bin/shasum -a 256` (lowercase hex, ""
+/// when the tool fails or output is not a digest).
+pub fn sha256_file(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/shasum".clone())
+    std.sys.arg(mut cmd, "-a".clone())
+    std.sys.arg(mut cmd, "256".clone())
+    std.sys.arg(mut cmd, path.clone())
+    std.sys.timeout(mut cmd, 60000000000u64)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "".clone() }
+    let ok = match out.status {
+        std.sys.Exit.Code { code: c } => c == 0u8,
+        std.sys.Exit.Signal { number: _ } => false,
+        std.sys.Exit.Unknown => false,
+    }
+    if !ok { return "".clone() }
+    parse_sha256_text(out.stdout.clone())
+}

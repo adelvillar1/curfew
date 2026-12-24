@@ -1,0 +1,479 @@
+/// Download, verify, stage and swap for in-app updates. Every function takes
+/// explicit paths so tests run entirely inside a TempDir; nothing here ever
+/// touches `/Applications`, `~/Applications` or the real installed app unless
+/// the caller passes those paths, and nothing runs as root.
+///
+/// Verification chain: `.sha256` asset digest == `/usr/bin/shasum -a 256` of the
+/// downloaded DMG; the DMG mounts read-only with `hdiutil`; the mounted
+/// `Curfew.app` must have bundle id `dev.curfew.app`, the target
+/// `CFBundleShortVersionString`, and pass `codesign --verify --deep --strict`
+/// (ad-hoc signature verified structurally; not notarized).
+namespace curfew.updates
+
+pub const LAUNCH_OPEN: u64 = 0u64
+pub const LAUNCH_RECORD: u64 = 1u64
+
+pub struct ToolRes {
+    ok: bool = false
+    code: u64 = 0u64
+    stdout: str = ""
+    stderr: str = ""
+}
+
+fn tool_run(program: str, args: Vec<str>, timeout_s: u64) -> ToolRes needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.timeout(mut cmd, timeout_s * 1000000000u64)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: ${program}",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => {
+            ok = c == 0u8
+            code = c.to_u64()
+        }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    ToolRes { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+fn parent_of(path: str) -> str {
+    try { std.path.parent(path.clone())? } catch { std.NotFound { .. } => "".clone() }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+}
+
+fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+fn remove_tree_quiet(path: str) -> bool needs { std.sys.Fs } {
+    if !path_exists(path.clone()) { return true }
+    let ok = try { std.sys.Fs.remove_tree(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if ok { return true }
+    try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Create a directory and its parents; true when it exists afterwards.
+fn ensure_dir(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    if path_exists(path.clone()) { return true }
+    try { std.sys.Fs.make_dir_all(path.clone())?; true } catch { std.sys.IoError { .. } => path_exists(path) }
+}
+
+/// Copy an `.app` bundle with `/usr/bin/ditto` (preserves signature-ready
+/// structure, resource forks and modes).
+pub fn ditto(src: str, dst: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(src.clone())
+    args.push(dst.clone())
+    tool_run("/usr/bin/ditto".clone(), args, 120u64).ok
+}
+
+/// True when `dir` accepts a new file (probe write then remove). Used to refuse
+/// an unwritable target directory before any swap; no root is ever attempted.
+pub fn dir_writable(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.len() == 0u64 || !path_exists(dir.clone()) { return false }
+    let probe = "${dir}/.curfew-write-probe".clone()
+    let ok = try { std.sys.Fs.write_atomic(probe.clone(), std.bytes.of_str("probe".clone()))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        let _ = try { std.sys.Fs.remove(probe.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    ok
+}
+
+// ---------------------------------------------------------------- app bundle inspection
+
+fn plist_value(plist: str, key: str) -> str needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-c".clone())
+    args.push("Print ${key}".clone())
+    args.push(plist.clone())
+    let r = tool_run("/usr/libexec/PlistBuddy".clone(), args, 10u64)
+    if r.ok { r.stdout.trim().clone() } else { "".clone() }
+}
+
+/// Read `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`
+/// from `<app>/Contents/Info.plist` with `/usr/libexec/PlistBuddy`.
+pub fn read_app_info(app_path: str) -> AppInfo needs { std.sys.Process, std.sys.Fs } {
+    let plist = "${app_path}/Contents/Info.plist".clone()
+    if !path_exists(plist.clone()) { return AppInfo { ok: false, error: "bundle-unreadable".clone() } }
+    let id = plist_value(plist.clone(), ":CFBundleIdentifier".clone())
+    let ver = plist_value(plist.clone(), ":CFBundleShortVersionString".clone())
+    let build = plist_value(plist.clone(), ":CFBundleVersion".clone())
+    if id.len() == 0u64 && ver.len() == 0u64 {
+        return AppInfo { ok: false, error: "bundle-unreadable".clone() }
+    }
+    AppInfo { ok: true, error: "".clone(), bundle_id: id, version: ver, build }
+}
+
+pub fn verify_codesign(app_path: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("--verify".clone())
+    args.push("--deep".clone())
+    args.push("--strict".clone())
+    args.push(app_path.clone())
+    tool_run("/usr/bin/codesign".clone(), args, 30u64).ok
+}
+
+/// Verify one `.app` bundle: readable Info.plist, bundle id `dev.curfew.app`,
+/// exact expected version, `codesign --verify --deep --strict` passes. Errors are
+/// named: `bundle-unreadable`, `bundle-id-mismatch`, `version-mismatch`,
+/// `signature-failed`.
+pub fn verify_app(app_path: str, expect_version: str) -> AppInfo needs { std.sys.Process, std.sys.Fs } {
+    let info = read_app_info(app_path.clone())
+    if !info.ok { return info }
+    if info.bundle_id != BUNDLE_ID_APP {
+        return AppInfo { ok: false, error: "bundle-id-mismatch".clone(), bundle_id: info.bundle_id, version: info.version, build: info.build }
+    }
+    if info.version != expect_version {
+        return AppInfo { ok: false, error: "version-mismatch".clone(), bundle_id: info.bundle_id, version: info.version, build: info.build }
+    }
+    if !verify_codesign(app_path) {
+        return AppInfo { ok: false, error: "signature-failed".clone(), bundle_id: info.bundle_id, version: info.version, build: info.build }
+    }
+    info
+}
+
+// ---------------------------------------------------------------- checksum verification
+
+pub struct DmgVerify {
+    ok: bool = false
+    error: str = ""
+    expected: str = ""
+    actual: str = ""
+    size: u64 = 0u64
+}
+
+fn parse_dec(s: str) -> u64 {
+    if s.len() == 0u64 || s.len() > 19u64 { return 0u64 }
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return 0u64 }
+        v = v * 10u64 + (b - 48u8).to_u64()
+    }
+    v
+}
+
+fn file_size(path: str) -> u64 needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-f".clone())
+    args.push("%z".clone())
+    args.push(path.clone())
+    let r = tool_run("/usr/bin/stat".clone(), args, 10u64)
+    if !r.ok { return 0u64 }
+    parse_dec(r.stdout.trim().clone())
+}
+
+/// Verify a downloaded DMG against its `.sha256` asset: the asset must contain
+/// a 64-hex digest and `/usr/bin/shasum -a 256` of the DMG must equal it.
+pub fn verify_download(dmg_path: str, sha_path: str) -> DmgVerify needs { std.sys.Process, std.sys.Fs } {
+    let out = DmgVerify { ok: false, error: "checksum-mismatch".clone(), expected: "".clone(), actual: "".clone(), size: 0u64 }
+    let sha_text = read_text_or_empty(sha_path.clone())
+    let expected = parse_sha256_text(sha_text)
+    if expected == "" { out.error = "no-sha-asset".clone(); return out }
+    out.expected = expected.clone()
+    let actual = sha256_file(dmg_path.clone())
+    out.actual = actual.clone()
+    out.size = file_size(dmg_path.clone())
+    if actual == "" || actual != expected { out.error = "checksum-mismatch".clone(); return out }
+    out.ok = true
+    out.error = "".clone()
+    out
+}
+
+// ---------------------------------------------------------------- download + verify + stage
+
+pub struct DownloadOut {
+    ok: bool = false
+    error: str = ""
+    dmg_path: str = ""
+    sha_path: str = ""
+    sha256: str = ""
+    size: u64 = 0u64
+}
+
+/// Download both release assets (`Curfew-<v>.dmg` and `.dmg.sha256`) into
+/// `<store>/updates/<version>/` with caps and timeouts, then verify the digest.
+pub fn download_pair(ck: UpdateCheck, store_root: str) -> DownloadOut needs { std.sys.Process, std.sys.Fs } {
+    let out = DownloadOut { ok: false, error: "not-available".clone() }
+    if !ck.available || ck.asset_url == "" || ck.sha_url == "" || ck.version == "" {
+        out.error = "not-available".clone()
+        return out
+    }
+    if ck.asset_name != dmg_asset_name(ck.version.clone()) || ck.sha_name != sha_asset_name(ck.version.clone()) {
+        out.error = "not-available".clone()
+        return out
+    }
+    let dir = download_dir(store_root.clone(), ck.version.clone())
+    if !ensure_dir(dir.clone()) { out.error = "download-failed".clone(); return out }
+    let dmg = "${dir}/${ck.asset_name}".clone()
+    let sha = "${dir}/${ck.sha_name}".clone()
+    out.dmg_path = dmg.clone()
+    out.sha_path = sha.clone()
+    let _ = remove_tree_quiet(dmg.clone())
+    let _ = remove_tree_quiet(sha.clone())
+
+    let sr = updates_download_file(ck.sha_url.clone(), sha.clone(), UPDATES_HTTP_TIMEOUT, UPDATES_MAX_SHA, UPDATES_UA.clone())
+    if !sr.ok {
+        if sr.error == "too-large" { out.error = "size-cap".clone() } else { out.error = "download-failed".clone() }
+        return out
+    }
+    let expected = parse_sha256_text(read_text_or_empty(sha.clone()))
+    if expected == "" { out.error = "no-sha-asset".clone(); return out }
+
+    let dr = updates_download_file(ck.asset_url.clone(), dmg.clone(), UPDATES_DOWNLOAD_TIMEOUT, UPDATES_MAX_DMG, UPDATES_UA.clone())
+    if !dr.ok {
+        if dr.error == "too-large" { out.error = "size-cap".clone() } else { out.error = "download-failed".clone() }
+        return out
+    }
+    let v = verify_download(dmg.clone(), sha.clone())
+    if !v.ok { out.error = v.error.clone(); return out }
+    out.ok = true
+    out.error = "".clone()
+    out.sha256 = v.actual.clone()
+    out.size = v.size
+    out
+}
+
+fn hdiutil_attach(dmg: str, mp: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if !ensure_dir(mp.clone()) { return false }
+    let args = Vec.new<str>()
+    args.push("attach".clone())
+    args.push("-quiet".clone())
+    args.push("-nobrowse".clone())
+    args.push("-readonly".clone())
+    args.push("-mountpoint".clone())
+    args.push(mp.clone())
+    args.push(dmg.clone())
+    tool_run("/usr/bin/hdiutil".clone(), args, 90u64).ok
+}
+
+fn hdiutil_detach(mp: str) needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("detach".clone())
+    args.push(mp.clone())
+    args.push("-quiet".clone())
+    let _ = tool_run("/usr/bin/hdiutil".clone(), args, 60u64)
+}
+
+/// Mount `dmg_path` read-only, verify the mounted `Curfew.app` (bundle id,
+/// version, strict codesign), detach, then verify the staged copy under
+/// `<store>/updates/staged/Curfew-<version>.app`. Any mismatch returns a named
+/// error and leaves the installed app untouched (staging never touches it).
+pub fn verify_and_stage(
+    version: str, dmg_path: str, sha256: str, size: u64, store_root: str,
+) -> VerifyResult needs { std.sys.Process, std.sys.Fs } {
+    let out = VerifyResult {
+        ok: false, error: "".clone(), version: version.clone(), bundle_id: "".clone(), build: "".clone(),
+        sha256: sha_normalize(sha256.clone()), size, dmg_path: dmg_path.clone(), staged_path: staged_app_path(store_root.clone(), version.clone()),
+        signature: SIGNATURE_LABEL.clone(),
+    }
+    let files = true
+    let _ = files
+    if !path_exists(dmg_path.clone()) { out.error = "mount-failed".clone(); return out }
+    let mp = mount_point(store_root.clone(), version.clone())
+    let _ = remove_tree_quiet(mp.clone())
+    if !hdiutil_attach(dmg_path.clone(), mp.clone()) {
+        let _ = remove_tree_quiet(mp.clone())
+        out.error = "mount-failed".clone()
+        return out
+    }
+    let mounted_app = "${mp}/Curfew.app".clone()
+    let info = verify_app(mounted_app.clone(), version.clone())
+    if !info.ok {
+        hdiutil_detach(mp.clone())
+        let _ = remove_tree_quiet(mp.clone())
+        out.error = info.error.clone()
+        out.bundle_id = info.bundle_id.clone()
+        out.build = info.build.clone()
+        return out
+    }
+    let staged = staged_app_path(store_root.clone(), version.clone())
+    let parent = parent_of(staged.clone())
+    let _ = ensure_dir(parent.clone())
+    let _ = remove_tree_quiet(staged.clone())
+    let copied = ditto(mounted_app.clone(), staged.clone())
+    hdiutil_detach(mp.clone())
+    let _ = remove_tree_quiet(mp.clone())
+    if !copied { out.error = "stage-failed".clone(); return out }
+    let sinfo = verify_app(staged.clone(), version.clone())
+    if !sinfo.ok { out.error = sinfo.error.clone(); return out }
+    out.ok = true
+    out.error = "".clone()
+    out.bundle_id = sinfo.bundle_id.clone()
+    out.build = sinfo.build.clone()
+    out.staged_path = staged.clone()
+    out.signature = SIGNATURE_LABEL.clone()
+    out
+}
+
+/// Download, verify checksum, mount/verify/stage in one call.
+pub fn download_verify(ck: UpdateCheck, store_root: str) -> VerifyResult needs { std.sys.Process, std.sys.Fs } {
+    let dl = download_pair(ck.clone(), store_root.clone())
+    if !dl.ok {
+        return VerifyResult {
+            ok: false, error: dl.error.clone(), version: ck.version.clone(), bundle_id: "".clone(), build: "".clone(),
+            sha256: "".clone(), size: dl.size, dmg_path: dl.dmg_path.clone(), staged_path: "".clone(),
+            signature: SIGNATURE_LABEL.clone(),
+        }
+    }
+    verify_and_stage(ck.version.clone(), dl.dmg_path.clone(), dl.sha256.clone(), dl.size, store_root)
+}
+
+// ---------------------------------------------------------------- swap + rollback + relaunch
+
+pub struct SwapRes {
+    ok: bool = false
+    error: str = ""
+    rolled_back: bool = false
+    app_path: str = ""
+    backup_path: str = ""
+    launch_argv: Vec<str> = []
+    launch_error: str = ""
+}
+
+fn swap_rollback(pv: InstallPreview, backup: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let _ = remove_tree_quiet(pv.app_path.clone())
+    let copied = ditto(backup.clone(), pv.app_path.clone())
+    if !copied { return false }
+    let restored = verify_app(pv.app_path.clone(), pv.current_version.clone())
+    restored.ok
+}
+
+/// Perform the swap described by an `Ok` preview.
+///
+/// `launch_mode`: `LAUNCH_OPEN` runs `/usr/bin/open -n <new app>` (the app then
+/// quits and the new version owns the window); `LAUNCH_RECORD` only records the
+/// argv (the test injection point — no process is spawned).
+/// `inject_fail`: `0` normal; `1` simulates the rename failing after the backup,
+/// which must restore the previous bundle and report `rolled_back`.
+///
+/// The old bundle is copied to `pv.backup_path` first (`ditto`), the staged copy
+/// is placed beside the target (`.Curfew-swap-new.app` on the same volume), the
+/// old bundle is removed and the new one renamed into place, then the installed
+/// bundle is verified (id/version/codesign). Any failure restores the backup.
+pub fn swap_install(pv: InstallPreview, staged_app: str, launch_mode: u64, inject_fail: u64) -> SwapRes needs { std.sys.Process, std.sys.Fs } {
+    let out = SwapRes { ok: false, error: "".clone(), rolled_back: false, app_path: pv.app_path.clone(), backup_path: pv.backup_path.clone(), launch_argv: Vec.new<str>(), launch_error: "".clone() }
+    if !pv.ok { out.error = "refused".clone(); return out }
+    if !path_exists(staged_app.clone()) { out.error = "stage-missing".clone(); return out }
+    if !path_exists(pv.app_path.clone()) { out.error = "app-missing".clone(); return out }
+    let cur = read_app_info(pv.app_path.clone())
+    if !cur.ok || cur.bundle_id != BUNDLE_ID_APP || cur.version != pv.current_version {
+        out.error = "precheck-failed".clone()
+        return out
+    }
+    if pv.app_path.contains(LEGACY_MARKER.clone()) || cur.bundle_id == BUNDLE_ID_LEGACY {
+        out.error = "legacy-refused".clone()
+        return out
+    }
+    let parent = parent_of(pv.app_path.clone())
+    if parent.len() == 0u64 { out.error = "precheck-failed".clone(); return out }
+    let bparent = parent_of(pv.backup_path.clone())
+    if !ensure_dir(bparent.clone()) { out.error = "backup-failed".clone(); return out }
+    // 1. staged copy placed beside the target (same volume => atomic rename)
+    let temp_new = "${parent}/.Curfew-swap-new.app".clone()
+    let _ = remove_tree_quiet(temp_new.clone())
+    if !ditto(staged_app.clone(), temp_new.clone()) {
+        let _ = remove_tree_quiet(temp_new.clone())
+        out.error = "stage-copy-failed".clone()
+        return out
+    }
+    // 2. backup the current bundle and verify the backup is a readable Curfew bundle
+    let _ = remove_tree_quiet(pv.backup_path.clone())
+    if !ditto(pv.app_path.clone(), pv.backup_path.clone()) {
+        let _ = remove_tree_quiet(temp_new.clone())
+        out.error = "backup-failed".clone()
+        return out
+    }
+    let bcheck = read_app_info(pv.backup_path.clone())
+    if !bcheck.ok || bcheck.bundle_id != BUNDLE_ID_APP || bcheck.version != pv.current_version {
+        let _ = remove_tree_quiet(temp_new.clone())
+        out.error = "backup-failed".clone()
+        return out
+    }
+    // 3. swap: remove old, rename new into place (no root; same directory)
+    let removed = remove_tree_quiet(pv.app_path.clone())
+    let installed = false
+    if removed && inject_fail == 0u64 {
+        installed = try { std.sys.Fs.rename(temp_new.clone(), pv.app_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if !installed {
+        let restored = swap_rollback(pv.clone(), pv.backup_path.clone())
+        let _ = remove_tree_quiet(temp_new.clone())
+        out.rolled_back = restored
+        out.ok = false
+        out.error = if restored { "swap-failed-restored".clone() } else { "swap-failed-rollback-failed".clone() }
+        return out
+    }
+    // 4. verify the installed bundle (id, target version, strict codesign)
+    let v = verify_app(pv.app_path.clone(), pv.target_version.clone())
+    if !v.ok {
+        let restored = swap_rollback(pv.clone(), pv.backup_path.clone())
+        let _ = remove_tree_quiet(temp_new.clone())
+        out.rolled_back = restored
+        out.ok = false
+        out.error = if restored { "verify-failed-restored".clone() } else { "verify-failed-rollback-failed".clone() }
+        return out
+    }
+    let _ = remove_tree_quiet(temp_new.clone());
+    // 5. relaunch the new app
+    let argv = Vec.new<str>()
+    argv.push("/usr/bin/open".clone())
+    argv.push("-n".clone())
+    argv.push(pv.app_path.clone())
+    out.launch_argv = argv.clone()
+    if launch_mode == LAUNCH_OPEN {
+        let args = Vec.new<str>()
+        args.push("-n".clone())
+        args.push(pv.app_path.clone())
+        if !tool_run("/usr/bin/open".clone(), args, 15u64).ok {
+            out.launch_error = "relaunch-failed".clone()
+        }
+    }
+    out.ok = true
+    out.error = "".clone()
+    out
+}
+
+// ---------------------------------------------------------------- update log
+
+pub fn append_update_log(store_root: str, rec: UpdateLogRec) -> bool needs { std.sys.Fs } {
+    let line = update_log_line(rec.clone())
+    if line.len() == 0u64 { return false }
+    let dir = updates_dir(store_root.clone())
+    let _ = ensure_dir(dir.clone())
+    let path = update_log_path(store_root.clone())
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)? } catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.write_all(fd, std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Read back the update log (non-secret JSON lines; malformed lines skipped).
+pub fn read_update_log(store_root: str) -> Vec<UpdateLogRec> needs { std.sys.Fs } {
+    let out = Vec.new<UpdateLogRec>()
+    let text = read_text_or_empty(update_log_path(store_root.clone()))
+    for line in text.lines() {
+        let t = line.trim().clone()
+        if t.len() == 0u64 { continue }
+        let dec: Option<UpdateLogRec> = try { .Some(std.json.decode<UpdateLogRec>(t.clone())?) } catch {
+            std.json.Bad { .. } => .None
+        }
+        if dec is .Some(r) { out.push(r) }
+    }
+    out
+}

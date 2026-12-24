@@ -1,3 +1,3 @@
 Workspace {
-    members: ["packages/curfew.model", "packages/curfew.memory", "packages/curfew.advise", "packages/curfew.scan", "packages/curfew.exec", "packages/curfew.witness", "packages/curfew.cli", "packages/curfew.app", "tests"]
+    members: ["packages/curfew.model", "packages/curfew.memory", "packages/curfew.settings", "packages/curfew.advise", "packages/curfew.updates", "packages/curfew.scan", "packages/curfew.exec", "packages/curfew.witness", "packages/curfew.cli", "packages/curfew.app", "tests"]
 }

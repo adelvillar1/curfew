@@ -1,0 +1,602 @@
+/// In-app updates: pure model for the GitHub-only release check, asset
+/// selection, checksum/verification results, install preview/refusal rules and
+/// the update log record.
+///
+/// In-app updates read GitHub Releases of the public repo `adelvillar1/curfew`
+/// only. Gitea is the owner's private git instance and is never queried, has no
+/// token, no source selector and no fallback. Nothing here performs I/O; the
+/// bounded Python child lives in `client.blood` and the download/verify/swap
+/// steps live in `install.blood`.
+namespace curfew.updates
+
+// ---------------------------------------------------------------- constants
+
+pub const UPDATES_REPO: str = "adelvillar1/curfew"
+pub const UPDATES_RELEASE_API: str = "https://api.github.com/repos/adelvillar1/curfew/releases/latest"
+pub const UPDATES_RELEASE_PAGE: str = "https://github.com/adelvillar1/curfew/releases"
+pub const UPDATES_SOURCE_ID: str = "github"
+pub const UPDATES_SOURCE_LABEL: str = "GitHub · adelvillar1/curfew"
+pub const UPDATES_ASSET_HOST_PREFIX: str = "https://github.com/adelvillar1/curfew/releases/download/"
+pub const UPDATES_UA: str = "curfew-updater/2.1"
+pub const UPDATES_MAX_JSON: u64 = 262144u64
+pub const UPDATES_MAX_DMG: u64 = 268435456u64
+pub const UPDATES_MAX_SHA: u64 = 4096u64
+pub const UPDATES_HTTP_TIMEOUT: u64 = 20u64
+pub const UPDATES_DOWNLOAD_TIMEOUT: u64 = 180u64
+pub const RELEASE_NOTES_MAX: u64 = 600u64
+pub const BUNDLE_ID_APP: str = "dev.curfew.app"
+pub const BUNDLE_ID_LEGACY: str = "dev.curfew.menubar"
+pub const LEGACY_MARKER: str = "Curfew-legacy"
+pub const SIGNATURE_LABEL: str = "ad-hoc signed, not notarized"
+pub const RESTORE_PROMISE: str = "previous app will be restored if the swap fails"
+pub const UPDATES_AUTO_INTERVAL_SECS: u64 = 86400u64
+pub const UPDATES_DIR: str = "updates"
+pub const UPDATES_STAGED_DIR: str = "staged"
+pub const UPDATES_PREVIOUS_DIR: str = "previous"
+pub const UPDATES_MOUNT_DIR: str = "mount"
+pub const UPDATE_LOG_FILE: str = "update-log.jsonl"
+pub const UPDATES_APP_NAME: str = "Curfew.app"
+pub const UPDATES_APP_BIN: str = "Contents/MacOS/Curfew"
+
+// ---------------------------------------------------------------- versions
+
+pub struct Version {
+    ok: bool = false
+    major: u64 = 0u64
+    minor: u64 = 0u64
+    patch: u64 = 0u64
+}
+
+fn digits_value(s: str) -> (bool, u64) {
+    if s.len() == 0u64 || s.len() > 9u64 { return (false, 0u64) }
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return (false, 0u64) }
+        v = v * 10u64 + (b - 48u8).to_u64()
+    }
+    (true, v)
+}
+
+/// Strict `major.minor.patch` parse; a single leading `v`/`V` is accepted.
+/// Anything else (suffixes, fewer/more parts, signs) is invalid.
+pub fn version_parse(raw: str) -> Version {
+    let t = raw.trim().clone()
+    if t.len() >= 2u64 && (t.byte(0u64) == 118u8 || t.byte(0u64) == 86u8) {
+        t = t[1u64..t.len()].clone()
+    }
+    let parts = std.text.split(t.clone(), ".".clone())
+    if parts.len() != 3u64 { return Version { ok: false } }
+    let a = digits_value(parts[0].clone())
+    let b = digits_value(parts[1].clone())
+    let c = digits_value(parts[2].clone())
+    if !a.0 || !b.0 || !c.0 { return Version { ok: false } }
+    Version { ok: true, major: a.1, minor: b.1, patch: c.1 }
+}
+
+pub fn version_text(v: Version) -> str {
+    if !v.ok { return "".clone() }
+    "${v.major}.${v.minor}.${v.patch}".clone()
+}
+
+/// Numeric comparison of two version strings: 1 when `a > b`, 0 equal, -1 when
+/// `a < b`. An invalid version counts as older than any valid one.
+pub fn version_cmp(a: str, b: str) -> i64 {
+    let va = version_parse(a)
+    let vb = version_parse(b)
+    if !va.ok && !vb.ok { return 0i64 }
+    if !va.ok { return -1i64 }
+    if !vb.ok { return 1i64 }
+    if va.major != vb.major { return if va.major > vb.major { 1i64 } else { -1i64 } }
+    if va.minor != vb.minor { return if va.minor > vb.minor { 1i64 } else { -1i64 } }
+    if va.patch != vb.patch { return if va.patch > vb.patch { 1i64 } else { -1i64 } }
+    0i64
+}
+
+/// True when `candidate` is a valid version strictly newer than `current`.
+pub fn version_newer(candidate: str, current: str) -> bool {
+    if !version_parse(candidate.clone()).ok { return false }
+    if !version_parse(current.clone()).ok { return false }
+    version_cmp(candidate, current) > 0i64
+}
+
+// ---------------------------------------------------------------- release documents
+
+@derive(Eq, std.Json)
+pub struct GhAsset {
+    @std.Json(rename: "name")
+    name: str = ""
+    @std.Json(rename: "browser_download_url")
+    browser_download_url: str = ""
+    @std.Json(rename: "size")
+    size: u64 = 0u64
+}
+
+@derive(Eq, std.Json)
+pub struct GhRelease {
+    @std.Json(rename: "tag_name")
+    tag_name: str = ""
+    @std.Json(rename: "name")
+    name: str = ""
+    @std.Json(rename: "draft")
+    draft: bool = false
+    @std.Json(rename: "prerelease")
+    prerelease: bool = false
+    @std.Json(rename: "body")
+    body: str = ""
+    @std.Json(rename: "html_url")
+    html_url: str = ""
+    @std.Json(rename: "assets")
+    assets: Vec<GhAsset> = []
+}
+
+pub fn dmg_asset_name(version: str) -> str {
+    "Curfew-${version}.dmg".clone()
+}
+
+pub fn sha_asset_name(version: str) -> str {
+    "Curfew-${version}.dmg.sha256".clone()
+}
+
+fn gh_asset_url_ok(url: str) -> bool {
+    url.starts_with(UPDATES_ASSET_HOST_PREFIX.clone())
+}
+
+// ---------------------------------------------------------------- check result
+
+@derive(Eq, std.Json)
+pub struct UpdateCheck {
+    /// `ok_up_to_date` | `ok_available` | `error`
+    @std.Json(rename: "State")
+    state: str = ""
+    /// "" | `offline` | `timeout` | `rate_limited` | `http_error` | `malformed` |
+    /// `no_asset` | `invalid_current` | `transport`
+    @std.Json(rename: "Error")
+    error: str = ""
+    @std.Json(rename: "Current")
+    current: str = ""
+    @std.Json(rename: "Available")
+    available: bool = false
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "ReleaseName")
+    release_name: str = ""
+    @std.Json(rename: "ReleaseURL")
+    release_url: str = ""
+    @std.Json(rename: "Notes")
+    notes: str = ""
+    @std.Json(rename: "AssetName")
+    asset_name: str = ""
+    @std.Json(rename: "AssetSize")
+    asset_size: u64 = 0u64
+    @std.Json(rename: "AssetURL")
+    asset_url: str = ""
+    @std.Json(rename: "ShaName")
+    sha_name: str = ""
+    @std.Json(rename: "ShaURL")
+    sha_url: str = ""
+    @std.Json(rename: "HttpStatus")
+    http_status: u64 = 0u64
+    @std.Json(rename: "Source")
+    source: str = UPDATES_SOURCE_ID
+}
+
+/// Remove `https://` / `http://` scheme prefixes from release notes text
+/// (scheme-less text only; no clickable URLs are rendered).
+pub fn notes_strip_schemes(body: str) -> str {
+    let out = "".clone()
+    let n = body.len()
+    let i = 0u64
+    while i < n {
+        if i + 8u64 <= n && body[i..i + 8u64] == "https://" {
+            i = i + 8u64
+            continue
+        }
+        if i + 7u64 <= n && body[i..i + 7u64] == "http://" {
+            i = i + 7u64
+            continue
+        }
+        out = "${out}${body[i..i + 1u64]}"
+        i = i + 1u64
+    }
+    curfew.model.sanitize_max(out, RELEASE_NOTES_MAX)
+}
+
+fn check_error(current: str, error: str, status: u64) -> UpdateCheck {
+    UpdateCheck {
+        state: "error".clone(), error: error.clone(), current: current.clone(), available: false,
+        http_status: status, source: UPDATES_SOURCE_ID.clone(),
+    }
+}
+
+/// Turn the GitHub release JSON into a check result. Drafts and prereleases are
+/// ignored (an unexpected unstable payload is `malformed`); the assets must be
+/// exactly `Curfew-<version>.dmg` and `Curfew-<version>.dmg.sha256` on the
+/// GitHub release host — a checksum in the release body is never parsed.
+pub fn check_from_json(text: str, current_version: str) -> UpdateCheck {
+    if !version_parse(current_version.clone()).ok {
+        return check_error(current_version, "invalid_current".clone(), 0u64)
+    }
+    let decoded: Option<GhRelease> = try { .Some(std.json.decode<GhRelease>(text.clone())?) } catch {
+        std.json.Bad { .. } => .None
+    }
+    let rel = match decoded {
+        .Some(r) => r,
+        .None => return check_error(current_version, "malformed".clone(), 0u64),
+    }
+    if rel.draft || rel.prerelease {
+        return check_error(current_version, "malformed".clone(), 0u64)
+    }
+    let ver = version_parse(rel.tag_name.clone())
+    if !ver.ok { return check_error(current_version, "malformed".clone(), 0u64) }
+    let version = version_text(ver)
+    let mut_ck = UpdateCheck {
+        state: "ok_up_to_date".clone(), error: "".clone(), current: current_version.clone(),
+        available: false, version: version.clone(),
+        release_name: curfew.model.sanitize_max(rel.name.clone(), 120u64),
+        release_url: release_page_url(rel.html_url.clone()),
+        notes: "".clone(), asset_name: "".clone(), asset_size: 0u64, asset_url: "".clone(),
+        sha_name: "".clone(), sha_url: "".clone(), http_status: 200u64,
+        source: UPDATES_SOURCE_ID.clone(),
+    }
+    if !version_newer(version.clone(), current_version.clone()) {
+        return mut_ck
+    }
+    // stable newer release: require both assets
+    let want_dmg = dmg_asset_name(version.clone())
+    let want_sha = sha_asset_name(version.clone())
+    let mut_dmg = GhAsset {}
+    let mut_sha = GhAsset {}
+    let found_dmg = false
+    let found_sha = false
+    for a in rel.assets {
+        if a.name == want_dmg {
+            found_dmg = true
+            mut_dmg = a.clone()
+        } else if a.name == want_sha {
+            found_sha = true
+            mut_sha = a.clone()
+        }
+    }
+    if !found_dmg || !found_sha {
+        return check_error(current_version.clone(), "no_asset".clone(), 200u64)
+    }
+    if !gh_asset_url_ok(mut_dmg.browser_download_url.clone()) || !gh_asset_url_ok(mut_sha.browser_download_url.clone()) {
+        return check_error(current_version.clone(), "no_asset".clone(), 200u64)
+    }
+    if mut_dmg.size == 0u64 || mut_dmg.size > UPDATES_MAX_DMG {
+        return check_error(current_version.clone(), "no_asset".clone(), 200u64)
+    }
+    mut_ck.state = "ok_available".clone()
+    mut_ck.available = true
+    mut_ck.notes = notes_strip_schemes(rel.body.clone())
+    mut_ck.asset_name = want_dmg
+    mut_ck.asset_size = mut_dmg.size
+    mut_ck.asset_url = mut_dmg.browser_download_url.clone()
+    mut_ck.sha_name = want_sha
+    mut_ck.sha_url = mut_sha.browser_download_url.clone()
+    mut_ck
+}
+
+/// Release page is the fixed public GitHub release URL; any other link is
+/// discarded so `Open release page` can only ever open this repository.
+fn release_page_url(html_url: str) -> str {
+    if html_url.starts_with("https://github.com/adelvillar1/curfew/releases") {
+        return html_url.clone()
+    }
+    UPDATES_RELEASE_PAGE.clone()
+}
+
+/// Map a transport result to the named check states.
+pub fn check_from_http(status: u64, body: str, transport_error: str, current_version: str) -> UpdateCheck {
+    if transport_error != "" {
+        if transport_error == "timeout" {
+            return check_error(current_version, "timeout".clone(), 0u64)
+        }
+        if transport_error == "offline" {
+            return check_error(current_version, "offline".clone(), 0u64)
+        }
+        if transport_error == "response-too-large" {
+            return check_error(current_version, "malformed".clone(), status)
+        }
+        return check_error(current_version, "transport".clone(), status)
+    }
+    if status == 403u64 || status == 429u64 {
+        return check_error(current_version, "rate_limited".clone(), status)
+    }
+    if status < 200u64 || status >= 300u64 {
+        return check_error(current_version, "http_error".clone(), status)
+    }
+    check_from_json(body, current_version)
+}
+
+/// Human status line (pure, used by the CLI and the Settings card).
+pub fn check_headline(ck: UpdateCheck) -> str {
+    if ck.error == "offline" { return "Update check failed: offline (no network request succeeded)".clone() }
+    if ck.error == "timeout" { return "Update check failed: timed out".clone() }
+    if ck.error == "rate_limited" { return "Update check failed: GitHub API rate limit (HTTP ${ck.http_status}); try again later".clone() }
+    if ck.error == "http_error" { return "Update check failed: GitHub answered HTTP ${ck.http_status}".clone() }
+    if ck.error == "malformed" { return "Update check failed: the release payload was not a stable Curfew release".clone() }
+    if ck.error == "no_asset" { return "Update ${ck.version} has no installable pair (Curfew-${ck.version}.dmg and .sha256)".clone() }
+    if ck.error == "invalid_current" { return "Update check failed: current version '${ck.current}' is not a valid semantic version".clone() }
+    if ck.error == "transport" { return "Update check failed: the local transport child could not run".clone() }
+    if ck.available { return "Update available: ${ck.version} (you have ${ck.current}) · source GitHub · adelvillar1/curfew".clone() }
+    "Up to date (${ck.current}); latest stable is ${ck.version}".clone()
+}
+
+// ---------------------------------------------------------------- checksums
+
+fn hex_lower_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+}
+
+fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 70u8 { b + 32u8 } else { b }
+}
+
+/// First 64-hex SHA-256 digest in a `.sha256` asset (`<hex>  <name>`,
+/// `<hex> *<name>` or bare hex). Returns "" when no valid digest is present.
+pub fn parse_sha256_text(text: str) -> str {
+    let run = "".clone()
+    let over = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if hex_lower_byte(b) {
+            if run.len() < 64u64 {
+                run = "${run}${text[i..i + 1u64]}"
+            } else {
+                over = true
+            }
+        } else {
+            if run.len() == 64u64 && !over { return sha_normalize(run.clone()) }
+            run = "".clone()
+            over = false
+        }
+    }
+    if run.len() == 64u64 && !over { return sha_normalize(run) }
+    "".clone()
+}
+
+/// Lowercase a 64-hex digest; "" when the input is not 64 hex characters.
+pub fn sha_normalize(s: str) -> str {
+    let t = s.trim().clone()
+    if t.len() != 64u64 { return "".clone() }
+    let out = "".clone()
+    for i in 0..64u64 {
+        let b = t.byte(i)
+        if !hex_lower_byte(b) { return "".clone() }
+        let lb = lower_byte(b)
+        let ch = std.text.from_scalar(lb.to_u32())
+        out = "${out}${ch}"
+    }
+    out
+}
+
+pub fn sha_is_valid(s: str) -> bool {
+    sha_normalize(s.clone()).len() == 64u64
+}
+
+// ---------------------------------------------------------------- paths and preview
+
+pub fn updates_dir(store_root: str) -> str {
+    "${store_root}/${UPDATES_DIR}".clone()
+}
+
+pub fn update_log_path(store_root: str) -> str {
+    "${store_root}/${UPDATES_DIR}/${UPDATE_LOG_FILE}".clone()
+}
+
+pub fn download_dir(store_root: str, version: str) -> str {
+    "${store_root}/${UPDATES_DIR}/${version}".clone()
+}
+
+pub fn staged_app_path(store_root: str, version: str) -> str {
+    "${store_root}/${UPDATES_DIR}/${UPDATES_STAGED_DIR}/Curfew-${version}.app".clone()
+}
+
+pub fn mount_point(store_root: str, version: str) -> str {
+    "${store_root}/${UPDATES_DIR}/${UPDATES_MOUNT_DIR}/${version}".clone()
+}
+
+pub fn backup_app_path(store_root: str, old_version: str) -> str {
+    "${store_root}/${UPDATES_DIR}/${UPDATES_PREVIOUS_DIR}/Curfew-${old_version}.app".clone()
+}
+
+/// Exact preview shown before Install & relaunch. Pure: every refusal is decided
+/// from the supplied facts (no I/O).
+@derive(Eq, std.Json)
+pub struct InstallPreview {
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Refusal")
+    refusal: str = ""
+    @std.Json(rename: "CurrentVersion")
+    current_version: str = ""
+    @std.Json(rename: "CurrentBuild")
+    current_build: str = ""
+    @std.Json(rename: "TargetVersion")
+    target_version: str = ""
+    @std.Json(rename: "TargetBuild")
+    target_build: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "AppPath")
+    app_path: str = ""
+    @std.Json(rename: "StagedPath")
+    staged_path: str = ""
+    @std.Json(rename: "BackupPath")
+    backup_path: str = ""
+    @std.Json(rename: "Sha256")
+    sha256: str = ""
+    @std.Json(rename: "Source")
+    source: str = UPDATES_SOURCE_LABEL
+    @std.Json(rename: "Signature")
+    signature: str = SIGNATURE_LABEL
+    @std.Json(rename: "Restores")
+    restores: str = RESTORE_PROMISE
+}
+
+/// Build the install preview and decide every refusal. Rules: only
+/// `dev.curfew.app` at the running bundle location; never the legacy menubar
+/// app (`dev.curfew.menubar` / `Curfew-legacy-*`); never a translocated or
+/// read-only DMG location (`/Volumes/...`); the target directory must be
+/// writable; the target version must be a valid version newer than the current
+/// one and the staged digest must be a valid SHA-256. No root is ever used.
+pub fn install_preview(
+    current_version: str, current_build: str, current_id: str, current_path: str,
+    target_version: str, target_build: str, target_id: str,
+    sha256: str, store_root: str, target_writable: bool,
+) -> InstallPreview {
+    let p = InstallPreview {
+        ok: false, refusal: "".clone(),
+        current_version: current_version.clone(), current_build: current_build.clone(),
+        target_version: target_version.clone(), target_build: target_build.clone(),
+        bundle_id: target_id.clone(), app_path: current_path.clone(),
+        staged_path: staged_app_path(store_root.clone(), target_version.clone()),
+        backup_path: backup_app_path(store_root.clone(), current_version.clone()),
+        sha256: sha_normalize(sha256.clone()),
+        source: UPDATES_SOURCE_LABEL.clone(), signature: SIGNATURE_LABEL.clone(),
+        restores: RESTORE_PROMISE.clone(),
+    }
+    if current_id == BUNDLE_ID_LEGACY || current_path.contains(LEGACY_MARKER.clone()) {
+        p.refusal = "legacy app (dev.curfew.menubar) is never replaced".clone()
+        return p
+    }
+    if current_id != BUNDLE_ID_APP {
+        p.refusal = "current bundle is not dev.curfew.app (${current_id})".clone()
+        return p
+    }
+    if !current_path.starts_with("/".clone()) || !current_path.ends_with(".app".clone()) {
+        p.refusal = "current bundle path is not an app bundle".clone()
+        return p
+    }
+    if current_path.starts_with("/Volumes/".clone()) || current_path.contains("/AppTranslocation/".clone()) {
+        p.refusal = "the app is running from a read-only DMG or a translocated volume".clone()
+        return p
+    }
+    if target_id != BUNDLE_ID_APP {
+        p.refusal = "target bundle is not dev.curfew.app (${target_id})".clone()
+        return p
+    }
+    if !version_parse(current_version.clone()).ok {
+        p.refusal = "current version is not a valid semantic version".clone()
+        return p
+    }
+    if !version_parse(target_version.clone()).ok {
+        p.refusal = "target version is not a valid semantic version".clone()
+        return p
+    }
+    if !version_newer(target_version.clone(), current_version.clone()) {
+        p.refusal = "target version ${target_version} is not newer than ${current_version}".clone()
+        return p
+    }
+    if !target_writable {
+        p.refusal = "target directory is not writable: ${current_path}".clone()
+        return p
+    }
+    if !sha_is_valid(sha256.clone()) {
+        p.refusal = "staged asset has no valid SHA-256 digest".clone()
+        return p
+    }
+    p.ok = true
+    p
+}
+
+// ---------------------------------------------------------------- update log
+
+@derive(Eq, std.Json)
+pub struct UpdateLogRec {
+    @std.Json(rename: "Ts")
+    ts: u64 = 0u64
+    @std.Json(rename: "From")
+    from: str = ""
+    @std.Json(rename: "To")
+    to: str = ""
+    @std.Json(rename: "Sha256")
+    sha256: str = ""
+    @std.Json(rename: "Source")
+    source: str = UPDATES_SOURCE_ID
+    @std.Json(rename: "Result")
+    result: str = ""
+}
+
+/// One non-secret update-log line (no paths, no key). `result` is `installed`,
+/// `rolled_back`, `failed:<reason>` or `refused:<reason>`.
+pub fn update_log_line(rec: UpdateLogRec) -> str {
+    if rec.source != UPDATES_SOURCE_ID { return "".clone() }
+    "${std.json.encode(rec)}\n".clone()
+}
+
+// ---------------------------------------------------------------- display helpers
+
+pub fn availability_label(ck: UpdateCheck) -> str {
+    if ck.error != "" { return "Check failed".clone() }
+    if ck.available { return "Update available".clone() }
+    "Up to date".clone()
+}
+
+pub fn asset_label(ck: UpdateCheck) -> str {
+    if ck.asset_name == "" { return "No installable asset".clone() }
+    "${ck.asset_name} · ${fmt_bytes(ck.asset_size)}".clone()
+}
+
+fn fmt_bytes(b: u64) -> str {
+    if b < 1024u64 { return "${b} B" }
+    if b < 1024u64 * 1024u64 { return "${b / 1024u64} KB" }
+    let mb10 = b / (1024u64 * 1024u64 / 10u64)
+    "${mb10 / 10u64}.${mb10 % 10u64} MB".clone()
+}
+
+/// Seconds until the next automatic check is allowed (0 = allowed now). Auto
+/// check is default-off and at most once per 24 hours when enabled.
+pub fn auto_check_due(auto_check: bool, auto_checked: bool, last_checked: u64, now: u64) -> bool {
+    if !auto_check || auto_checked { return false }
+    if last_checked == 0u64 { return true }
+    if now <= last_checked { return false }
+    now - last_checked >= UPDATES_AUTO_INTERVAL_SECS
+}
+
+// ---------------------------------------------------------------- verification results
+
+@derive(Eq, std.Json)
+pub struct AppInfo {
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Error")
+    error: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "Build")
+    build: str = ""
+}
+
+/// Outcome of download + checksum + mount + bundle/version/codesign checks and
+/// staging. `Error` is "" only on success; otherwise a named refusal:
+/// `download-failed`, `size-cap`, `checksum-mismatch`, `no-sha-asset`,
+/// `mount-failed`, `bundle-id-mismatch`, `version-mismatch`, `signature-failed`,
+/// `stage-failed`.
+@derive(Eq, std.Json)
+pub struct VerifyResult {
+    @std.Json(rename: "Ok")
+    ok: bool = false
+    @std.Json(rename: "Error")
+    error: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "Build")
+    build: str = ""
+    @std.Json(rename: "Sha256")
+    sha256: str = ""
+    @std.Json(rename: "Size")
+    size: u64 = 0u64
+    @std.Json(rename: "DmgPath")
+    dmg_path: str = ""
+    @std.Json(rename: "StagedPath")
+    staged_path: str = ""
+    @std.Json(rename: "Signature")
+    signature: str = SIGNATURE_LABEL
+}

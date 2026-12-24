@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curfew — Settings + in-app updates (mockup, 2026-12-24)</title>
+<link rel="stylesheet" href="../2026-12-22-curfew-rewrite/tokens.css">
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.42;-webkit-font-smoothing:antialiased}
+  .app{position:relative;display:grid;grid-template-columns:214px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100vh;min-height:768px;overflow:hidden}
+  .rail{border-right:1px solid var(--line-soft);background:var(--bg-2);display:flex;flex-direction:column;padding:32px 12px 12px;gap:10px;min-height:0;overflow:hidden}
+  .brand{display:flex;gap:9px;align-items:center;padding:2px 4px 4px}
+  .mark{width:23px;height:23px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+  .mark:after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--accent-ink);opacity:.8}
+  .brand h1{font-size:13px;letter-spacing:.09em;margin:0;line-height:1.1}
+  .brand small{display:block;color:var(--faint);font-size:10px;letter-spacing:.04em;margin-top:2px}
+  nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
+  nav button{all:unset;display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-radius:7px;color:var(--muted);font-size:12.5px}
+  nav button.on{background:var(--panel-2);color:var(--ink)}
+  nav .cnt{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+  .rail .sp{flex:1}
+  .witness{border:1px solid var(--line-soft);border-radius:9px;padding:8px 10px;background:var(--panel);font-size:10.5px;color:var(--muted)}
+  .witness b{display:block;color:var(--ink-2);font-size:11px;margin-bottom:2px}
+  .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);margin-right:5px}
+  .main{display:flex;flex-direction:column;min-width:0;min-height:0}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:12px 26px;border-bottom:1px solid var(--line-soft);background:linear-gradient(180deg,var(--bg-2),var(--bg))}
+  .top .crumb{font-size:11px;color:var(--muted)}
+  .top .crumb b{color:var(--ink);font-weight:600}
+  .top .tools{display:flex;gap:8px}
+  .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink-2);padding:6px 10px;border-radius:7px;font:inherit;font-size:11px;cursor:pointer}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+  .btn.danger{background:var(--amber);border-color:var(--amber);color:var(--accent-ink);font-weight:600}
+  .btn.ghost{background:transparent;border-color:transparent;color:var(--accent)}
+  .content{padding:20px 26px 34px;overflow:auto;min-height:0}
+  h2{font-size:21px;letter-spacing:-.02em;margin:0 0 3px}
+  .lede{color:var(--muted);font-size:12px;margin:0 0 14px;max-width:760px}
+  .card{border:1px solid var(--line-soft);background:var(--panel);border-radius:11px;margin-bottom:12px;padding:13px 15px 14px;min-width:0}
+  .card h3{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2);margin:0 0 2px}
+  .card .why{color:var(--faint);font-size:11px;margin:0 0 9px}
+  .rows{display:grid;grid-template-columns:minmax(180px,1fr) minmax(240px,1.3fr);gap:8px 18px;align-items:center}
+  .rows.stack{grid-template-columns:1fr}
+  .row{display:contents}
+  .lbl{color:var(--ink-2);font-size:12px}
+  .lbl small{display:block;color:var(--faint);font-size:10.5px;margin-top:1px}
+  .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+  .field{width:100%;border:1px solid var(--line);background:var(--bg-2);color:var(--ink);border-radius:7px;padding:6px 9px;font:inherit;font-size:12px;min-width:0}
+  .field.mono{font-family:var(--mono);font-size:11px;overflow-wrap:anywhere;white-space:normal}
+  .field.wrap{display:block;min-height:28px;line-height:1.45}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg span{padding:5px 11px;font-size:11.5px;color:var(--muted)}
+  .seg .on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+  .tos{display:inline-flex;align-items:center;width:36px;height:19px;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--panel-3);cursor:default}
+  .tos i{width:13px;height:13px;border-radius:50%;background:var(--accent);display:block;transform:translateX(17px)}
+  .tos.off i{background:var(--faint);transform:translateX(0)}
+  .tos-lbl{font-size:11.5px;color:var(--ink-2)}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:600;border:1px solid var(--line);color:var(--muted)}
+  .badge.ok{color:var(--sage);border-color:var(--sage)}
+  .badge.warn{color:var(--amber);border-color:var(--amber)}
+  .badge.err{color:var(--rust);border-color:var(--rust)}
+  .badge.accent{color:var(--accent);border-color:var(--accent)}
+  .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+  .note{font-size:11px;color:var(--muted);margin-top:7px}
+  .note.ok{color:var(--sage)}
+  .note.warn{color:var(--amber)}
+  .note.err{color:var(--rust)}
+  .pathrow{display:flex;justify-content:space-between;gap:10px;align-items:center;border:1px solid var(--line-soft);border-radius:8px;padding:7px 9px;background:var(--bg-2);margin-top:6px}
+  .pathrow code{font-family:var(--mono);font-size:11px;color:var(--ink-2);overflow-wrap:anywhere}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:11.5px}
+  .kv span:nth-child(odd){color:var(--faint)}
+  .modal-scrim{display:none;position:fixed;inset:0;background:var(--scrim,rgba(0,0,0,.45));align-items:center;justify-content:center;padding:24px}
+  body.show-modal .modal-scrim{display:flex}
+  .modal{width:min(640px,92vw);max-height:86vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .modal h3{margin:0 0 3px;font-size:15px}
+  .modal .sub{color:var(--muted);font-size:11.5px;margin-bottom:10px}
+  .modal .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+  .statecard{border:1px solid var(--line-soft);border-radius:10px;background:var(--bg-2);padding:11px 12px;margin-top:10px}
+  .statecard .st{font-weight:600;font-size:12.5px}
+  .statecard .sd{color:var(--muted);font-size:11.5px;margin-top:2px}
+  .bar{height:6px;border-radius:4px;background:var(--panel-3);overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;background:var(--accent);width:62%}
+  .spinner{display:inline-block;width:10px;height:10px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%;margin-right:6px;vertical-align:-1px}
+  .variant{display:none}
+  body.v-main .variant.main{display:block}
+  body.v-available .variant.available{display:block}
+  body.v-modal .variant.modal{display:block}
+  body.v-service .variant.service{display:block}
+  body.v-104 .variant.w1024{display:grid}
+  .two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+  body.v-104 .two-col{grid-template-columns:1fr}
+</style>
+</head>
+<body class="v-main">
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><div class="mark"></div><div><h1>CURFEW</h1><small>control your unruly mac</small></div></div>
+    <nav>
+      <button><span>Overview</span><span class="cnt">12</span></button>
+      <button><span>Processes</span><span class="cnt">441</span></button>
+      <button><span>Memory</span><span class="cnt">54% free</span></button>
+      <button><span>Ports</span><span class="cnt">37</span></button>
+      <button><span>Disk</span><span class="cnt">83.9 GB</span></button>
+      <button><span>Sessions</span><span class="cnt">4 trees</span></button>
+      <button><span>Startup</span><span class="cnt">12</span></button>
+      <button><span>MCP</span><span class="cnt">15</span></button>
+      <button><span>Apps</span><span class="cnt">111</span></button>
+      <button><span>Sweep</span><span class="cnt"></span></button>
+      <button class="on"><span>Settings</span><span class="cnt">⌘-</span></button>
+    </nav>
+    <div class="sp"></div>
+    <div class="witness"><b><span class="dot"></span>Witness armed</b>3 samples · every 15 s</div>
+  </aside>
+  <section class="main">
+    <div class="top">
+      <div class="crumb">Curfew / <b>Settings</b></div>
+      <div class="tools"><button class="btn">Rescan</button><button class="btn">Paper</button></div>
+    </div>
+    <div class="content">
+      <h2>Settings</h2>
+      <p class="lede">Local preferences for this Mac. No telemetry; the only network paths are an explicit AI advice request and the opted-in update check.</p>
+
+      <!-- Appearance + refresh -->
+      <div class="two-col">
+        <div class="card">
+          <h3>Appearance</h3>
+          <p class="why">Saved on this Mac; the topbar toggle updates the default for the next launch.</p>
+          <div class="rows">
+            <div class="row"><div class="lbl">Default theme<small>Night is the dark graphite theme.</small></div>
+              <div class="ctl"><div class="seg"><span class="on">Night</span><span>Paper</span></div></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Background refresh</h3>
+          <p class="why">Pauses on Sweep, Disk and any open preview or modal. Rescan always works.</p>
+          <div class="rows">
+            <div class="row"><div class="lbl">Auto refresh</div><div class="ctl"><div class="tos"><i></i></div><span class="tos-lbl">On</span></div></div>
+            <div class="row"><div class="lbl">Base interval<small>Seconds between scans (15–300)</small></div>
+              <div class="ctl"><input class="field mono" value="30" style="max-width:110px"><span class="mono">s · backoff 30→120 s</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI alternatives -->
+      <div class="card">
+        <h3>AI alternatives (advisor)</h3>
+        <p class="why">Explicit request only. Sends the redacted payload; the key is stored only in the macOS Keychain and is never shown or logged.</p>
+        <div class="rows">
+          <div class="row"><div class="lbl">Advisor enabled</div><div class="ctl"><div class="tos"><i></i></div><span class="tos-lbl">On</span></div></div>
+          <div class="row"><div class="lbl">Provider URL</div><div class="ctl"><div class="field mono wrap">https://opencode.ai/inference/go/openai/v1/chat/completions</div></div></div>
+          <div class="row"><div class="lbl">Model</div><div class="ctl"><input class="field mono" value="deepseek-v4.1-flash" style="max-width:260px"></div></div>
+          <div class="row"><div class="lbl">Cache TTL<small>Days before a cached answer is stale (1–30)</small></div>
+            <div class="ctl"><input class="field mono" value="7" style="max-width:90px"><span class="mono">days</span></div></div>
+          <div class="row"><div class="lbl">API key<small>Masked · stored in Keychain (service dev.curfew.app.advisor)</small></div>
+            <div class="ctl">
+              <input class="field mono" type="password" value="sk-masked-not-real" style="max-width:250px">
+              <button class="btn">Show</button>
+              <button class="btn primary">Save</button>
+              <button class="btn">Clear</button>
+            </div></div>
+        </div>
+        <div class="note ok">Saved in Keychain · effective: https://opencode.ai/inference/go/openai/v1/chat/completions · deepseek-v4.1-flash · cache 7 days</div>
+        <div class="note">Status options: <span class="badge">Saved in Keychain</span> <span class="badge">Using environment</span> <span class="badge">Using ~/.hermes/.env</span> <span class="badge">No key</span></div>
+        <div class="note"><button class="btn">Clear advisor cache</button> <span class="mono">empties ~/Library/Application Support/Curfew/v2/advice</span></div>
+      </div>
+
+      <!-- Updates -->
+      <div class="card">
+        <h3>Updates</h3>
+        <p class="why">Release source is read-only: GitHub releases of adelvillar1/curfew. Nothing downloads or installs without your click.</p>
+        <div class="rows">
+          <div class="row"><div class="lbl">Release source</div><div class="ctl"><span class="badge accent">GitHub · adelvillar1/curfew</span><span class="mono">fixed — no selector</span></div></div>
+          <div class="row"><div class="lbl">Check automatically<small>Default off; at most once per 24 h on launch</small></div>
+            <div class="ctl"><div class="tos off"><i></i></div><span class="tos-lbl">Off</span></div></div>
+          <div class="row"><div class="lbl">Current version</div><div class="ctl"><span class="mono">2.0.0 · build 4d92926</span></div></div>
+          <div class="row"><div class="lbl">Last checked</div><div class="ctl"><span class="mono">Never</span></div></div>
+        </div>
+        <div class="note"><button class="btn primary">Check now</button> <button class="btn ghost">Open release page</button> <span class="mono">no request is made until you click</span></div>
+      </div>
+
+      <!-- Protection -->
+      <div class="card">
+        <h3>Protection</h3>
+        <p class="why">Extra protected paths are treated as Keep: never swept, quarantined or uninstalled. Absolute paths only; no .., no system or store paths.</p>
+        <div class="pathrow"><code>/Users/owner/Projects/client-work</code><span class="badge">Keep · user-protected</span><button class="btn">Remove</button></div>
+        <div class="pathrow"><code>/Users/owner/Photos/2026-archive</code><span class="badge">Keep · user-protected</span><button class="btn">Remove</button></div>
+        <div class="ctl" style="margin-top:9px"><input class="field mono" placeholder="/absolute/path to protect" style="max-width:420px"><button class="btn primary">Add path</button></div>
+        <div class="note">Built-in protections: ~/.hermes, Curfew store, /System, /usr, app bundles, .git, current session cwd, live write-held paths, remote-access config.</div>
+      </div>
+
+      <!-- About -->
+      <div class="card">
+        <h3>About</h3>
+        <div class="kv">
+          <span>Version</span><span class="mono">2.0.0 (build 4d92926) · ad-hoc signed, not notarized</span>
+          <span>Store</span><span class="mono">~/Library/Application Support/Curfew/v2</span>
+          <span>Config</span><span class="mono">…/v2/settings.json (schema v1, mode 0600, no secrets)</span>
+          <span>Updates</span><span class="mono">~/Library/Application Support/Curfew/v2/updates/</span>
+        </div>
+        <div class="note"><button class="btn">GitHub release page</button> <button class="btn ghost">MITNC-1.0 license</button></div>
+        <div class="note"><button class="btn danger">Reset settings to defaults</button> <span class="mono">keeps the Keychain API key unless cleared separately</span></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ================= modal states ================= -->
+<div class="modal-scrim">
+  <div class="modal" id="modal">
+    <div class="variant service">
+      <h3>Update available</h3>
+      <div class="sub">GitHub · adelvillar1/curfew · you have 2.0.0 · release 2.1.0</div>
+      <div class="kv">
+        <span>Asset</span><span class="mono">Curfew-2.1.0.dmg · 3.0 MB</span>
+        <span>Checksum</span><span class="mono">Curfew-2.1.0.dmg.sha256 · verified after download</span>
+        <span>Signature</span><span class="mono">ad-hoc signed, not notarized</span>
+      </div>
+      <div class="note">Release notes: Settings page, in-app updates from GitHub releases, checksum-verified install. Streamlines local preferences; nothing installs silently.</div>
+      <div class="foot"><button class="btn">Not now</button><button class="btn primary">Download &amp; verify</button></div>
+    </div>
+    <div class="variant modal">
+      <h3 id="m-title">Install &amp; relaunch</h3>
+      <div class="sub" id="m-sub">Exact preview — nothing happens until you confirm.</div>
+      <div class="kv" id="m-kv">
+        <span>Current</span><span class="mono">2.0.0 · build 4d92926</span>
+        <span>Target</span><span class="mono">2.1.0 · build abc1234</span>
+        <span>Bundle</span><span class="mono">dev.curfew.app</span>
+        <span>Path</span><span class="mono">~/Applications/Curfew.app</span>
+        <span>SHA-256</span><span class="mono">e496045d…2ee594</span>
+        <span>Source</span><span class="mono">GitHub · adelvillar1/curfew</span>
+        <span>Backup</span><span class="mono">…/v2/updates/previous/Curfew-2.0.0.app</span>
+      </div>
+      <div class="note warn" id="m-warn">Previous app will be restored if the swap fails. The current window closes after the new version opens.</div>
+      <div class="foot"><button class="btn">Cancel</button><button class="btn primary">Install &amp; relaunch</button></div>
+    </div>
+  </div>
+</div>
+<script>
+  const p = new URLSearchParams(location.search);
+  const theme = p.get('theme') || 'night';
+  document.documentElement.dataset.theme = theme === 'paper' ? 'light' : 'dark';
+  const view = p.get('view') || 'main';
+  document.body.className = 'v-' + view;
+  if (p.get('size') === '1024') document.body.classList.add('v-104');
+  if (view === 'service') document.body.classList.add('show-modal');
+  const m = p.get('modal');
+  if (m) {
+    document.body.classList.add('show-modal');
+    const title = document.getElementById('m-title');
+    const sub = document.getElementById('m-sub');
+    const kv = document.getElementById('m-kv');
+    const foot = document.querySelector('.variant.modal .foot');
+    const warn = document.getElementById('m-warn');
+    if (m === 'checking' || m === 'download' || m === 'verifying' || m === 'done' || m === 'failed' || m === 'checkerror') warn.style.display = 'none';
+    if (m === 'checking') {
+      title.textContent = 'Checking for updates…';
+      sub.innerHTML = '<span class="spinner"></span>One metadata request to GitHub releases (api.github.com)';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn">Cancel</button>';
+    } else if (m === 'download') {
+      title.textContent = 'Downloading update 2.1.0';
+      sub.textContent = 'Curfew-2.1.0.dmg and its .sha256 asset → ~/Library/Application Support/Curfew/v2/updates/2.1.0/';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn">Cancel</button>';
+      kv.insertAdjacentHTML('afterend', '<div class="bar"><i style="width:62%"></i></div>');
+    } else if (m === 'verifying') {
+      title.textContent = 'Verifying 2.1.0';
+      sub.innerHTML = '<span class="spinner"></span>shasum -a 256 · hdiutil read-only mount · bundle id/version · codesign --verify --deep --strict';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn">Cancel</button>';
+    } else if (m === 'ready') {
+      title.textContent = 'Ready to install 2.1.0';
+      sub.textContent = 'Checksum matches · dev.curfew.app 2.1.0 · ad-hoc signed, not notarized';
+    } else if (m === 'installing') {
+      title.textContent = 'Installing 2.1.0';
+      sub.innerHTML = '<span class="spinner"></span>Backing up 2.0.0 → swapping the bundle at ~/Applications/Curfew.app → opening the new version';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn" disabled>Installing…</button>';
+    } else if (m === 'done') {
+      title.textContent = 'Installed 2.1.0';
+      sub.textContent = 'The new version was verified (dev.curfew.app 2.1.0) and opened. Logged to updates/update-log.jsonl.';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn primary">Close</button>';
+    } else if (m === 'failed') {
+      title.textContent = 'Update failed';
+      sub.textContent = 'Checksum mismatch — the download did not match Curfew-2.1.0.dmg.sha256. The installed 2.0.0 app was left untouched.';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn">Close</button><button class="btn primary">Try again</button>';
+    } else if (m === 'checkerror') {
+      title.textContent = 'Update check failed';
+      sub.textContent = 'GitHub API rate limit (HTTP 403). Try again later; nothing was downloaded.';
+      kv.style.display = 'none';
+      foot.innerHTML = '<button class="btn primary">Close</button>';
+    }
+  }
+</script>
+</body>
+</html>

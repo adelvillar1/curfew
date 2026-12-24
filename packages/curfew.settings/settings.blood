@@ -1,0 +1,521 @@
+/// Curfew settings schema v1: defaults, parse, validation/clamp, effective
+/// advisor config precedence, protection-path rules, and the atomic 0600
+/// `settings.json` file layer.
+///
+/// No secret lives in this file or in `settings.json`: the API key is stored only
+/// through the injected keyring (`keyring.blood`), never encoded here. Unknown
+/// JSON keys are ignored; a parse or version failure falls back to defaults with
+/// a visible note (never a crash).
+namespace curfew.settings
+
+// ---------------------------------------------------------------- constants
+
+pub const SETTINGS_VERSION: u64 = 1u64
+pub const SETTINGS_FILE: str = "settings.json"
+pub const THEME_NIGHT: str = "night"
+pub const THEME_PAPER: str = "paper"
+pub const REFRESH_DEFAULT_SECS: u64 = 30u64
+pub const REFRESH_MIN_SECS: u64 = 15u64
+pub const REFRESH_MAX_SECS: u64 = 300u64
+pub const ADVISOR_URL_DEFAULT: str = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+pub const ADVISOR_MODEL_DEFAULT: str = "deepseek-v4.1-flash"
+pub const TTL_DAYS_DEFAULT: u64 = 7u64
+pub const TTL_DAYS_MIN: u64 = 1u64
+pub const TTL_DAYS_MAX: u64 = 30u64
+pub const EXTRA_PATHS_MAX: u64 = 64u64
+pub const EXTRA_PATH_MAX_LEN: u64 = 1024u64
+pub const ADVISOR_URL_MAX_LEN: u64 = 400u64
+pub const ADVISOR_MODEL_MAX_LEN: u64 = 80u64
+pub const KEY_ENV_NAME: str = "OPENCODE_GO_API_KEY"
+
+/// Key-source labels shown in Settings and the effective-config status line.
+pub const KEY_SOURCE_KEYCHAIN: str = "keychain"
+pub const KEY_SOURCE_ENV_OVERRIDE: str = "env-override"
+pub const KEY_SOURCE_ENV: str = "env"
+pub const KEY_SOURCE_DOTENV: str = "dotenv"
+pub const KEY_SOURCE_NONE: str = "none"
+
+// ---------------------------------------------------------------- documents
+
+@derive(Eq, std.Json)
+pub struct RefreshSettings {
+    @std.Json(rename: "Auto")
+    auto: bool = true
+    @std.Json(rename: "IntervalSecs")
+    interval_secs: u64 = REFRESH_DEFAULT_SECS
+}
+
+@derive(Eq, std.Json)
+pub struct AdvisorSettings {
+    @std.Json(rename: "Enabled")
+    enabled: bool = true
+    @std.Json(rename: "URL")
+    url: str = ADVISOR_URL_DEFAULT
+    @std.Json(rename: "Model")
+    model: str = ADVISOR_MODEL_DEFAULT
+    @std.Json(rename: "TtlDays")
+    ttl_days: u64 = TTL_DAYS_DEFAULT
+}
+
+@derive(Eq, std.Json)
+pub struct UpdateSettings {
+    @std.Json(rename: "AutoCheck")
+    auto_check: bool = false
+    @std.Json(rename: "LastChecked")
+    last_checked: u64 = 0u64
+}
+
+@derive(Eq, std.Json)
+pub struct ProtectionSettings {
+    @std.Json(rename: "ExtraPaths")
+    extra_paths: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct SettingsDoc {
+    @std.Json(rename: "Version")
+    version: u64 = SETTINGS_VERSION
+    @std.Json(rename: "Theme")
+    theme: str = "night"
+    @std.Json(rename: "Refresh")
+    refresh: RefreshSettings = RefreshSettings {}
+    @std.Json(rename: "Advisor")
+    advisor: AdvisorSettings = AdvisorSettings {}
+    @std.Json(rename: "Updates")
+    updates: UpdateSettings = UpdateSettings {}
+    @std.Json(rename: "Protection")
+    protection: ProtectionSettings = ProtectionSettings {}
+}
+
+/// Result of validation: the clamped document plus human notes about every
+/// value that was clamped or replaced by its default.
+pub struct SettingsValid {
+    doc: SettingsDoc = SettingsDoc {}
+    notes: Vec<str> = []
+}
+
+pub struct SettingsLoad {
+    doc: SettingsDoc = SettingsDoc {}
+    notes: Vec<str> = []
+    from_file: bool = false
+}
+
+pub struct SettingsParse {
+    ok: bool = true
+    doc: SettingsDoc = SettingsDoc {}
+    notes: Vec<str> = []
+}
+
+pub fn settings_default() -> SettingsDoc {
+    SettingsDoc {
+        version: SETTINGS_VERSION,
+        theme: THEME_NIGHT.clone(),
+        refresh: RefreshSettings { auto: true, interval_secs: REFRESH_DEFAULT_SECS },
+        advisor: AdvisorSettings {
+            enabled: true,
+            url: ADVISOR_URL_DEFAULT.clone(),
+            model: ADVISOR_MODEL_DEFAULT.clone(),
+            ttl_days: TTL_DAYS_DEFAULT,
+        },
+        updates: UpdateSettings { auto_check: false, last_checked: 0u64 },
+        protection: ProtectionSettings { extra_paths: Vec.new<str>() },
+    }
+}
+
+fn vec_one(s: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push(s.clone())
+    v
+}
+
+// ---------------------------------------------------------------- clamping
+
+fn clamp_u64(v: u64, lo: u64, hi: u64) -> u64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+/// Accepted advisor URL: an http(s) URL of bounded length; anything else falls
+/// back to the default (never a `file:` or data scheme).
+pub fn advisor_url_ok(url: str) -> bool {
+    let t = url.trim()
+    if t.len() == 0u64 || t.len() > ADVISOR_URL_MAX_LEN { return false }
+    if t.contains(" ") || t.contains("\n") || t.contains("\r") || t.contains("\t") { return false }
+    if t.starts_with("https://".clone()) { return t.len() > 8u64 }
+    if t.starts_with("http://".clone()) { return t.len() > 7u64 }
+    false
+}
+
+/// Accepted advisor model id: non-empty, bounded, printable ASCII only.
+pub fn advisor_model_ok(model: str) -> bool {
+    let t = model.trim()
+    if t.len() == 0u64 || t.len() > ADVISOR_MODEL_MAX_LEN { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 33u8 || b > 126u8 { return false }
+    }
+    true
+}
+
+/// Normalize one extra-protected path: trimmed, collapsed, no trailing slash.
+pub fn extra_path_normalize(raw: str) -> str {
+    let t = raw.trim().clone()
+    if t.len() == 0u64 { return "".clone() }
+    let n = curfew.model.normalize_path(t.clone())
+    n
+}
+
+/// Refusal reason for one proposed extra-protected path; empty string means
+/// accepted. Refuses non-absolute paths, `..`, over-long values, ancestors of
+/// the filesystem root, system locations, the Curfew store and `~/.hermes`.
+pub fn extra_path_refusal(raw: str, home: str) -> str {
+    let t = raw.trim().clone()
+    if t.len() == 0u64 { return "empty path".clone() }
+    if t.len() > EXTRA_PATH_MAX_LEN { return "path is too long".clone() }
+    if !t.starts_with("/".clone()) { return "must be an absolute path".clone() }
+    if curfew.model.has_dotdot(t.clone()) { return "must not contain ..".clone() }
+    let p = extra_path_normalize(t.clone())
+    if p == "/" { return "the filesystem root cannot be protected".clone() }
+    let reserved: [str; 16] = [
+        "/".clone(), "/System".clone(), "/usr".clone(), "/Applications".clone(), "/Library".clone(),
+        "/Library/Application Support".clone(), "/Library/Application Support/Curfew".clone(),
+        "/Users".clone(), "/private".clone(), "/etc".clone(), "/var".clone(), "/tmp".clone(),
+        "/bin".clone(), "/sbin".clone(), "/opt".clone(), "/dev".clone(),
+    ]
+    for r in reserved {
+        if p == r { return "reserved system or store path".clone() }
+        if r.starts_with("${p}/".clone()) { return "too broad (would cover a reserved path)".clone() }
+    }
+    if home.len() > 0u64 {
+        let hermes = "${home}/.hermes".clone()
+        let cstore = "${home}/Library/Application Support/Curfew".clone()
+        for r in [hermes.clone(), cstore.clone()] {
+            if p == r { return "reserved system or store path".clone() }
+            if r.starts_with("${p}/".clone()) { return "reserved system or store path".clone() }
+            if curfew.model.path_under(p.clone(), r) { return "reserved system or store path".clone() }
+        }
+        if p == home { return "the home directory itself cannot be protected".clone() }
+    }
+    "".clone()
+}
+
+/// Validate and dedupe the proposed extra paths; notes name every rejected entry.
+pub fn extra_paths_validate(raw: Vec<str>, home: str) -> (Vec<str>, Vec<str>) {
+    let out = Vec.new<str>()
+    let notes = Vec.new<str>()
+    for r in raw {
+        let why = extra_path_refusal(r.clone(), home.clone())
+        if why != "" {
+            notes.push("ignored protected path '${r}': ${why}".clone())
+            continue
+        }
+        let p = extra_path_normalize(r.clone())
+        let dup = false
+        for x in out.clone() {
+            if x == p { dup = true }
+        }
+        if dup { continue }
+        if out.len() >= EXTRA_PATHS_MAX {
+            notes.push("extra protected paths are capped at ${EXTRA_PATHS_MAX}; '${p}' was ignored".clone())
+            continue
+        }
+        out.push(p)
+    }
+    (out, notes)
+}
+
+/// True when `path` is protected by the user's extra list (same path or inside it).
+pub fn extra_path_protected(path: str, extra: Vec<str>) -> bool {
+    if extra.len() == 0u64 { return false }
+    let p = curfew.model.normalize_path(path.clone())
+    for e in extra {
+        if curfew.model.path_under(p.clone(), e.clone()) { return true }
+    }
+    false
+}
+
+/// Protection revision: changes whenever the validated extra list changes, so
+/// an open Sweep preview is invalidated by the selection signature.
+pub fn protection_revision(paths: Vec<str>) -> str {
+    let sorted = paths.clone()
+    let n = sorted.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && sorted[j - 1u64] > sorted[j] {
+            let tmp = sorted[j - 1u64].clone()
+            sorted[j - 1u64] = sorted[j].clone()
+            sorted[j] = tmp
+            j = j - 1u64
+        }
+        i = i + 1u64
+    }
+    let out = "${n}".clone()
+    for p in sorted { out = "${out}|${p}" }
+    out
+}
+
+/// Validate a decoded settings document: clamp every range, replace invalid
+/// values with defaults, and report each adjustment in `notes`.
+pub fn settings_validate(doc: SettingsDoc, home: str) -> SettingsValid {
+    let out = SettingsValid { doc: settings_default(), notes: Vec.new<str>() }
+    if doc.version != SETTINGS_VERSION {
+        out.notes.push("unsupported settings Version ${doc.version}; defaults used".clone())
+        return out
+    }
+    let theme = if doc.theme == THEME_NIGHT || doc.theme == THEME_PAPER { doc.theme.clone() } else {
+        out.notes.push("unknown Theme '${doc.theme}' replaced with ${THEME_NIGHT}".clone())
+        THEME_NIGHT.clone()
+    }
+    let interval = clamp_u64(doc.refresh.interval_secs, REFRESH_MIN_SECS, REFRESH_MAX_SECS)
+    if interval != doc.refresh.interval_secs {
+        out.notes.push("refresh interval ${doc.refresh.interval_secs}s clamped to ${interval}s".clone())
+    }
+    let url = if advisor_url_ok(doc.advisor.url.clone()) { doc.advisor.url.trim().clone() } else {
+        out.notes.push("advisor URL replaced with the default endpoint".clone())
+        ADVISOR_URL_DEFAULT.clone()
+    }
+    let model = if advisor_model_ok(doc.advisor.model.clone()) { doc.advisor.model.trim().clone() } else {
+        out.notes.push("advisor model replaced with the default model".clone())
+        ADVISOR_MODEL_DEFAULT.clone()
+    }
+    let ttl = clamp_u64(doc.advisor.ttl_days, TTL_DAYS_MIN, TTL_DAYS_MAX)
+    if ttl != doc.advisor.ttl_days {
+        out.notes.push("advisor cache TTL ${doc.advisor.ttl_days}d clamped to ${ttl}d".clone())
+    }
+    let validated = extra_paths_validate(doc.protection.extra_paths.clone(), home)
+    for n in validated.1 { out.notes.push(n.clone()) }
+
+    out.doc = SettingsDoc {
+        version: SETTINGS_VERSION,
+        theme,
+        refresh: RefreshSettings { auto: doc.refresh.auto, interval_secs: interval },
+        advisor: AdvisorSettings { enabled: doc.advisor.enabled, url, model, ttl_days: ttl },
+        updates: UpdateSettings { auto_check: doc.updates.auto_check, last_checked: doc.updates.last_checked },
+        protection: ProtectionSettings { extra_paths: validated.0.clone() },
+    }
+    out
+}
+
+/// Decode settings JSON text into a validated document. A JSON error returns
+/// defaults plus a note (`ok=false`), never a crash.
+pub fn settings_parse(text: str, home: str) -> SettingsParse {
+    if text.trim().len() == 0u64 {
+        return SettingsParse {
+            ok: false, doc: settings_default(),
+            notes: vec_one("settings file is empty — defaults used".clone()),
+        }
+    }
+    let decoded: Option<SettingsDoc> = try { .Some(std.json.decode<SettingsDoc>(text.clone())?) } catch {
+        std.json.Bad { .. } => .None
+    }
+    match decoded {
+        .Some(d) => {
+            let v = settings_validate(d, home)
+            SettingsParse { ok: true, doc: v.doc, notes: v.notes }
+        }
+        .None => SettingsParse {
+            ok: false, doc: settings_default(),
+            notes: vec_one("settings file is not valid JSON — defaults used".clone()),
+        },
+    }
+}
+
+pub fn settings_encode(doc: SettingsDoc) -> str {
+    std.json.encode(doc)
+}
+
+// ---------------------------------------------------------------- file layer
+
+pub fn settings_path(store_root: str) -> str {
+    "${store_root}/${SETTINGS_FILE}"
+}
+
+/// Load `<store>/settings.json`. Missing file → defaults with no note. Read,
+/// parse or version failure → defaults with a visible note (never a crash).
+pub fn settings_load(store_root: str, home: str) -> SettingsLoad needs { std.sys.Fs } {
+    let out = SettingsLoad { doc: settings_default(), notes: Vec.new<str>(), from_file: false }
+    if store_root.len() == 0u64 { return out }
+    let path = settings_path(store_root.clone())
+    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !present { return out }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => {
+            out.notes.push("settings file unreadable — defaults used".clone())
+            return out
+        }
+        std.Malformed { .. } => {
+            out.notes.push("settings file is not UTF-8 — defaults used".clone())
+            return out
+        }
+    }
+    let parsed = settings_parse(text, home)
+    for n in parsed.notes { out.notes.push(n.clone()) }
+    out.doc = parsed.doc
+    out.from_file = parsed.ok
+    out
+}
+
+/// Best-effort `chmod 600` through `/bin/chmod` (std.sys.Fs has no mode call).
+pub fn chmod_600(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/chmod".clone())
+    std.sys.arg(mut cmd, "600".clone())
+    std.sys.arg(mut cmd, path.clone())
+    std.sys.timeout(mut cmd, 5000000000u64)
+    try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Atomic 0600 write of `<store>/settings.json` (no secrets inside). Returns
+/// false when the write fails; the caller reports it, nothing crashes.
+pub fn settings_save(store_root: str, doc: SettingsDoc) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if store_root.len() == 0u64 { return false }
+    let made = try { std.sys.Fs.make_dir_all(store_root.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made { return false }
+    let path = settings_path(store_root.clone())
+    let wrote = try {
+        std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(settings_encode(doc)))?;
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote { return false }
+    let _ = chmod_600(path)
+    true
+}
+
+/// "Reset to defaults": defaults document; the Keychain key is untouched
+/// (clearing it is a separate explicit action).
+pub fn settings_reset() -> SettingsDoc {
+    settings_default()
+}
+
+// ---------------------------------------------------------------- effective advisor config
+
+/// Resolved advisor settings, including where the key came from (a label, never
+/// the key itself). Explicit `CURFEW_ADVISOR_*` environment overrides win over
+/// saved settings so tests/stubs can always redirect; saved settings win over
+/// the `OPENCODE_GO_API_KEY` environment / `~/.hermes/.env` fallback.
+pub struct AdvisorEffective {
+    enabled: bool = true
+    url: str = ""
+    model: str = ""
+    api_key: str = ""
+    key_source: str = "none"
+    ttl_secs: u64 = 604800u64
+}
+
+fn env_non_empty(name: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name) {
+        .Some(v) => v.trim().clone(),
+        .None => "".clone(),
+    }
+}
+
+/// Extract one key from `.env` text (first match; `export ` prefix and quotes
+/// tolerated). Pure; the value is never logged.
+pub fn dotenv_value(text: str, name: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.len() == 0u64 || t.starts_with("#".clone()) { continue }
+        let body = if t.starts_with("export ".clone()) { t[7u64..t.len()].trim().clone() } else { t.clone() }
+        let eq = try { std.text.find(body.clone(), "=".clone())? } catch { NotFound { .. } => 0u64 }
+        if eq == 0u64 { continue }
+        let k = body[0u64..eq].trim().clone()
+        if k != name { continue }
+        let val = body[eq + 1u64..body.len()].trim().clone()
+        if val.len() >= 2u64 {
+            let first = val.byte(0u64)
+            let last = val.byte(val.len() - 1u64)
+            if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+                return val[1u64..val.len() - 1u64].trim().clone()
+            }
+        }
+        return val
+    }
+    "".clone()
+}
+
+/// Key from `~/.hermes/.env` (only that key is read; file text goes nowhere else).
+pub fn dotenv_key(home: str, name: str) -> str needs { std.sys.Fs } {
+    if home.len() == 0u64 { return "".clone() }
+    let path = "${home}/.hermes/.env".clone()
+    let exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !exists { return "".clone() }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+    dotenv_value(text, name)
+}
+
+/// Effective URL/model/TTL from saved settings with explicit `CURFEW_ADVISOR_*`
+/// overrides applied. Pure given the two override strings.
+pub fn advisor_effective(
+    doc: SettingsDoc, env_url: str, env_model: str,
+) -> AdvisorEffective {
+    let url = if env_url.trim().len() > 0u64 { env_url.trim().clone() }
+        else if advisor_url_ok(doc.advisor.url.clone()) { doc.advisor.url.trim().clone() }
+        else { ADVISOR_URL_DEFAULT.clone() }
+    let model = if env_model.trim().len() > 0u64 { env_model.trim().clone() }
+        else if advisor_model_ok(doc.advisor.model.clone()) { doc.advisor.model.trim().clone() }
+        else { ADVISOR_MODEL_DEFAULT.clone() }
+    let ttl_days = clamp_u64(doc.advisor.ttl_days, TTL_DAYS_MIN, TTL_DAYS_MAX)
+    AdvisorEffective {
+        enabled: doc.advisor.enabled,
+        url,
+        model,
+        api_key: "".clone(),
+        key_source: KEY_SOURCE_NONE.clone(),
+        ttl_secs: ttl_days * 86400u64,
+    }
+}
+
+/// Key resolution: explicit `CURFEW_ADVISOR_API_KEY` > Keychain > 
+/// `OPENCODE_GO_API_KEY` env > `~/.hermes/.env` > none. Never logs the key.
+pub fn advisor_key_resolve(
+    kr: Keyring, env_key_override: str, env_key_plain: str, home: str,
+) -> (str, str) needs { std.sys.Fs, std.sys.Process } {
+    if env_key_override.trim().len() > 0u64 {
+        return (env_key_override.trim().clone(), KEY_SOURCE_ENV_OVERRIDE.clone())
+    }
+    let kg = keyring_get(kr)
+    if kg.present && kg.value.len() > 0u64 {
+        return (kg.value, KEY_SOURCE_KEYCHAIN.clone())
+    }
+    if env_key_plain.trim().len() > 0u64 {
+        return (env_key_plain.trim().clone(), KEY_SOURCE_ENV.clone())
+    }
+    let dk = dotenv_key(home, KEY_ENV_NAME.clone())
+    if dk.len() > 0u64 {
+        return (dk, KEY_SOURCE_DOTENV.clone())
+    }
+    ("".clone(), KEY_SOURCE_NONE.clone())
+}
+
+/// Full effective advisor config with real env + keyring resolution.
+pub fn advisor_effective_live(
+    doc: SettingsDoc, kr: Keyring, home: str,
+) -> AdvisorEffective needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let key = advisor_key_resolve(
+        kr,
+        env_non_empty("CURFEW_ADVISOR_API_KEY".clone()),
+        env_non_empty(KEY_ENV_NAME.clone()),
+        home.clone(),
+    )
+    let base = advisor_effective(
+        doc,
+        env_non_empty("CURFEW_ADVISOR_URL".clone()),
+        env_non_empty("CURFEW_ADVISOR_MODEL".clone()),
+    )
+    AdvisorEffective {
+        enabled: base.enabled, url: base.url, model: base.model,
+        api_key: key.0, key_source: key.1, ttl_secs: base.ttl_secs,
+    }
+}
+
+/// Safe status label for a key source.
+pub fn key_source_label(source: str) -> str {
+    if source == KEY_SOURCE_KEYCHAIN { return "Saved in Keychain".clone() }
+    if source == KEY_SOURCE_ENV_OVERRIDE || source == KEY_SOURCE_ENV { return "Using environment".clone() }
+    if source == KEY_SOURCE_DOTENV { return "Using ~/.hermes/.env".clone() }
+    "No key".clone()
+}

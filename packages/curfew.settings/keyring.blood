@@ -1,0 +1,208 @@
+/// Injected keyring for the advisor API key.
+///
+/// Real implementation: macOS Keychain generic password, service
+/// `dev.curfew.app.advisor`, account `api-key`, via `/usr/bin/security`. The
+/// key is never passed in argv: save goes through `security -i` with the command
+/// on stdin, read through `find-generic-password -w` (stdout captured in-process,
+/// never logged), clear through `delete-generic-password` (names only).
+///
+/// Tests use `keyring_fake()` — an in-memory keyring that never touches the real
+/// Keychain. The key is never written to settings.json, a log, output or the cache.
+namespace curfew.settings
+
+pub const KEYCHAIN_SERVICE: str = "dev.curfew.app.advisor"
+pub const KEYCHAIN_ACCOUNT: str = "api-key"
+pub const KEY_MAX_LEN: u64 = 4096u64
+
+/// `fake=true` is the test/in-memory keyring; `fake=false` is the real Keychain.
+@derive(Eq)
+pub struct Keyring {
+    fake: bool = false
+    mem: str = ""
+}
+
+pub struct KeyGet {
+    present: bool = false
+    value: str = ""
+    error: str = ""
+}
+
+pub struct KeySave {
+    ok: bool = false
+    error: str = ""
+}
+
+pub fn keyring_real() -> Keyring {
+    Keyring { fake: false, mem: "" }
+}
+
+pub fn keyring_fake() -> Keyring {
+    Keyring { fake: true, mem: "" }
+}
+
+/// A key candidate is accepted only when it is non-empty, bounded and free of
+/// control characters (so it can never inject a second `security -i` line).
+pub fn keyring_key_ok(value: str) -> bool {
+    let n = value.len()
+    if n == 0u64 || n > KEY_MAX_LEN { return false }
+    for i in 0..n {
+        let b = value.byte(i)
+        if b < 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+/// Quote a key for one `security -i` command line: backslash and double quote
+/// are escaped and the whole value is wrapped in double quotes.
+pub fn keyring_quote(value: str) -> str {
+    let out = "\"".clone()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ch = value[i..i + 1u64].clone()
+        if b == 92u8 || b == 34u8 || b == 36u8 || b == 96u8 {
+            out = "${out}\\${ch}"
+        } else {
+            out = "${out}${ch}"
+        }
+    }
+    "${out}\"".clone()
+}
+
+struct SecOut {
+    ok: bool = false
+    code: u64 = 0
+    stdout: str = ""
+    stderr: str = ""
+}
+
+fn security_run(args: Vec<str>) -> SecOut needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/security".clone())
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.timeout(mut cmd, 10000000000u64)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output {
+            status: std.sys.Exit.Unknown, stdout: "", stderr: "spawn failed: /usr/bin/security",
+            timed_out: false, elapsed_ms: 0,
+        }
+    }
+    let ok = false
+    let code = 254u64
+    match out.status {
+        std.sys.Exit.Code { code: c } => {
+            ok = c == 0u8
+            code = c.to_u64()
+        }
+        std.sys.Exit.Signal { number: n } => { code = 200u64 + n.to_u64() }
+        std.sys.Exit.Unknown => { code = 254u64 }
+    }
+    SecOut { ok, code, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+fn trim_nl(s: str) -> str {
+    let out = s.clone()
+    while out.len() > 0u64 && (out.byte(out.len() - 1u64) == 10u8 || out.byte(out.len() - 1u64) == 13u8) {
+        out = out[0u64..out.len() - 1u64].clone()
+    }
+    out
+}
+
+fn keychain_error_is_not_found(stderr: str) -> bool {
+    let low = s_lower(stderr)
+    low.contains("could not be found".clone()) || low.contains("not found".clone())
+}
+
+fn s_lower(s: str) -> str {
+    let out = "".clone()
+    for c in s.chars() {
+        let cc: u32 = c
+        let f: u32 = if cc >= 65u32 && cc <= 90u32 { cc + 32u32 } else { cc }
+        std.text.push_scalar(mut out, f)
+    }
+    out
+}
+
+/// Read the key. Real Keychain: `find-generic-password -w`; a missing item is
+/// `present=false, error=""`. A failed Keychain access is `present=false` with
+/// a named error (the caller shows it; no plaintext fallback exists).
+pub fn keyring_get(k: Keyring) -> KeyGet needs { std.sys.Process } {
+    if k.fake {
+        if k.mem.len() > 0u64 { return KeyGet { present: true, value: k.mem.clone(), error: "".clone() } }
+        return KeyGet { present: false, value: "".clone(), error: "".clone() }
+    }
+    let args = Vec.new<str>()
+    args.push("find-generic-password".clone())
+    args.push("-s".clone())
+    args.push(KEYCHAIN_SERVICE.clone())
+    args.push("-a".clone())
+    args.push(KEYCHAIN_ACCOUNT.clone())
+    args.push("-w".clone())
+    let out = security_run(args)
+    if out.ok {
+        let v = trim_nl(out.stdout.clone())
+        if v.len() > 0u64 { return KeyGet { present: true, value: v, error: "".clone() } }
+        return KeyGet { present: false, value: "".clone(), error: "".clone() }
+    }
+    if keychain_error_is_not_found(out.stderr.clone()) {
+        return KeyGet { present: false, value: "".clone(), error: "".clone() }
+    }
+    KeyGet { present: false, value: "".clone(), error: "keychain-unavailable".clone() }
+}
+
+/// Save the key. Real Keychain: one `security -i` session with the
+/// `add-generic-password -U` command on stdin (the key is never in argv).
+pub fn keyring_save(mut k: Keyring, value: str) -> KeySave needs { std.sys.Process } {
+    if !keyring_key_ok(value.clone()) {
+        return KeySave { ok: false, error: "invalid-key".clone() }
+    }
+    if k.fake {
+        k.mem = value.clone()
+        return KeySave { ok: true, error: "".clone() }
+    }
+    let cmd = std.sys.command("/usr/bin/security".clone())
+    std.sys.arg(mut cmd, "-i".clone())
+    std.sys.timeout(mut cmd, 10000000000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch {
+        std.sys.IoError { .. } => return KeySave { ok: false, error: "keychain-spawn-failed".clone() }
+    }
+    let line = "add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${KEYCHAIN_ACCOUNT} -w ${keyring_quote(value.clone())}\n".clone()
+    let wrote = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        let _ = try { std.sys.PipeChild.close(move child)?; () } catch { std.sys.IoError { .. } => () }
+        return KeySave { ok: false, error: "keychain-write-failed".clone() }
+    }
+    let out = try { std.sys.PipeChild.close(move child)? } catch {
+        std.sys.IoError { .. } => return KeySave { ok: false, error: "keychain-exit-failed".clone() }
+    }
+    let ok = match out.status {
+        std.sys.Exit.Code { code: c } => c == 0u8,
+        std.sys.Exit.Signal { number: _ } => false,
+        std.sys.Exit.Unknown => false,
+    }
+    if ok { return KeySave { ok: true, error: "".clone() } }
+    KeySave { ok: false, error: "keychain-save-failed".clone() }
+}
+
+/// Clear the key (idempotent: an absent item counts as cleared).
+pub fn keyring_clear(mut k: Keyring) -> KeySave needs { std.sys.Process } {
+    if k.fake {
+        k.mem = "".clone()
+        return KeySave { ok: true, error: "".clone() }
+    }
+    let args = Vec.new<str>()
+    args.push("delete-generic-password".clone())
+    args.push("-s".clone())
+    args.push(KEYCHAIN_SERVICE.clone())
+    args.push("-a".clone())
+    args.push(KEYCHAIN_ACCOUNT.clone())
+    let out = security_run(args)
+    if out.ok || keychain_error_is_not_found(out.stderr.clone()) {
+        return KeySave { ok: true, error: "".clone() }
+    }
+    KeySave { ok: false, error: "keychain-clear-failed".clone() }
+}
+
+/// Safe display state for the Settings card (never the key): the source label
+/// plus whether a key material is available.
+pub fn keyring_status(source: str) -> str {
+    key_source_label(source)
+}
