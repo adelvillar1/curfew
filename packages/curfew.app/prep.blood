@@ -107,9 +107,9 @@ fn bucket_new(key: str, name: str, short: str, why: str) -> Bucket {
 /// counted separately for the legend, never as a tile.
 pub fn digest(report: curfew.model.ScanReport) -> Digest {
     let cache = bucket_new("cache", "~/.cache", "~/.cache", "Package and model caches. Rebuild cost: re-download or re-embed on next use.")
-    let lib = bucket_new("libcache", "~/Library/Caches", "Library caches", "App and compiler caches. Rebuild cost: cold compiles, re-downloads.")
-    let pkg = bucket_new("package", "Package caches", "Package caches", "Package and toolchain caches. Offline installs and cold Rust builds use them.")
-    let art = bucket_new("artifacts", "Project & worktrees", "Project & worktrees", "Build output, dirty worktrees and session history. Nothing here is disposable without a look.")
+    let lib = bucket_new("libcache", "~/Library/Caches", "Library", "App and compiler caches. Rebuild cost: cold compiles, re-downloads.")
+    let pkg = bucket_new("package", "Package caches", "Packages", "Package and toolchain caches. Offline installs and cold Rust builds use them.")
+    let art = bucket_new("artifacts", "Project & worktrees", "Worktrees", "Build output, dirty worktrees and session history. Nothing here is disposable without a look.")
     let dg = Digest {}
     dg.buckets.push(cache)
     dg.buckets.push(lib)

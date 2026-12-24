@@ -183,19 +183,29 @@ fn tile_at(mut v: ui.View<Msg>, p: Pal, key: str, t: TileV, w: f32, h: f32, sele
         v.col("in", ui.Box { pad: inner_pad, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             let chars = ((w - 14.0) / 6.0).to_u64()
             if h >= 32.0 && chars >= 4u64 {
+                // Whole-word label (M5c): full name, short label or a 2-line wrap at word
+                // boundaries; a short tile gets one line with a word-boundary ellipsis —
+                // never a mid-word cut (KI-89). Two lines only when the tile is tall
+                // enough for the name block, the size line and the verdict row.
+                let ml = if h >= 76.0 { 2u64 } else { 1u64 }
                 let label = if chars < 16u64 && t.short.len() > 0u64 { t.short.clone() } else { t.name.clone() }
-                v.text("nm", ellip(label.clone(), chars), nm_st)
+                let shortn = if chars < 16u64 { "".clone() } else { t.short.clone() }
+                let lines = curfew.model.tile_label_lines(label.clone(), shortn.clone(), chars, ml)
+                for j in 0..lines.len() {
+                    v.text("nm${j}", lines[j].clone(), nm_st)
+                }
             }
             v.space()
             if h >= 30.0 {
                 // KI-86: a tile too short for a separate verdict row folds the verdict word
                 // into the size line, so the verdict is never carried by color alone. When the
                 // pair does not fit, the complete verdict word wins over a truncated one.
+                let vw = verdict_word(t.verdict).clone()
                 if w >= 96.0 && h < 56.0 {
-                    let vw = verdict_word(t.verdict).clone()
                     let both = "${t.size} · ${vw}".clone()
                     if both.len() <= chars { v.text("szv", both, vd_st) }
-                    else { v.text("szv", ellip(vw, chars), vd_st) }
+                    else if vw.len() <= chars { v.text("szv", vw, vd_st) }
+                    else { v.text("szv", t.size, sz_st) }
                 } else {
                     v.text("sz", t.size, sz_st)
                 }
@@ -203,7 +213,9 @@ fn tile_at(mut v: ui.View<Msg>, p: Pal, key: str, t: TileV, w: f32, h: f32, sele
             if w >= 96.0 && h >= 56.0 {
                 v.row("vd", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
                     dot(mut v, "d", verdict_color(p, t.verdict), 6.0)
-                    v.text("w", ellip(verdict_word(t.verdict), chars), vd_st)
+                    // The verdict word is always complete: w >= 96 leaves 13 chars and the
+                    // longest word is "Needs review" (12).
+                    v.text("w", verdict_word(t.verdict).clone(), vd_st)
                 }
             }
         }

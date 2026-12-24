@@ -298,6 +298,33 @@ pub fn mem_view_app_proc_indices(doc: MemoryDoc, app: MemoryAppRow) -> Vec<u64> 
     out
 }
 
+/// Whether the advice card sits beside the inspector (wide) or stacks under it
+/// (narrow) in the Memory view. Both layouts place the inspector and the card
+/// directly after hero+metrics, before the atlas/history/tables (M5c fold fix).
+pub fn mem_view_advice_beside_inspector(wide: bool) -> bool {
+    wide
+}
+
+/// Section order contract for the Memory view (M5c): the selected-app inspector
+/// and its alternatives card precede the atlas, history and tables at both
+/// widths, so they are in the first viewport at 1280×880 and 1024×768.
+pub fn mem_view_layout_order(wide: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("hero".clone())
+    out.push("metrics".clone())
+    if wide {
+        out.push("inspector+advice".clone())
+    } else {
+        out.push("inspector".clone())
+        out.push("advice".clone())
+    }
+    out.push("atlas".clone())
+    out.push("history".clone())
+    out.push("top_apps".clone())
+    out.push("top_processes".clone())
+    out
+}
+
 /// The app row's own summary line: `bundle · version` or the most specific
 /// measured field available (`no bundle metadata` when the plist was unreadable).
 pub fn mem_view_app_sub(a: MemoryAppRow) -> str {

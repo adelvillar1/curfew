@@ -168,29 +168,42 @@ pub fn view_memory(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wi
     }
     v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
 
-    mem_atlas(mut v, s, p, sk, doc.clone(), cw)
-    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
-
-    // Two columns: left = history state + top apps; right = selected-app inspector.
-    // At 1024 they stack (history, top apps, inspector), matching the mockup's
-    // narrow breakpoint. History sits in the shorter left column at 1280 so the
-    // page height stays close to the mockup and history is visible without scrolling.
+    // Primary row (M5c): the selected-app inspector and the alternatives card
+    // come directly after hero+metrics, before the atlas/history/tables, so they
+    // are above the fold at 1280×880 and at 1024×768. Wide: inspector (340) +
+    // card beside it in the remaining width. Narrow: inspector, then the card.
     let iw = if wide { 340.0 } else { cw }
     let lw = cw - 18.0 - 340.0
-    if wide {
-        v.row("two", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
-            v.col("leftcol", ui.Box { w: .Fixed(lw), h: .Hug, gap: 14.0 }) { mut v =>
-                mem_history_panel(mut v, p, sk, doc.clone(), lw)
-                mem_apps_table(mut v, s, p, sk, doc.clone(), lw)
-            }
+    let n_apps = doc.apps.len()
+    let sel_i = selected_index(s.selected_mem_app, n_apps)
+    let beside = curfew.memory.mem_view_advice_beside_inspector(wide)
+    if beside {
+        v.row("primary", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { mut v =>
             mem_inspector(mut v, s, p, sk, doc.clone(), iw)
+            if n_apps > 0u64 {
+                v.col("advcol", ui.Box { w: .Fixed(lw), h: .Hug, gap: 0.0 }) { mut v =>
+                    advice_card(mut v, s, p, sk, doc.apps[sel_i].clone(), lw)
+                }
+            }
         }
     } else {
-        v.col("two", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-            mem_history_panel(mut v, p, sk, doc.clone(), cw)
-            mem_apps_table(mut v, s, p, sk, doc.clone(), cw)
+        v.col("primary", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
             mem_inspector(mut v, s, p, sk, doc.clone(), iw)
+            if n_apps > 0u64 {
+                advice_card(mut v, s, p, sk, doc.apps[sel_i].clone(), cw)
+            }
         }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    mem_atlas(mut v, s, p, sk, doc.clone(), cw)
+    v.spacer("g3b", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // Below the fold: memory history, top apps and top processes (all data kept;
+    // the content column scrolls).
+    v.col("below", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        mem_history_panel(mut v, p, sk, doc.clone(), cw)
+        mem_apps_table(mut v, s, p, sk, doc.clone(), cw)
     }
     v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
     mem_procs_table(mut v, s, p, sk, doc.clone(), cw, wide)
@@ -379,12 +392,87 @@ fn mem_apps_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.
 
 // ---------------------------------------------------------------- inspector
 
+fn mem_inspector_facts(mut v: ui.View<Msg>, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, a: curfew.memory.MemoryAppRow, sel: u64, w: f32) {
+    let chars = if ((w - 2.0) / 6.2).to_u64() < 20u64 { 20u64 } else { ((w - 2.0) / 6.2).to_u64() }
+    let kv_c = if ((w - 92.0) / 6.6).to_u64() < 18u64 { 18u64 } else { ((w - 92.0) / 6.6).to_u64() }
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+            v.col("nmw", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                v.text("nm", ellip(a.name.clone(), chars), st(mut v, 13.5, ui.FACE_SEMIBOLD, p.ink))
+                let sub = if a.path.len() > 0u64 && a.version.len() > 0u64 {
+                    "${pretty(a.path.clone())} · ${a.version}".clone()
+                } else if a.path.len() > 0u64 {
+                    pretty(a.path.clone())
+                } else {
+                    curfew.memory.mem_view_app_sub(a.clone())
+                }
+                v.text("sb", ellip_mid(sub, chars), sk.mono_tiny)
+            }
+        }
+        v.row("strow", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            chip(mut v, "st", 11.0, p, curfew.memory.mem_view_app_state_word(a.flags.clone()), mem_app_state_color(p, a.flags.clone()))
+        }
+        if a.protected {
+            info_box(mut v, p, "prot", "Protected runtime (Hermes / Curfew) — shown for review; Curfew never restarts it and offers no restart action for it.", chars, true)
+        }
+        let pct = curfew.memory.mem_view_tenths_str(curfew.memory.mem_view_pct_tenths(a.rss, doc.total_ram))
+        kv_row(mut v, "k1", p, "Total RSS", "${mem_mb(a.rss)} MB · ${pct}% of RAM", kv_c)
+        kv_row(mut v, "k2", p, "Oldest", fmt_age(a.oldest_secs), kv_c)
+        kv_wrap(mut v, "k3", p, sk, "History", curfew.memory.mem_view_app_trend_line(a.clone(), doc.history.clone()), kv_c, 3u64)
+        let largest = if a.largest_name.len() > 0u64 { "${a.largest_name} · ${fmt_bytes(a.largest_rss)}" } else { "—".clone() }
+        kv_row(mut v, "k4", p, "Largest", largest, kv_c)
+        kv_row(mut v, "k5", p, "Restart path", curfew.memory.mem_view_restart_path(a.restart_kind.clone(), a.restart_target.clone()), kv_c)
+        kv_wrap(mut v, "k6", p, sk, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c, 3u64)
+        let rblock = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
+        let rlabel = "Restart ${ellip(a.name.clone(), 12u64)}…".clone()
+        v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let has_pid = a.largest_pid > 0u32 || a.pids.len() > 0u64
+            btn(mut v, "a_proc", p, "Inspect in Processes", false, has_pid, msg0(.MemAppInProcesses))
+            btn(mut v, "a_restart", p, rlabel.clone(), true, rblock == "", msg(.RestartAskApp, sel))
+        }
+        if rblock.len() > 0u64 {
+            v.text("rblk", ellip("No restart — ${restart_block_word(rblock.clone())} (restart guard)", chars), sk.tiny_muted)
+        } else {
+            v.text("rnote2", "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm.", sk.tiny_muted)
+        }
+    }
+}
+
+fn mem_inspector_procs(mut v: ui.View<Msg>, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, a: curfew.memory.MemoryAppRow, pw: f32) {
+    sec_label(mut v, sk, p, "Processes")
+    let idxs = curfew.memory.mem_view_app_proc_indices(doc.clone(), a.clone())
+    v.row("ph", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.text("t", "Top processes in this app", sk.tiny_muted)
+        v.space()
+        v.text("c", "${idxs.len()} shown of ${a.procs}", sk.mono_tiny)
+    }
+    let capr = if idxs.len() > 3u64 { 3u64 } else { idxs.len() }
+    if capr == 0u64 {
+        v.text("none", "No process rows for this app in the top-process list.", sk.tiny_muted)
+    }
+    let plist_st = v.style(ui.Style { border_w: 1.0, border: .Some(p.line_soft), radius: 8.0, pad: ui.Insets.zero() })
+    if capr > 0u64 {
+        v.col("plist", ui.Box { style: plist_st, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            for j in 0..capr {
+                let pr = doc.processes[idxs[j]].clone()
+                let pc = mem_chars(pw, 96.0)
+                v.row("pr${j}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
+                    v.col("pl", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                        v.text("nm", ellip(pr.name.clone(), pc), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("pid", "pid ${pr.pid}", sk.mono_tiny)
+                    }
+                    v.text("rss", fmt_bytes(pr.rss), st(mut v, 10.5, ui.FACE_MONO, p.ink2))
+                }
+                if j + 1u64 < capr { hairline(mut v, "phr_${j}", p) }
+            }
+        }
+    }
+}
+
 fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.memory.MemoryDoc, iw: f32) {
     let pan = panel_st(mut v, p)
     let n = doc.apps.len()
     let sel = selected_index(s.selected_mem_app, n)
-    let chars = if ((iw - 40.0) / 6.2).to_u64() < 20u64 { 20u64 } else { ((iw - 40.0) / 6.2).to_u64() }
-    let kv_c = if ((iw - 40.0 - 92.0) / 6.6).to_u64() < 18u64 { 18u64 } else { ((iw - 40.0 - 92.0) / 6.6).to_u64() }
     v.col("minsp", ui.Box { style: pan, w: .Fixed(iw), h: .Hug, gap: 0.0 }) { mut v =>
         if n == 0u64 {
             detail_head(mut v, p, sk, "Selected app", "none")
@@ -396,73 +484,21 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
         let a = doc.apps[sel].clone()
         detail_head(mut v, p, sk, "Selected app · ${ellip(a.name.clone(), 18u64)}", "${numer(a.procs, "process")} · ${fmt_bytes(a.rss)}")
         v.col("mi1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } }) { mut v =>
-            v.row("ahead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
-                v.col("nmw", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                    v.text("nm", ellip(a.name.clone(), chars), st(mut v, 13.5, ui.FACE_SEMIBOLD, p.ink))
-                    let sub = if a.path.len() > 0u64 && a.version.len() > 0u64 {
-                        "${pretty(a.path.clone())} · ${a.version}".clone()
-                    } else if a.path.len() > 0u64 {
-                        pretty(a.path.clone())
-                    } else {
-                        curfew.memory.mem_view_app_sub(a.clone())
+            // Narrow windows are wide enough for a two-column inspector: facts on the
+            // left, the app's processes on the right — 100 px saved so the advice card
+            // beneath reaches its first alternative above the 768 fold (M5c).
+            if iw >= 600.0 {
+                v.row("mbody", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start }) { mut v =>
+                    v.col("fcol", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        mem_inspector_facts(mut v, p, sk, doc.clone(), a.clone(), sel, iw - 304.0)
                     }
-                    v.text("sb", ellip_mid(sub, chars), sk.mono_tiny)
+                    v.col("pcol", ui.Box { w: .Fixed(260.0), h: .Hug, gap: 0.0 }) { mut v =>
+                        mem_inspector_procs(mut v, p, sk, doc.clone(), a.clone(), 260.0)
+                    }
                 }
-            }
-            v.row("strow", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                chip(mut v, "st", 11.0, p, curfew.memory.mem_view_app_state_word(a.flags.clone()), mem_app_state_color(p, a.flags.clone()))
-            }
-            if a.protected {
-                info_box(mut v, p, "prot", "Protected runtime (Hermes / Curfew) — shown for review; Curfew never restarts it and offers no restart action for it.", chars, true)
-            }
-            let pct = curfew.memory.mem_view_tenths_str(curfew.memory.mem_view_pct_tenths(a.rss, doc.total_ram))
-            kv_row(mut v, "k1", p, "Total RSS", "${mem_mb(a.rss)} MB · ${pct}% of RAM", kv_c)
-            kv_row(mut v, "k2", p, "Oldest", fmt_age(a.oldest_secs), kv_c)
-            kv_wrap(mut v, "k3", p, sk, "History", curfew.memory.mem_view_app_trend_line(a.clone(), doc.history.clone()), kv_c, 3u64)
-            let largest = if a.largest_name.len() > 0u64 { "${a.largest_name} · ${fmt_bytes(a.largest_rss)}" } else { "—".clone() }
-            kv_row(mut v, "k4", p, "Largest", largest, kv_c)
-            kv_row(mut v, "k5", p, "Restart path", curfew.memory.mem_view_restart_path(a.restart_kind.clone(), a.restart_target.clone()), kv_c)
-            kv_wrap(mut v, "k6", p, sk, "Flags", curfew.memory.mem_view_flags_text(a.flags.clone()), kv_c, 3u64)
-            let rblock = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
-            let rlabel = "Restart ${ellip(a.name.clone(), 12u64)}…".clone()
-            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let has_pid = a.largest_pid > 0u32 || a.pids.len() > 0u64
-                btn(mut v, "a_proc", p, "Inspect in Processes", false, has_pid, msg0(.MemAppInProcesses))
-                btn(mut v, "a_restart", p, rlabel.clone(), true, rblock == "", msg(.RestartAskApp, sel))
-            }
-            if rblock.len() > 0u64 {
-                v.text("rblk", ellip("No restart — ${restart_block_word(rblock.clone())} (restart guard)", chars), sk.tiny_muted)
             } else {
-                v.text("rnote2", "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm.", sk.tiny_muted)
-            }
-            advice_card(mut v, s, p, sk, a.clone(), iw)
-            sec_label(mut v, sk, p, "Processes")
-            let idxs = curfew.memory.mem_view_app_proc_indices(doc.clone(), a.clone())
-            v.row("ph", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text("t", "Top processes in this app", sk.tiny_muted)
-                v.space()
-                v.text("c", "${idxs.len()} shown of ${a.procs}", sk.mono_tiny)
-            }
-            let capr = if idxs.len() > 3u64 { 3u64 } else { idxs.len() }
-            if capr == 0u64 {
-                v.text("none", "No process rows for this app in the top-process list.", sk.tiny_muted)
-            }
-            let plist_st = v.style(ui.Style { border_w: 1.0, border: .Some(p.line_soft), radius: 8.0, pad: ui.Insets.zero() })
-            if capr > 0u64 {
-                v.col("plist", ui.Box { style: plist_st, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-                    for j in 0..capr {
-                        let pr = doc.processes[idxs[j]].clone()
-                        let pc = mem_chars(iw, 150.0)
-                        v.row("pr${j}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
-                            v.col("pl", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-                                v.text("nm", ellip(pr.name.clone(), pc), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
-                                v.text("pid", "pid ${pr.pid}", sk.mono_tiny)
-                            }
-                            v.text("rss", fmt_bytes(pr.rss), st(mut v, 10.5, ui.FACE_MONO, p.ink2))
-                        }
-                        if j + 1u64 < capr { hairline(mut v, "phr_${j}", p) }
-                    }
-                }
+                mem_inspector_facts(mut v, p, sk, doc.clone(), a.clone(), sel, iw - 28.0)
+                mem_inspector_procs(mut v, p, sk, doc.clone(), a.clone(), iw - 28.0)
             }
         }
     }

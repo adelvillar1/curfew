@@ -1,0 +1,121 @@
+/// M5c treemap tile-label tests (no UI): the pure `curfew.model.tile_label_lines`
+/// helper used by `tile_at` in `packages/curfew.app/widgets.blood` (Overview and
+/// Disk atlases) — whole-word labels, 2-line wrap where the tile is tall enough,
+/// short labels when the full name cannot fit, word-boundary ellipsis only, never
+/// a mid-word cut unless a single token is longer than the tile budget (KI-89 /
+/// KI-15 family). Also pins the source wiring and the bucket short-label map.
+namespace curfew.tests
+
+fn xl_read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path.clone())?
+}
+
+test "tile label: full name fits on one line" {
+    provide { std.sys.Host } {
+        let l = curfew.model.tile_label_lines("~/.cache".clone(), "~/.cache".clone(), 20u64, 2u64)
+        assert l.len() == 1u64
+        assert l[0] == "~/.cache"
+        // A name that fits is never replaced by its short label.
+        let l2 = curfew.model.tile_label_lines("Package caches".clone(), "Packages".clone(), 16u64, 2u64)
+        assert l2.len() == 1u64
+        assert l2[0] == "Package caches"
+    }
+}
+
+test "tile label: short label preferred when the full name does not fit" {
+    provide { std.sys.Host } {
+        let l = curfew.model.tile_label_lines("Project & worktrees".clone(), "Worktrees".clone(), 18u64, 1u64)
+        assert l.len() == 1u64
+        assert l[0] == "Worktrees"
+        let l2 = curfew.model.tile_label_lines("Library caches".clone(), "Library".clone(), 12u64, 1u64)
+        assert l2.len() == 1u64
+        assert l2[0] == "Library"
+    }
+}
+
+test "tile label: two-line whole-word wrap when the tile is tall enough" {
+    provide { std.sys.Host } {
+        // No short label: wrap at the word boundary, both lines complete, no ellipsis.
+        let l = curfew.model.tile_label_lines("Project & worktrees".clone(), "".clone(), 18u64, 2u64)
+        assert l.len() == 2u64
+        assert l[0] == "Project &"
+        assert l[1] == "worktrees"
+        // A three-word name that needs two lines.
+        let l2 = curfew.model.tile_label_lines("Old build outputs".clone(), "".clone(), 12u64, 2u64)
+        assert l2.len() == 2u64
+        assert l2[0] == "Old build"
+        assert l2[1] == "outputs"
+        for s in l.clone() { assert s.len() <= 18u64 }
+    }
+}
+
+test "tile label: one-line word-boundary ellipsis, never mid-word (KI-89)" {
+    provide { std.sys.Host } {
+        let l = curfew.model.tile_label_lines("Project & worktrees".clone(), "".clone(), 18u64, 1u64)
+        assert l.len() == 1u64
+        assert l[0] == "Project &…"
+        assert !l[0].starts_with("Project & workt")
+        // A 3-line wrap clipped to 2 lines ellipsizes after a whole word.
+        let l2 = curfew.model.tile_label_lines("one two three four five six".clone(), "".clone(), 10u64, 2u64)
+        assert l2.len() == 2u64
+        assert l2[0] == "one two"
+        assert l2[1] == "three…"
+        for s in l2.clone() { assert s.len() <= 10u64 }
+    }
+}
+
+test "tile label: overlong single token is the only hard cut and stays inside the budget" {
+    provide { std.sys.Host } {
+        let l = curfew.model.tile_label_lines("supercalifragilisticexpialidocious".clone(), "".clone(), 12u64, 2u64)
+        assert l.len() == 1u64
+        assert l[0].len() <= 12u64
+        assert l[0] == "supercali…"
+        // A long token after a fitting word: the prior word keeps its own line, the token
+        // gets the only hard cut, and words after it are not shown.
+        let l2 = curfew.model.tile_label_lines("cache node_modules_extra_long_name here".clone(), "".clone(), 12u64, 2u64)
+        assert l2.len() == 2u64
+        assert l2[0] == "cache"
+        assert l2[1].len() <= 12u64
+        assert l2[1] == "node_modu…"
+    }
+}
+
+test "tile label: tiny budget, zero lines and an overlong short label" {
+    provide { std.sys.Host } {
+        let l = curfew.model.tile_label_lines("Project & worktrees".clone(), "Worktrees".clone(), 3u64, 1u64)
+        assert l.len() == 0u64
+        let l2 = curfew.model.tile_label_lines("Project & worktrees".clone(), "Worktrees".clone(), 18u64, 0u64)
+        assert l2.len() == 0u64
+        let l3 = curfew.model.tile_label_lines("".clone(), "".clone(), 18u64, 2u64)
+        assert l3.len() == 0u64
+        // An overlong short label is ignored and the full name wraps at word boundaries.
+        let l4 = curfew.model.tile_label_lines("Project & worktrees".clone(), "Project & worktrees (short)".clone(), 18u64, 2u64)
+        assert l4.len() == 2u64
+        assert l4[0] == "Project &"
+        assert l4[1] == "worktrees"
+    }
+}
+
+test "tile label: treemap wiring uses the helper and keeps the verdict word complete" {
+    provide { std.sys.Host } {
+        let widgets = xl_read("packages/curfew.app/widgets.blood".clone())?
+        assert widgets.contains("curfew.model.tile_label_lines".clone())
+        // No mid-word ellipsis on the name, and the verdict word is never shortened.
+        assert !widgets.contains("ellip(label.clone(), chars)".clone())
+        assert !widgets.contains("ellip(verdict_word(".clone())
+        assert widgets.contains("v.text(\"w\", verdict_word(t.verdict).clone(), vd_st)".clone())
+        // Two-line labels only on tiles tall enough for name + size + verdict.
+        assert widgets.contains("let ml = if h >= 76.0 { 2u64 } else { 1u64 }".clone())
+        // Short-label map for the four Overview atlas buckets.
+        let prep = xl_read("packages/curfew.app/prep.blood".clone())?
+        assert prep.contains("bucket_new(\"artifacts\", \"Project & worktrees\", \"Worktrees\",".clone())
+        assert prep.contains("bucket_new(\"libcache\", \"~/Library/Caches\", \"Library\",".clone())
+        assert prep.contains("bucket_new(\"package\", \"Package caches\", \"Packages\",".clone())
+        // Overview and Disk both route through the shared treemap.
+        let views = xl_read("packages/curfew.app/views.blood".clone())?
+        assert views.contains("treemap(mut v, p, \"map\", tiles, map_w, map_h, b.key.clone(), true, .PickTile)".clone())
+        let views2 = xl_read("packages/curfew.app/views2.blood".clone())?
+        assert views2.contains("treemap(mut v, p, \"dmap\", tiles, map_w, 200.0, sel, true, .PickChild)".clone())
+        assert views2.contains("treemap(mut v, p, \"dmap\", tiles, map_w, 200.0, sel, true, .DrillBucket)".clone())
+    }
+}

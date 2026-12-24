@@ -331,3 +331,39 @@ test "memory view: source safety — restart affordances and the advice card are
         assert draw.contains("ch: 48u32")
     }
 }
+
+// ---------------------------------------------------------------- M5c layout
+
+test "memory view: M5c layout — inspector and advice card precede atlas/history/tables at both widths" {
+    provide { std.sys.Host } {
+        // Pure layout decision: wide puts the card beside the inspector; narrow stacks it.
+        assert curfew.memory.mem_view_advice_beside_inspector(true)
+        assert !curfew.memory.mem_view_advice_beside_inspector(false)
+        let w = curfew.memory.mem_view_layout_order(true)
+        assert w.len() == 7u64
+        assert w[0] == "hero" && w[1] == "metrics" && w[2] == "inspector+advice"
+        assert w[3] == "atlas" && w[4] == "history" && w[5] == "top_apps" && w[6] == "top_processes"
+        let n = curfew.memory.mem_view_layout_order(false)
+        assert n.len() == 8u64
+        assert n[0] == "hero" && n[1] == "metrics"
+        assert n[2] == "inspector" && n[3] == "advice"
+        assert n[4] == "atlas" && n[5] == "history" && n[6] == "top_apps" && n[7] == "top_processes"
+        // Source: the view consults the helper, draws the inspector + card before the
+        // atlas, and the card is no longer buried inside the inspector body.
+        let views = mv2_read("packages/curfew.app/views4.blood".clone())?
+        assert views.contains("curfew.memory.mem_view_advice_beside_inspector(wide)".clone())
+        let insp_at = std.text.find_sub_in(views.clone(), 0u64, views.len(), "mem_inspector(mut v, s, p, sk, doc.clone(), iw)".clone())
+        let atlas_at = std.text.find_sub_in(views.clone(), 0u64, views.len(), "mem_atlas(mut v, s, p, sk, doc.clone(), cw)".clone())
+        assert insp_at is .Some(_) && atlas_at is .Some(_)
+        let ia = match insp_at { .Some(x) => x, .None => 0u64 }
+        let aa = match atlas_at { .Some(x) => x, .None => 0u64 }
+        assert ia < aa
+        // Advice card is drawn in view_memory (beside the inspector at wide, under it at
+        // narrow), not inside mem_inspector.
+        assert views.contains("advice_card(mut v, s, p, sk, doc.apps[sel_i].clone(), lw)".clone())
+        assert views.contains("advice_card(mut v, s, p, sk, doc.apps[sel_i].clone(), cw)".clone())
+        // Narrow two-column inspector (facts | processes) trims ~100 px from the block.
+        assert views.contains("if iw >= 600.0".clone())
+        assert views.contains("mem_inspector_procs(mut v, p, sk, doc.clone(), a.clone(), 260.0)".clone())
+    }
+}

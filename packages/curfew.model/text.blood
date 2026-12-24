@@ -32,6 +32,97 @@ pub fn has_dotdot(path: str) -> bool {
     false
 }
 
+/// Hard-cut a single token to a byte budget with an ellipsis (char-boundary
+/// safe). Only used when one token is longer than the tile can show — the one
+/// case where a mid-word cut is unavoidable.
+fn tile_hard_cut(s: str, chars: u64) -> str {
+    if chars < 4u64 { return "".clone() }
+    if s.len() <= chars { return s.clone() }
+    let cut = std.text.floor_char_boundary(s.clone(), chars - 3u64)
+    "${s[0..cut]}…"
+}
+
+/// Append a word-boundary ellipsis to a label line within `chars` bytes: drop
+/// whole trailing words until `words…` fits; hard-cut only when one token
+/// alone is longer than the budget.
+fn tile_ellipsis_line(line: str, chars: u64) -> str {
+    if line.len() + 3u64 <= chars { return "${line}…" }
+    let words = Vec.new<str>()
+    for w in std.text.split_whitespace(line.clone()) {
+        if w.len() > 0u64 { words.push(w.clone()) }
+    }
+    let keep = words.len()
+    while keep > 0u64 {
+        let joined = ""
+        let k = 0u64
+        while k < keep {
+            if k == 0u64 { joined = words[k].clone() } else { joined = "${joined} ${words[k]}" }
+            k = k + 1u64
+        }
+        if joined.len() + 3u64 <= chars { return "${joined}…" }
+        keep = keep - 1u64
+    }
+    tile_hard_cut(line.clone(), chars)
+}
+
+/// Treemap tile label lines (M5c polish): whole words only. The full name is
+/// used when it fits on one line; otherwise a short label is preferred when it
+/// fits; otherwise the name is wrapped at word boundaries up to `max_lines`
+/// lines and the last line gets a word-boundary ellipsis if words remain. A
+/// single token longer than the tile budget is the only hard cut (char-boundary
+/// safe, with an ellipsis). Never cuts mid-word otherwise (KI-89 / KI-15 family).
+pub fn tile_label_lines(name: str, short: str, chars: u64, max_lines: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if chars < 4u64 || max_lines == 0u64 { return out }
+    let n = name.trim().clone()
+    let s = short.trim().clone()
+    if n.len() == 0u64 { return out }
+    if n.len() <= chars { out.push(n.clone()); return out }
+    if s.len() > 0u64 && s.len() <= chars { out.push(s.clone()); return out }
+    let words = Vec.new<str>()
+    for w in std.text.split_whitespace(n.clone()) {
+        if w.len() > 0u64 { words.push(w.clone()) }
+    }
+    if words.len() == 0u64 {
+        out.push(tile_hard_cut(n.clone(), chars))
+        return out
+    }
+    let wrapped = Vec.new<str>()
+    let cur = ""
+    let stopped = false
+    for w in words.clone() {
+        if stopped { continue }
+        if w.len() > chars {
+            if cur.len() > 0u64 { wrapped.push(cur.clone()); cur = "" }
+            wrapped.push(tile_hard_cut(w.clone(), chars))
+            stopped = true
+        } else if cur.len() == 0u64 {
+            cur = w.clone()
+        } else if cur.len() + 1u64 + w.len() <= chars {
+            cur = "${cur} ${w}"
+        } else {
+            wrapped.push(cur.clone())
+            cur = w.clone()
+        }
+    }
+    if cur.len() > 0u64 { wrapped.push(cur.clone()) }
+    let kept = if wrapped.len() > max_lines { max_lines } else { wrapped.len() }
+    let overflow = stopped || wrapped.len() > kept
+    let j = 0u64
+    while j < kept {
+        let line = wrapped[j].clone()
+        let last = j + 1u64 == kept
+        if last && overflow {
+            let hard_last = stopped && kept == wrapped.len()
+            if hard_last { out.push(line.clone()) } else { out.push(tile_ellipsis_line(line.clone(), chars)) }
+        } else {
+            out.push(line.clone())
+        }
+        j = j + 1u64
+    }
+    out
+}
+
 pub fn normalize_path(path: str) -> str {
     let segs = path.split("/")
     let out = Vec.new<str>()
