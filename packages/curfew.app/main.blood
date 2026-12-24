@@ -76,8 +76,9 @@ fn run_scan(mut s: State) needs {
         .None => curfew.model.Corpus {},
     }
     s.ctx = curfew.model.context_of(corpus.meta.clone())
+    s.ctx.extra_protected = s.settings.protection.extra_paths.clone()
     s.symlinks = corpus.symlinks.clone()
-    s.report = curfew.model.build_report(corpus)
+    s.report = curfew.model.build_report_with(corpus, s.settings.protection.extra_paths.clone())
     s.last_scan_ms = timer.elapsed_ms()
     s.now = curfew.scan.now_secs()
     s.loaded = true
@@ -444,6 +445,20 @@ fn drive(mut s: State) -> bool needs {
         if s.want_restart_plan { did = true; do_restart_plan(mut s) }
         if s.want_restart_apply { did = true; do_restart_apply(mut s) }
         if s.want_advice_load { did = true; do_advice(mut s) }
+        if s.want_settings_save { did = true; settings_save_now(mut s) }
+        if s.want_key_save || s.want_key_clear || s.want_adv_refresh || s.want_cache_clear { did = true; do_settings_ops(mut s) }
+        if s.want_update_check { did = true; do_update_check(mut s) }
+        if s.want_update_download { did = true; do_update_download(mut s) }
+        if s.want_update_preview { did = true; do_update_preview(mut s) }
+        if s.want_update_install { did = true; do_update_install(mut s) }
+        if s.qa_mode && s.qa_update != "" && !s.qa_update_done { did = true; s.qa_update_done = true; qa_apply_update(mut s) }
+        if s.settings_loaded && s.loaded && !s.qa_mode && !s.fixture && !s.want_scan && !s.scanning
+            && s.update_busy == 0u64 && !s.want_update_check
+            && curfew.updates.auto_check_due(s.settings.updates.auto_check, s.update_auto_checked, s.settings.updates.last_checked, if s.now > 0u64 { s.now } else { curfew.scan.now_secs() }) {
+            s.update_auto_checked = true
+            s.want_update_check = true
+            did = true
+        }
         if s.qa_mode && s.qa_advice != "" && s.memory_loaded && !s.advice_loaded && !s.advice_loading {
             did = true
             qa_load_advice(mut s)
@@ -485,6 +500,7 @@ pub fn main() -> u8 needs {
         scan_painted: false,
         now: curfew.scan.now_secs(),
     }
+    state.app_home = home.clone()
     // QA / capture overrides: CURFEW_THEME=paper, CURFEW_VIEW=<view>,
     // CURFEW_DRILL=<bucket key>, CURFEW_SIZE=1024x768.
     if std.sys.Env.var_non_empty("CURFEW_THEME") is .Some(t) {
@@ -524,6 +540,12 @@ pub fn main() -> u8 needs {
         }
     }
     if std.sys.Env.var_non_empty("CURFEW_STORE") is .Some(st) { state.store_override = st.clone() }
+    // Settings v1: load before the scan so theme / refresh / extra protected
+    // paths apply from the first frame. QA/capture overrides below still win.
+    settings_load_app(mut state)
+    if std.sys.Env.var_non_empty("CURFEW_THEME") is .Some(t) {
+        if t == "paper".clone() { state.paper = true } else if t == "night".clone() { state.paper = false }
+    }
     // N4 Startup/MCP fixture dirs: explicit overrides, else <CURFEW_FIXTURES>/startup|mcp
     // when those directories exist (fixtures/ layout). Never used when the dirs are absent.
     if std.sys.Env.var_non_empty("CURFEW_STARTUP_FIXTURES") is .Some(d) {
@@ -608,6 +630,10 @@ pub fn main() -> u8 needs {
             state.qa_advice = v.clone()
         }
     }
+    if state.qa_mode || state.fixture {
+        state.keyring = curfew.settings.keyring_fake()
+        settings_refresh_effective(mut state)
+    }
     provide { ui.WindowHost } {
         // The window opens on the scanning state; the first read-only scan runs between
         // turns as soon as `ui.app.Runner.next` returns (it blocks in its event poll between
@@ -622,6 +648,10 @@ pub fn main() -> u8 needs {
                 break
             }
             let did = provide { std.sys.FsSys, curfew.scan.Sys, std.tasks.PoolTasks } { drive(mut state) }
+            if state.quit_requested {
+                running = false
+                break
+            }
             if did { r.wake_now() }
         }
     }

@@ -166,6 +166,9 @@ fn bundle_protected(a: curfew.model.AppRecord, ctx: curfew.model.ScanContext) ->
     if a.name == "Hermes" || a.name == "Hermes Agent" || a.name == "Curfew" { return "protected app" }
     if curfew.model.path_under(a.bundle_path.clone(), "${ctx.home}/.hermes") { return "hermes-protected" }
     if curfew.model.path_under(a.bundle_path.clone(), "${ctx.home}/Library/Application Support/Curfew") { return "curfew-store" }
+    for e in ctx.extra_protected {
+        if e.len() > 0u64 && curfew.model.path_under(a.bundle_path.clone(), e.clone()) { return "user-protected" }
+    }
     if a.bundle_path.starts_with("/System/") { return "system app" }
     if a.bundle_path.contains("/Hermes") || a.bundle_path.contains("/Curfew") { return "protected app" }
     ""

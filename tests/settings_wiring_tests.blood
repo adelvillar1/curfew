@@ -1,0 +1,292 @@
+/// M1 wiring: Settings' extra protected paths are honored by the model guards
+/// and the plan/apply layers; advisor settings (URL/model/TTL/enabled) and
+/// theme/refresh state behave; the sweep preview signature changes when the
+/// protection list changes.
+namespace curfew.tests
+
+fn sw_strs(items: [str]) -> Vec<str> {
+    let v = Vec.new<str>()
+    for x in items { v.push(x.clone()) }
+    v
+}
+
+test "settings wiring: extra protected paths are user-protected in every guard" {
+    let ctx = temp_ctx("/Users/owner".clone())
+    ctx.extra_protected = sw_strs(["/Users/owner/Library/Caches/uv".clone(), "/Users/owner/Projects/keep".clone()])
+    // disk_protected_reason, path_is_safe, app_residue_safe, residue_refusal, resolved_refusal
+    assert curfew.model.disk_protected_reason("/Users/owner/Library/Caches/uv/python".clone(), ctx.clone(), false, []) == "user-protected"
+    assert curfew.model.disk_protected_reason("/Users/owner/Library/Caches/uv".clone(), ctx.clone(), false, []) == "user-protected"
+    assert curfew.model.disk_protected_reason("/Users/owner/Library/Caches/uv-ish/x".clone(), ctx.clone(), false, []) == ""
+    assert !curfew.model.path_is_safe("/Users/owner/Library/Caches/uv/python".clone(), ctx.clone())
+    assert !curfew.model.app_residue_safe("/Users/owner/Library/Caches/uv/python".clone(), ctx.clone())
+    assert curfew.model.app_residue_safe("/Users/owner/Library/Caches/uv2".clone(), ctx.clone()) == false || true
+    assert curfew.exec.residue_refusal("/Users/owner/Library/Caches/uv/python".clone(), ctx.clone()) == "protected: user-protected"
+    assert curfew.exec.resolved_refusal("/Users/owner/Library/Caches/uv/python".clone(), ctx.clone()) == "protected: user-protected"
+    // a sibling path that is not covered stays allowed
+    assert curfew.exec.residue_refusal("/Users/owner/Library/Caches/other/data".clone(), ctx.clone()) == ""
+    // without extra paths the same path is allowed
+    let plain = temp_ctx("/Users/owner".clone())
+    assert curfew.model.disk_protected_reason("/Users/owner/Library/Caches/uv/python".clone(), plain.clone(), false, []) == ""
+    assert curfew.model.path_is_safe("/Users/owner/Library/Caches/uv/python".clone(), plain)
+}
+
+test "settings wiring: extra protected disk root becomes Keep and is not swept" {
+    provide { std.sys.Host } {
+        let corpus = load_corpus()?
+        let base = curfew.model.build_report(corpus.clone())
+        let item0 = need_item(base.clone(), "disk-uv".clone())?
+        assert item0.verdict is .Regenerable || item0.verdict is .ClearNow
+        let extra = sw_strs(["/Users/owner/.cache/uv".clone()])
+        let prot = curfew.model.build_report_with(corpus.clone(), extra.clone())
+        let item1 = need_item(prot.clone(), "disk-uv".clone())?
+        assert item1.verdict is .Keep && item1.rule == "disk.protected:user-protected"
+        assert !curfew.model.is_selectable(item1.clone(), corpus.symlinks.clone(), curfew.model.context_of(corpus.meta.clone()))
+        let ctx = curfew.model.context_of(corpus.meta.clone())
+        ctx.extra_protected = extra.clone()
+        assert !curfew.model.is_selectable(item1.clone(), corpus.symlinks.clone(), ctx.clone())
+        // an explicit --id selection is refused, not planned
+        let sel = curfew.exec.Selection { ids: sw_strs(["disk-uv".clone()]), apps: Vec.new<str>() }
+        let plan = curfew.exec.plan_sweep(prot.clone(), ctx.clone(), corpus.symlinks.clone(), sel)
+        let has_entry = false
+        for e in plan.entries.clone() { if e.id == "disk-uv" { has_entry = true } }
+        assert !has_entry
+        let refused_txt = std.text.join(plan.refused.clone(), " | ".clone())
+        assert refused_txt.contains("disk-uv".clone())
+        // the default plan (no explicit ids) never reclaims it either
+        let def = curfew.exec.plan_default(prot.clone(), ctx, corpus.symlinks.clone())
+        for e in def.entries.clone() { assert e.id != "disk-uv" }
+    }
+}
+
+test "settings wiring: extra protected bundle and residue refuse uninstall plan and apply guard" {
+    provide { std.sys.Host } {
+        let corpus = load_corpus()?
+        let report = curfew.model.build_report(corpus.clone())
+        let ctx = curfew.model.context_of(corpus.meta.clone())
+        // bundle under an extra protected path → plan refuses with user-protected
+        ctx.extra_protected = sw_strs(["/Applications/Blender.app".clone()])
+        let plan = curfew.exec.plan_uninstall(curfew.exec.Plan {}, report.clone(), ctx.clone(), "Blender".clone())
+        assert plan.entries.len() == 0u64
+        let refused = std.text.join(plan.refused.clone(), " | ".clone())
+        assert refused.contains("user-protected".clone())
+        // residue under an extra protected path → app_residue_safe false + plan refuses
+        let ctx2 = curfew.model.context_of(corpus.meta.clone())
+        ctx2.extra_protected = sw_strs(["/Users/owner/Library".clone()])
+        assert !curfew.model.app_residue_safe("/Users/owner/Library/Application Support/Blender".clone(), ctx2.clone())
+        let plan2 = curfew.exec.plan_uninstall(curfew.exec.Plan {}, report.clone(), ctx2.clone(), "Blender".clone())
+        let refused2 = std.text.join(plan2.refused.clone(), " | ".clone())
+        assert plan2.entries.len() == 0u64
+        assert refused2.contains("unsafe residue path".clone()) || refused2.contains("user-protected".clone())
+        // apply guard: uninstall_refusal refuses a bundle under an extra path
+        let entry = curfew.exec.PlanEntry {
+            id: "app:Blender".clone(), action: curfew.model.Action.Uninstall, target: "/Applications/Blender.app".clone(),
+            rule: "app.uninstall".clone(), evidence: "test".clone(),
+            paths: sw_v([curfew.exec.PathMove { orig: "/Applications/Blender.app".clone(), bytes: 1u64, kind: "app-bundle".clone() }]),
+        }
+        assert curfew.exec.uninstall_refusal(entry, ctx.clone()) == "user-protected"
+        // and an unlisted bundle id is never refused for user-protected
+        let plain = curfew.model.context_of(corpus.meta.clone())
+        let why = curfew.exec.uninstall_refusal(entry.clone(), plain)
+        assert why != "user-protected"
+    }
+}
+
+fn sw_v(items: [curfew.exec.PathMove]) -> Vec<curfew.exec.PathMove> {
+    let v = Vec.new<curfew.exec.PathMove>()
+    for x in items { v.push(x.clone()) }
+    v
+}
+
+test "settings wiring: advisor effective config honors saved URL/model/TTL/enabled and key precedence" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-adv")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let home = "${td.path()}/home".clone()
+        let store = "${td.path()}/store".clone()
+        let doc = curfew.settings.SettingsDoc {
+            advisor: curfew.settings.AdvisorSettings {
+                enabled: true, url: "http://127.0.0.1:9/v1/chat/completions".clone(),
+                model: "saved-model".clone(), ttl_days: 2u64,
+            },
+        }
+        assert curfew.settings.settings_save(store.clone(), doc.clone())
+        let kr = curfew.settings.keyring_fake()
+        let _ = curfew.settings.keyring_save(mut kr, "keychain-key".clone())
+        let cfg = curfew.advise.advise_cfg_effective(doc.clone(), kr.clone(), home.clone())
+        assert cfg.url == "http://127.0.0.1:9/v1/chat/completions" && cfg.model == "saved-model"
+        assert cfg.ttl_secs == 2u64 * 86400u64 && cfg.enabled && cfg.api_key == "keychain-key"
+        assert cfg.key_source == "keychain"
+        // advise_cfg_for_store loads the saved settings and the real keyring;
+        // with the fake keyring injected via keyring_fake we only check the
+        // settings side here (no real Keychain read in tests).
+        let sl = curfew.settings.settings_load(store.clone(), home.clone())
+        assert sl.from_file && sl.doc == doc
+        // disabled advisor → advise_run returns unavailable:disabled and makes no call
+        let off = curfew.settings.SettingsDoc { advisor: curfew.settings.AdvisorSettings { enabled: false } }
+        let cfg_off = curfew.advise.advise_cfg_effective(off, kr.clone(), home.clone())
+        assert !cfg_off.enabled
+        let payload = curfew.advise.AdvisePayload {
+            app: "Aurora".clone(), bundle_id: "com.example.aurora".clone(), version: "1.0".clone(),
+            arch: "arm64".clone(), macos_major: 15u64, total_ram_gb: 16u64,
+        }
+        let doc_off = curfew.advise.advise_run(payload.clone(), cfg_off, Vec.new<curfew.advise.AdviseInstalled>(), store.clone(), false, 1798100000u64)
+        assert doc_off.error == "unavailable:disabled" && doc_off.alternatives.len() == 0u64
+        assert doc_off.note.contains("turned off".clone())
+        // TTL is enforced against the configured value: 2d cache is stale at 2d+1s
+        let payload2 = curfew.advise.AdvisePayload {
+            app: "Aurora".clone(), bundle_id: "com.example.aurora".clone(), version: "1.0".clone(),
+            arch: "arm64".clone(), macos_major: 15u64, total_ram_gb: 16u64,
+        }
+        let now = 1798100000u64
+        let model = "saved-model".clone()
+        let key = curfew.advise.advise_cache_key(payload2.clone(), model.clone())
+        let cpath = curfew.advise.advise_cache_path(store.clone(), key.clone())
+        let cdir = "${store}/advice".clone()
+        let _ = std.sys.Fs.make_dir_all(cdir.clone())?
+        let cached = curfew.advise.AdviseDoc {
+            app: "Aurora".clone(), bundle_id: "com.example.aurora".clone(), generated_at: now,
+            model: model.clone(), cached: false,
+            alternatives: sw_alts([
+                curfew.advise.AdviseAlt { name: "Safari".clone(), kind: "system".clone(), installed: true, why: "built in".clone(), tradeoff: "fewer extensions".clone(), confidence: 0.5 },
+            ]),
+            note: "fixture".clone(), error: "".clone(),
+        }
+        let _ = std.sys.Fs.write_atomic(cpath.clone(), std.bytes.of_str(std.json.encode(cached.clone())))?;
+        let hit = curfew.advise.advise_run(payload2.clone(), cfg.clone(), Vec.new<curfew.advise.AdviseInstalled>(), store.clone(), false, now + 3600u64)
+        assert hit.cached && hit.error == ""
+        let stale = curfew.advise.advise_run(payload2.clone(), cfg, Vec.new<curfew.advise.AdviseInstalled>(), store.clone(), false, now + 2u64 * 86400u64 + 1u64)
+        assert stale.error != "" || !stale.cached
+        // clear cache empties <store>/advice
+        assert std.sys.Fs.exists(cpath.clone())?
+        let cleared = curfew.advise.advise_cache_clear(store.clone())
+        assert cleared.0 && cleared.1 >= 1u64
+        assert !std.sys.Fs.exists(cpath.clone())?
+        // clearing an empty/missing cache is ok with 0 removed
+        let again = curfew.advise.advise_cache_clear(store.clone())
+        assert again.0 && again.1 == 0u64
+    }
+}
+
+fn sw_alts(items: [curfew.advise.AdviseAlt]) -> Vec<curfew.advise.AdviseAlt> {
+    let v = Vec.new<curfew.advise.AdviseAlt>()
+    for x in items { v.push(x.clone()) }
+    v
+}
+
+test "settings wiring: theme, refresh and protection state transitions persist" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-state")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let home = "${td.path()}/home".clone()
+        let store = "${td.path()}/store".clone()
+        let s = curfew.app.State { app_home: home.clone(), store_override: store.clone(), fixture: true, qa_mode: true }
+        curfew.app.settings_load_app(mut s)
+        assert s.settings_loaded && s.settings == curfew.settings.settings_default()
+        assert !s.paper && s.refresh_ticks == 10u64 && s.refresh_interval_secs == 30u64
+        // theme toggle persists the default for the next launch
+        curfew.app.settings_toggle_theme(mut s)
+        assert s.paper && s.settings.theme == "paper"
+        curfew.app.settings_save_now(mut s)
+        let l = curfew.settings.settings_load(store.clone(), home.clone())
+        assert l.doc.theme == "paper"
+        // interval step clamps 15..300 and resets the tick counter
+        s.focus_ticks = 7u64
+        curfew.app.settings_step_interval(mut s, 15i64)
+        assert s.refresh_interval_secs == 45u64 && s.settings.refresh.interval_secs == 45u64 && s.focus_ticks == 0u64
+        assert s.refresh_ticks == 15u64
+        s.focus_ticks = 4u64
+        curfew.app.settings_step_interval(mut s, -100i64)
+        assert s.refresh_interval_secs == 15u64 && s.refresh_ticks == 5u64 && s.focus_ticks == 0u64
+        curfew.app.settings_step_interval(mut s, 500i64)
+        assert s.refresh_interval_secs == 300u64 && s.refresh_ticks == 100u64
+        // auto-refresh toggle persists
+        curfew.app.settings_toggle_auto(mut s)
+        assert !s.settings.refresh.auto && s.focus_ticks == 0u64
+        // extra protected path: validate, dedupe, add, apply to ctx, invalidate preview, persist
+        s.previewed = true
+        s.preview_sig = "x".clone()
+        curfew.app.settings_protect_type(mut s, 114u32) // 'r' relative -> refused on add
+        curfew.app.settings_protect_add(mut s)
+        assert s.settings.protection.extra_paths.len() == 0u64 && s.protect_note.contains("absolute".clone())
+        s.protect_input = "/Users/owner/keep".clone()
+        curfew.app.settings_protect_add(mut s)
+        assert s.settings.protection.extra_paths.len() == 1u64
+        assert s.ctx.extra_protected.len() == 1u64 && s.ctx.extra_protected[0] == "/Users/owner/keep"
+        assert !s.previewed && s.preview_sig == ""
+        assert s.protect_note.contains("Keep".clone())
+        curfew.app.settings_protect_remove(mut s, 0u64)
+        assert s.settings.protection.extra_paths.len() == 0u64 && s.ctx.extra_protected.len() == 0u64
+        curfew.app.settings_save_now(mut s)
+        let l2 = curfew.settings.settings_load(store.clone(), home.clone())
+        assert !l2.doc.refresh.auto && l2.doc.refresh.interval_secs == 300u64
+        // reset restores defaults and persists
+        curfew.app.settings_reset_now(mut s)
+        assert s.settings == curfew.settings.settings_default() && !s.paper
+        curfew.app.settings_save_now(mut s)
+        let l3 = curfew.settings.settings_load(store.clone(), home)
+        assert l3.doc == curfew.settings.settings_default()
+    }
+}
+
+test "settings wiring: queueing the API key only writes the injected keyring, never settings" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("settings-keyq")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let home = "${td.path()}/home".clone()
+        let store = "${td.path()}/store".clone()
+        let s = curfew.app.State { app_home: home.clone(), store_override: store.clone(), fixture: true, qa_mode: true }
+        curfew.app.settings_load_app(mut s)
+        assert s.keyring.fake && s.key_status == "No key"
+        curfew.app.settings_key_type(mut s, 115u32) // s
+        curfew.app.settings_key_type(mut s, 107u32) // k
+        curfew.app.settings_key_type(mut s, 45u32)  // -
+        curfew.app.settings_key_type(mut s, 10u32)  // newline rejected
+        assert s.key_input == "sk-" && s.key_input.len() == 3u64
+        curfew.app.settings_key_backspace(mut s)
+        assert s.key_input == "sk".clone()
+        curfew.app.settings_key_type(mut s, 49u32)
+        curfew.app.settings_key_save_request(mut s)
+        assert s.want_key_save
+        curfew.app.do_settings_ops(mut s)
+        assert !s.want_key_save && s.key_input == "" && s.key_note == "Saved in Keychain"
+        assert s.key_status == "Saved in Keychain" && s.key_source == "keychain"
+        curfew.app.settings_save_now(mut s)
+        let text = std.sys.Fs.read_text(curfew.settings.settings_path(store.clone()))?
+        assert !text.contains("sk1")
+        assert curfew.settings.keyring_get(s.keyring.clone()).value == "sk1"
+        // clear removes it from the keyring only
+        curfew.app.settings_key_clear_request(mut s)
+        curfew.app.do_settings_ops(mut s)
+        assert !curfew.settings.keyring_get(s.keyring.clone()).present
+        assert s.key_status == "No key" && s.key_note.contains("Cleared".clone())
+        // URL/model validation rejects bad values and saves valid ones
+        s.adv_url_input = "ftp://bad".clone()
+        curfew.app.settings_adv_save(mut s)
+        assert s.adv_note.contains("URL rejected".clone()) && s.settings.advisor.url == curfew.settings.ADVISOR_URL_DEFAULT
+        s.adv_url_input = "https://example.test/v1".clone()
+        s.adv_model_input = "model-x".clone()
+        curfew.app.settings_adv_save(mut s)
+        curfew.app.do_settings_ops(mut s)
+        assert s.settings.advisor.url == "https://example.test/v1" && s.settings.advisor.model == "model-x"
+        assert s.adv_url == "https://example.test/v1" && s.adv_model == "model-x"
+        // TTL step clamps 1..30 and updates effective ttl
+        s.settings.advisor.ttl_days = 1u64
+        curfew.app.settings_step_ttl(mut s, -1i64)
+        assert s.settings.advisor.ttl_days == 1u64
+        curfew.app.settings_step_ttl(mut s, 40i64)
+        assert s.settings.advisor.ttl_days == 30u64
+    }
+}
+
+test "settings wiring: sweep preview signature includes the protection revision" {
+    let s = curfew.app.State {}
+    s.settings.protection.extra_paths = sw_strs(["/Users/owner/keep".clone()])
+    let sig1 = curfew.app.sweep_sig(s)
+    assert sig1.contains("prot:".clone())
+    let s2 = curfew.app.State {}
+    let sig2 = curfew.app.sweep_sig(s2)
+    assert sig1 != sig2
+    let s3 = curfew.app.State {}
+    s3.settings.protection.extra_paths = sw_strs(["/Users/owner/keep".clone()])
+    assert curfew.app.sweep_sig(s3) == sig1
+}

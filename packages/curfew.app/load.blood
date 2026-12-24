@@ -427,7 +427,7 @@ pub fn do_advice(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     }
     let installed = curfew.advise.advise_installed_apps(s.ctx.home.clone())
     let payload = curfew.advise.advise_payload(s.memory_doc.clone(), a.clone(), installed.clone(), curfew.advise.advise_host_arch(), curfew.advise.advise_macos_major())
-    let cfg = curfew.advise.advise_cfg_from_env()
+    let cfg = curfew.advise.advise_cfg_effective(s.settings.clone(), s.keyring.clone(), s.app_home.clone())
     let root = if s.store_override.len() > 0u64 { s.store_override.clone() } else { s.store.root.clone() }
     s.advice_doc = curfew.advise.advise_run(payload, cfg, installed, root, refresh, now)
     s.advice_for = k.clone()
@@ -440,6 +440,20 @@ pub fn do_advice(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
 /// no Finder/Settings window opens during captures.
 pub fn do_open(mut s: State) needs { std.sys.Process, std.sys.Clock } {
     s.want_open = false
+    if s.pending_url != "" {
+        let url = s.pending_url.clone()
+        s.pending_url = "".clone()
+        if s.fixture || s.qa_mode {
+            s.open_note = "${s.open_note} — fixture/QA mode: open suppressed (no browser window)".clone()
+            return
+        }
+        let cmd = std.sys.command("/usr/bin/open".clone())
+        std.sys.arg(mut cmd, url.clone())
+        std.sys.timeout(mut cmd, 3000000000u64)
+        let ok = try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { s.open_note = "${s.open_note} — open failed for the release page".clone() }
+        return
+    }
     if s.open_paths.len() == 0u64 { return }
     if s.fixture || s.qa_mode {
         s.open_note = "${s.open_note} — fixture/QA mode: open suppressed (no Finder or Settings window)".clone()
@@ -452,5 +466,163 @@ pub fn do_open(mut s: State) needs { std.sys.Process, std.sys.Clock } {
         std.sys.timeout(mut cmd, 3000000000u64)
         let ok = try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
         if !ok { s.open_note = "${s.open_note} — open failed for ${p}".clone() }
+    }
+}
+
+// ---------------------------------------------------------------- in-app updates (GitHub only)
+
+fn load_log(line: str) needs { std.sys.Stdio } {
+    let _ = (std.sys.Stdio.write_err_bytes(std.bytes.of_str(line)) ?? ())
+}
+
+/// Running app bundle path derived from the executable path; empty when the
+/// binary is not inside a `.app` (dev build). QA can override with
+/// `CURFEW_QA_APP_PATH` for a fake-app capture.
+fn app_bundle_path_of(s: State) -> str needs { std.sys.Process } {
+    if s.qa_update_app_path != "" { return s.qa_update_app_path.clone() }
+    let selfp = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "".clone() }
+    let marker = "/Contents/MacOS/".clone()
+    let at = try { std.text.find(selfp.clone(), marker.clone())? } catch { NotFound { .. } => return "".clone() }
+    if at == 0u64 { return "".clone() }
+    selfp[0u64..at].clone()
+}
+
+/// Current version/build of the running app: its own Info.plist when bundled,
+/// else the source fallback (`curfew.updates.APP_VERSION`).
+pub fn app_version_of(s: State) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    let path = app_bundle_path_of(s)
+    if path != "" {
+        let info = curfew.updates.read_app_info(path)
+        if info.ok && info.version != "" { return (info.version, info.build) }
+    }
+    (curfew.updates.APP_VERSION.clone(), "".clone())
+}
+
+fn updates_store_root_of(s: State) -> str {
+    if s.store_override.len() > 0u64 { return s.store_override.clone() }
+    if s.store.root.len() > 0u64 { return s.store.root.clone() }
+    settings_store_dir(s)
+}
+
+/// One explicit GitHub release-metadata check (Check now / enabled auto-check).
+/// QA/fixture mode never makes a request. Records `LastChecked` on a completed
+/// check and never downloads or installs anything.
+pub fn do_update_check(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    s.want_update_check = false
+    if s.qa_mode || s.fixture {
+        s.update_busy = 0u64
+        s.update_note = "QA mode: no update request was made".clone()
+        return
+    }
+    let now = curfew.scan.now_secs()
+    let cv = app_version_of(s)
+    let ck = curfew.updates.updates_check_live("".clone(), cv.0.clone())
+    s.update_check = ck.clone()
+    s.update_checked = true
+    s.update_busy = 0u64
+    s.update_note = curfew.updates.check_headline(ck.clone())
+    s.update_fail = "".clone()
+    load_log("curfew: update check ${ck.state} ${ck.error} ${ck.version} (from ${cv.0})\n")
+    s.settings.updates.last_checked = now
+    settings_request_save(mut s)
+}
+
+/// Download + verify the offered release (explicit click): bounded download of
+/// both assets, SHA-256 equality, read-only mount, bundle id/version, strict
+/// codesign, staged copy. Any failure leaves the installed app untouched.
+pub fn do_update_download(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    s.want_update_download = false
+    if s.qa_mode || s.fixture {
+        s.update_busy = 0u64
+        s.update_note = "QA mode: download and verification are disabled".clone()
+        return
+    }
+    s.update_busy = 3u64
+    s.update_note = "Verifying ${s.update_check.asset_name}".clone()
+    let root = updates_store_root_of(s)
+    let vr = curfew.updates.download_verify(s.update_check.clone(), root.clone())
+    s.update_verify = vr.clone()
+    if vr.ok {
+        s.update_busy = 4u64
+        s.update_note = "Ready to install ${vr.version} · checksum matches · ${vr.signature}".clone()
+        s.update_fail = "".clone()
+        load_log("curfew: update verified ${vr.version} ${vr.sha256} (staged)\n")
+    } else {
+        s.update_busy = 7u64
+        s.update_fail = "Update failed: ${vr.error} — the installed app was left untouched".clone()
+        s.update_note = "".clone()
+        load_log("curfew: update verify failed ${vr.error}\n")
+    }
+}
+
+/// Build the exact install preview from the running bundle + verified target.
+pub fn do_update_preview(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    s.want_update_preview = false
+    if s.qa_mode || s.fixture {
+        s.update_busy = 4u64
+        s.update_note = "QA mode: install preview is not built".clone()
+        return
+    }
+    let path = app_bundle_path_of(s)
+    let info = curfew.updates.read_app_info(path.clone())
+    if !info.ok {
+        s.update_busy = 7u64
+        s.update_fail = "Cannot read the running app bundle at ${path}; nothing was changed".clone()
+        return
+    }
+    let parent = try { std.path.parent(path.clone())? } catch { std.NotFound { .. } => "".clone() }
+    let writable = curfew.updates.dir_writable(parent)
+    let root = updates_store_root_of(s)
+    let pv = curfew.updates.install_preview(
+        info.version.clone(), info.build.clone(), info.bundle_id.clone(), path.clone(),
+        s.update_verify.version.clone(), s.update_verify.build.clone(), s.update_verify.bundle_id.clone(),
+        s.update_verify.sha256.clone(), root, writable,
+    )
+    s.update_preview = pv.clone()
+    s.update_modal_open = true
+    if pv.ok {
+        s.update_busy = 4u64
+        s.update_note = "Ready to install ${pv.target_version}".clone()
+        s.update_fail = "".clone()
+    } else {
+        s.update_busy = 7u64
+        s.update_fail = "Install refused: ${pv.refusal}".clone()
+    }
+}
+
+/// Perform the confirmed swap (explicit click on Install & relaunch): backup,
+/// swap, verify id/version/codesign, `open -n` the new app, log the result.
+/// Any failure restores the previous bundle; the old window quits only after a
+/// successful install + relaunch.
+pub fn do_update_install(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    s.want_update_install = false
+    if s.qa_mode || s.fixture {
+        s.update_busy = 7u64
+        s.update_fail = "QA mode: installing is disabled".clone()
+        return
+    }
+    let pv = s.update_preview.clone()
+    let root = updates_store_root_of(s)
+    let res = curfew.updates.swap_install(pv.clone(), s.update_verify.staged_path.clone(), curfew.updates.LAUNCH_OPEN, 0u64)
+    let now = curfew.scan.now_secs()
+    let result = if res.ok { "installed".clone() } else if res.rolled_back { "rolled_back".clone() } else { "failed:${res.error}".clone() }
+    let rec = curfew.updates.UpdateLogRec {
+        ts: now, from: pv.current_version.clone(), to: pv.target_version.clone(),
+        sha256: pv.sha256.clone(), source: "github".clone(), result: result.clone(),
+    }
+    let _ = curfew.updates.append_update_log(root, rec)
+    load_log("curfew: update install ${result} (${pv.current_version} -> ${pv.target_version})\n")
+    if res.ok {
+        s.update_busy = 6u64
+        s.update_note = "Installed ${pv.target_version}".clone()
+        s.update_fail = if res.launch_error != "" { "Installed, but relaunching failed (${res.launch_error}); open Curfew again manually".clone() } else { "".clone() }
+        s.quit_requested = true
+    } else {
+        s.update_busy = 7u64
+        s.update_fail = if res.rolled_back {
+            "Swap failed — the previous app was restored (${res.error})".clone()
+        } else {
+            "Install failed (${res.error})".clone()
+        }
     }
 }

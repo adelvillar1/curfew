@@ -31,6 +31,8 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew advise <app> [--json] [--refresh] [--store DIR]\n")
+    err("       curfew settings [--json] [--store DIR]\n")
+    err("       curfew updates [--check] [--json] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -419,6 +421,8 @@ fn run_restore(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs,
     } else {
         curfew.exec.store_of_home(home.clone())
     }
+    let sl = curfew.settings.settings_load(store.root.clone(), home.clone())
+    ctx.extra_protected = sl.doc.protection.extra_paths.clone()
     let r = curfew.exec.restore_by_id(store, id.clone(), ctx, 2000u64)
     let doc = RestoreDoc {
         id: id.clone(), result: r.result.clone(), already_restored: r.already_restored,
@@ -909,6 +913,8 @@ fn run_startup_action(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.
         home: home.clone(), caller_uid: uid, current_cwd: "".clone(), temp_root: "/tmp".clone(),
         captured_at: curfew.exec.now_secs(),
     }
+    let sl = curfew.settings.settings_load(store.root.clone(), home.clone())
+    ctx.extra_protected = sl.doc.protection.extra_paths.clone()
     let roots = curfew.exec.startup_default_roots()
     let apply = args.yes && !args.dry_run
     let doc = provide { curfew.exec.LiveStartupTools } {
@@ -1163,6 +1169,8 @@ fn run_restart(args: Args) -> u8 needs {
         home: home.clone(), caller_uid: uid, current_cwd: "".clone(), temp_root: "/tmp".clone(),
         captured_at: curfew.exec.now_secs(),
     }
+    let sl = curfew.settings.settings_load(store.root.clone(), home.clone())
+    ctx.extra_protected = sl.doc.protection.extra_paths.clone()
     let apply = args.yes && !args.dry_run
     let doc = provide { curfew.exec.LiveRestartTools } {
         if apply {
@@ -1242,6 +1250,92 @@ fn run_mcp(args: Args) -> u8 needs {
 /// app+bundle+version+RSS bucket+procs bucket+model; 7-day TTL; `--refresh`
 /// bypasses the read and rewrites it; errors never write). Exit codes: 0 answer
 /// (fresh or cached), 2 app not found/not running, 4 usage, 5 provider/internal.
+fn store_root_for(store_arg: str, home: str) -> str {
+    if store_arg.len() > 0u64 { store_arg.clone() } else { curfew.exec.store_of_home(home.clone()).root }
+}
+
+/// Keyring used by the CLI: the real Keychain unless the QA hook
+/// `CURFEW_QA_KEYRING=fake` selects the in-memory keyring (tests/captures).
+fn keyring_for_cli() -> curfew.settings.Keyring needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("CURFEW_QA_KEYRING".clone()) is .Some(v) {
+        if v == "fake".clone() { return curfew.settings.keyring_fake() }
+    }
+    curfew.settings.keyring_real()
+}
+
+/// Settings view for the CLI (`curfew settings [--json] [--store DIR]`): prints
+/// the non-secret settings document, the effective advisor config and the key
+/// source label. The key itself is never printed.
+@derive(std.Json)
+struct SettingsOut {
+    @std.Json(rename: "Version")
+    version: u64
+    @std.Json(rename: "Settings")
+    settings: curfew.settings.SettingsDoc
+    @std.Json(rename: "SettingsPath")
+    settings_path: str
+    @std.Json(rename: "Store")
+    store: str
+    @std.Json(rename: "KeyStatus")
+    key_status: str
+    @std.Json(rename: "KeySource")
+    key_source: str
+    @std.Json(rename: "AdvisorURL")
+    advisor_url: str
+    @std.Json(rename: "AdvisorModel")
+    advisor_model: str
+    @std.Json(rename: "AdvisorTTLSecs")
+    advisor_ttl_secs: u64
+    @std.Json(rename: "Notes")
+    notes: Vec<str>
+}
+
+fn run_settings(args: Args) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if args.pids.len() > 0u64 || args.ports.len() > 0u64 || args.files.len() > 0u64
+        || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.rest.len() > 0u64
+        || args.use_fixtures || args.fresh || args.dry_run || args.yes || args.exact
+        || args.short || args.tree || args.warnings || args.listening || args.summary
+        || args.sources.len() > 0u64 || args.since != "" || args.parents.len() > 0u64
+        || args.once || args.interval != "" || args.startup_filter != "" || args.top != ""
+        || args.all || args.stop || args.quarantine_install || args.froms.len() > 0u64
+        || args.refresh {
+        err("curfew settings: inventory flags do not apply (usage: curfew settings [--json] [--store DIR])\n")
+        return 4u8
+    }
+    let home = curfew.scan.home_dir()
+    let store = store_root_for(args.store.clone(), home.clone())
+    let sl = curfew.settings.settings_load(store.clone(), home.clone())
+    let kr = keyring_for_cli()
+    let eff = curfew.settings.advisor_effective_live(sl.doc.clone(), kr, home.clone())
+    let doc = SettingsOut {
+        version: curfew.settings.SETTINGS_VERSION,
+        settings: sl.doc.clone(),
+        settings_path: curfew.settings.settings_path(store.clone()),
+        store: store.clone(),
+        key_status: curfew.settings.key_source_label(eff.key_source.clone()),
+        key_source: eff.key_source.clone(),
+        advisor_url: eff.url.clone(),
+        advisor_model: eff.model.clone(),
+        advisor_ttl_secs: eff.ttl_secs,
+        notes: sl.notes.clone(),
+    }
+    if args.json {
+        say("${std.json.encode(doc.clone())}\n")
+    } else {
+        let d = sl.doc.clone()
+        say("settings: ${curfew.settings.settings_path(store.clone())} (schema v${d.version})\n")
+        say("  theme        ${d.theme}\n")
+        say("  refresh      ${if d.refresh.auto { "on" } else { "off" }} · base ${d.refresh.interval_secs} s (15–300, backoff 30→120)\n")
+        say("  advisor      ${if d.advisor.enabled { "on" } else { "off" }} · ${eff.url} · ${eff.model} · cache ${d.advisor.ttl_days} days\n")
+        say("  key          ${doc.key_status} (${eff.key_source})\n")
+        say("  updates      auto-check ${if d.updates.auto_check { "on" } else { "off" }} · last checked ${d.updates.last_checked}\n")
+        say("  protection   ${d.protection.extra_paths.len()} extra path(s)\n")
+        for pp in d.protection.extra_paths { say("    ${pp}\n") }
+        for n in sl.notes { say("  note: ${n}\n") }
+    }
+    0u8
+}
+
 fn run_advise(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
 } {
@@ -1288,7 +1382,8 @@ fn run_advise(args: Args) -> u8 needs {
     let app = mdoc.apps[idx].clone()
     let installed = curfew.advise.advise_installed_apps(home.clone())
     let payload = curfew.advise.advise_payload(mdoc.clone(), app.clone(), installed.clone(), curfew.advise.advise_host_arch(), curfew.advise.advise_macos_major())
-    let cfg = curfew.advise.advise_cfg_from_env()
+    let sl = curfew.settings.settings_load(store.root.clone(), home.clone())
+    let cfg = curfew.advise.advise_cfg_effective(sl.doc.clone(), keyring_for_cli(), home.clone())
     let now = curfew.scan.now_secs()
     let out = curfew.advise.advise_run(payload.clone(), cfg, installed.clone(), store.root.clone(), args.refresh, now)
     if args.json {
@@ -1364,6 +1459,9 @@ pub fn main() -> u8 needs {
     if args.verb == "advise" {
         return run_advise(args)
     }
+    if args.verb == "settings" {
+        return run_settings(args)
+    }
     if args.verb == "memory" {
         return run_memory(args)
     }
@@ -1414,9 +1512,14 @@ pub fn main() -> u8 needs {
         return loaded.code
     }
     let corpus = loaded.corpus
-    let report = curfew.model.build_report(corpus.clone())
+    let scan_home = corpus.meta.home.clone()
+    let scan_store = store_root_for(args.store.clone(), scan_home.clone())
+    let sl = curfew.settings.settings_load(scan_store.clone(), scan_home.clone())
+    let extra_paths = sl.doc.protection.extra_paths.clone()
+    let report = curfew.model.build_report_with(corpus.clone(), extra_paths.clone())
     if is_sweep {
         let ctx = curfew.model.context_of(corpus.meta.clone())
+        ctx.extra_protected = extra_paths.clone()
         return run_sweep(args, report, corpus.symlinks.clone(), ctx)
     }
     let ms = timer.elapsed_ms()

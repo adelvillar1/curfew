@@ -1,0 +1,345 @@
+/// App-side Settings logic: load/save the v1 settings document, keep the
+/// effective advisor config and key status in step, and apply settings changes
+/// (theme, refresh interval, protected paths) to the live State.
+///
+/// The API key is held only in the injected keyring (`State.keyring`; the fake
+/// in-memory keyring in QA/fixture mode) and in the masked input until Save. It
+/// is never copied into `settings`, a note or a log line.
+namespace curfew.app
+
+/// Store root that holds `settings.json`: `CURFEW_STORE` (QA TempDir) when set,
+/// else the store root from the last scan, else the home store.
+pub fn settings_store_dir(s: State) -> str {
+    if s.store_override.len() > 0u64 { return s.store_override.clone() }
+    if s.store.root.len() > 0u64 { return s.store.root.clone() }
+    if s.app_home.len() > 0u64 { return curfew.exec.store_of_home(s.app_home.clone()).root }
+    "".clone()
+}
+
+/// App keyring: the fake in-memory keyring in fixture/QA mode or with
+/// `CURFEW_QA_KEYRING=fake`; the real macOS Keychain otherwise.
+pub fn settings_keyring_for(s: State) -> curfew.settings.Keyring needs { std.sys.Env } {
+    if s.qa_mode || s.fixture { return curfew.settings.keyring_fake() }
+    if std.sys.Env.var_non_empty("CURFEW_QA_KEYRING".clone()) is .Some(v) {
+        if v == "fake".clone() { return curfew.settings.keyring_fake() }
+    }
+    curfew.settings.keyring_real()
+}
+
+pub fn settings_auto(s: State) -> bool { s.settings.refresh.auto }
+
+/// Base refresh ticks from the chosen base interval (3 s tick); adaptive
+/// backoff and the action-surface pause stay in `on`/`auto_refresh_paused`.
+pub fn settings_base_ticks(s: State) -> u64 {
+    let secs = if s.refresh_interval_secs < 15u64 { 15u64 } else if s.refresh_interval_secs > 300u64 { 300u64 } else { s.refresh_interval_secs }
+    let t = secs / 3u64
+    if t < 1u64 { 1u64 } else { t }
+}
+
+/// Push settings-derived values into the live State: theme, refresh cadence,
+/// extra protected paths (also copied into the scan context), and the editable
+/// URL/model inputs when they are empty.
+pub fn settings_apply(mut s: State) {
+    s.paper = s.settings.theme == curfew.settings.THEME_PAPER
+    s.refresh_interval_secs = s.settings.refresh.interval_secs
+    s.refresh_ticks = settings_base_ticks(s)
+    s.focus_ticks = 0u64
+    s.ctx.extra_protected = s.settings.protection.extra_paths.clone()
+    if s.adv_url_input == "" && s.settings.advisor.url != "" { s.adv_url_input = s.settings.advisor.url.clone() }
+    if s.adv_model_input == "" && s.settings.advisor.model != "" { s.adv_model_input = s.settings.advisor.model.clone() }
+}
+
+/// Recompute the effective advisor URL/model/TTL and the safe key status label
+/// (never the key) from the saved settings and the injected keyring.
+pub fn settings_refresh_effective(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let eff = curfew.advise.advise_cfg_effective(s.settings.clone(), s.keyring.clone(), s.app_home.clone())
+    s.adv_enabled = eff.enabled
+    s.adv_url = eff.url.clone()
+    s.adv_model = eff.model.clone()
+    s.adv_ttl_secs = eff.ttl_secs
+    s.key_source = eff.key_source.clone()
+    s.key_status = curfew.settings.key_source_label(eff.key_source.clone())
+}
+
+/// Load `<store>/settings.json` (defaults with visible notes on failure), pick
+/// the keyring for this run, and apply everything to State.
+pub fn settings_load_app(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let root = settings_store_dir(s)
+    let sl = curfew.settings.settings_load(root, s.app_home.clone())
+    s.settings = sl.doc.clone()
+    s.settings_notes = sl.notes.clone()
+    s.settings_loaded = true
+    s.keyring = settings_keyring_for(s)
+    s.adv_url_input = sl.doc.advisor.url.clone()
+    s.adv_model_input = sl.doc.advisor.model.clone()
+    settings_apply(mut s)
+    settings_refresh_effective(mut s)
+}
+
+/// Fulfil `want_settings_save`: atomic 0600 write (the run loop calls this).
+pub fn settings_save_now(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    s.want_settings_save = false
+    let root = settings_store_dir(s)
+    let ok = curfew.settings.settings_save(root, s.settings.clone())
+    s.settings_save_note = if ok { "Saved settings".clone() } else { "Settings could not be saved (store not writable)".clone() }
+}
+
+// ---------------------------------------------------------------- mutations (each persists)
+
+pub fn settings_request_save(mut s: State) {
+    s.want_settings_save = true
+    s.settings_save_note = "".clone()
+}
+
+pub fn settings_set_theme(mut s: State, paper: bool) {
+    s.paper = paper
+    s.settings.theme = if paper { curfew.settings.THEME_PAPER.clone() } else { curfew.settings.THEME_NIGHT.clone() }
+    settings_request_save(mut s)
+}
+
+pub fn settings_toggle_theme(mut s: State) {
+    settings_set_theme(mut s, !s.paper)
+}
+
+pub fn settings_toggle_auto(mut s: State) {
+    s.settings.refresh.auto = !s.settings.refresh.auto
+    s.focus_ticks = 0u64
+    settings_request_save(mut s)
+}
+
+/// Step the base interval by `delta` seconds, clamp 15–300, reset the tick
+/// counter so the new cadence starts immediately.
+pub fn settings_step_interval(mut s: State, delta: i64) {
+    let cur = s.refresh_interval_secs
+    let next = if delta < 0i64 {
+        if cur <= 15u64 + (-delta).to_u64() { 15u64 } else { cur - (-delta).to_u64() }
+    } else {
+        if cur + delta.to_u64() > 300u64 { 300u64 } else { cur + delta.to_u64() }
+    }
+    s.refresh_interval_secs = next
+    s.settings.refresh.interval_secs = next
+    s.refresh_ticks = settings_base_ticks(s)
+    s.focus_ticks = 0u64
+    settings_request_save(mut s)
+}
+
+pub fn settings_toggle_advisor(mut s: State) {
+    s.settings.advisor.enabled = !s.settings.advisor.enabled
+    settings_request_save(mut s)
+}
+
+pub fn settings_step_ttl(mut s: State, delta: i64) {
+    let cur = s.settings.advisor.ttl_days
+    let next = if delta < 0i64 {
+        if cur <= 1u64 + (-delta).to_u64() { 1u64 } else { cur - (-delta).to_u64() }
+    } else {
+        if cur + delta.to_u64() > 30u64 { 30u64 } else { cur + delta.to_u64() }
+    }
+    s.settings.advisor.ttl_days = next
+    settings_request_save(mut s)
+}
+
+fn settings_field_type(current: str, ch: u32, cap: u64) -> str {
+    if ch < 32u32 || ch == 127u32 || ch > 126u32 { return current.clone() }
+    if current.len() >= cap { return current.clone() }
+    "${current}${std.text.from_scalar(ch)}".clone()
+}
+
+fn settings_field_backspace(current: str) -> str {
+    curfew.model.palette_backspace(current.clone())
+}
+
+pub fn settings_key_type(mut s: State, ch: u32) {
+    s.key_input = settings_field_type(s.key_input.clone(), ch, curfew.settings.KEY_MAX_LEN)
+    s.key_error = "".clone()
+}
+
+pub fn settings_key_backspace(mut s: State) {
+    s.key_input = settings_field_backspace(s.key_input.clone())
+}
+
+pub fn settings_key_reveal_toggle(mut s: State) {
+    s.key_reveal = !s.key_reveal
+}
+
+/// Queue saving the typed key into the injected keyring (never into `settings`).
+pub fn settings_key_save_request(mut s: State) {
+    if s.key_input.trim().len() == 0u64 && s.key_input.len() == 0u64 {
+        s.key_error = "Not saved: the key field is empty".clone()
+        return
+    }
+    s.want_key_save = true
+}
+
+/// Queue clearing the Keychain key (idempotent; the saved settings are untouched).
+pub fn settings_key_clear_request(mut s: State) {
+    s.want_key_clear = true
+}
+
+pub fn settings_url_type(mut s: State, ch: u32) {
+    s.adv_url_input = settings_field_type(s.adv_url_input.clone(), ch, curfew.settings.ADVISOR_URL_MAX_LEN)
+}
+
+pub fn settings_url_backspace(mut s: State) {
+    s.adv_url_input = settings_field_backspace(s.adv_url_input.clone())
+}
+
+pub fn settings_model_type(mut s: State, ch: u32) {
+    s.adv_model_input = settings_field_type(s.adv_model_input.clone(), ch, curfew.settings.ADVISOR_MODEL_MAX_LEN)
+}
+
+pub fn settings_model_backspace(mut s: State) {
+    s.adv_model_input = settings_field_backspace(s.adv_model_input.clone())
+}
+
+/// Save the edited URL + model after validation; invalid values are rejected
+/// with a visible note and the saved value stays untouched. No I/O here.
+pub fn settings_adv_save(mut s: State) {
+    let url = s.adv_url_input.trim().clone()
+    let model = s.adv_model_input.trim().clone()
+    if !curfew.settings.advisor_url_ok(url.clone()) {
+        s.adv_note = "URL rejected: use an http:// or https:// endpoint without spaces".clone()
+        return
+    }
+    if !curfew.settings.advisor_model_ok(model.clone()) {
+        s.adv_note = "Model rejected: use a non-empty name without spaces".clone()
+        return
+    }
+    s.settings.advisor.url = url.clone()
+    s.settings.advisor.model = model.clone()
+    s.adv_note = "Saved URL and model".clone()
+    s.want_adv_refresh = true
+    settings_request_save(mut s)
+}
+
+/// Queue clearing the advisor cache directory under the store root.
+pub fn settings_clear_cache_request(mut s: State) {
+    s.want_cache_clear = true
+}
+
+// ---------------------------------------------------------------- protection paths
+
+pub fn settings_protect_type(mut s: State, ch: u32) {
+    s.protect_input = settings_field_type(s.protect_input.clone(), ch, curfew.settings.EXTRA_PATH_MAX_LEN)
+    s.protect_note = "".clone()
+}
+
+pub fn settings_protect_backspace(mut s: State) {
+    s.protect_input = settings_field_backspace(s.protect_input.clone())
+}
+
+/// Add the typed path if it validates; duplicates and refusals show a note.
+/// Changing the list updates the scan context and (via the selection
+/// signature) invalidates any open Sweep preview.
+pub fn settings_protect_add(mut s: State) {
+    let raw = s.protect_input.trim().clone()
+    let why = curfew.settings.extra_path_refusal(raw.clone(), s.app_home.clone())
+    if why != "" {
+        s.protect_note = "Not added: ${why}".clone()
+        return
+    }
+    let p = curfew.settings.extra_path_normalize(raw.clone())
+    for e in s.settings.protection.extra_paths.clone() {
+        if e == p {
+            s.protect_note = "Already protected".clone()
+            return
+        }
+    }
+    if s.settings.protection.extra_paths.len() >= curfew.settings.EXTRA_PATHS_MAX {
+        s.protect_note = "Not added: the list is capped at ${curfew.settings.EXTRA_PATHS_MAX} paths".clone()
+        return
+    }
+    s.settings.protection.extra_paths.push(p.clone())
+    s.protect_input = "".clone()
+    s.protect_note = "Added ${p} — treated as Keep".clone()
+    s.ctx.extra_protected = s.settings.protection.extra_paths.clone()
+    s.previewed = false
+    s.preview_built = false
+    s.preview_sig = "".clone()
+    settings_request_save(mut s)
+}
+
+pub fn settings_protect_remove(mut s: State, idx: u64) {
+    let n = s.settings.protection.extra_paths.len()
+    if idx >= n { return }
+    let out = Vec.new<str>()
+    for i in 0..n {
+        if i != idx { out.push(s.settings.protection.extra_paths[i].clone()) }
+    }
+    s.settings.protection.extra_paths = out
+    s.protect_note = "Removed the protected path".clone()
+    s.ctx.extra_protected = s.settings.protection.extra_paths.clone()
+    s.previewed = false
+    s.preview_built = false
+    s.preview_sig = "".clone()
+    settings_request_save(mut s)
+}
+
+/// Reset every setting to defaults (keeps the Keychain key unless cleared
+/// separately); applies defaults to State and persists them.
+pub fn settings_reset_now(mut s: State) {
+    s.settings = curfew.settings.settings_reset()
+    s.settings_notes = Vec.new<str>()
+    s.settings_save_note = "Reset to defaults — the Keychain API key was kept".clone()
+    s.adv_url_input = s.settings.advisor.url.clone()
+    s.adv_model_input = s.settings.advisor.model.clone()
+    s.protect_input = "".clone()
+    s.protect_note = "".clone()
+    s.adv_note = "".clone()
+    s.adv_cache_note = "".clone()
+    s.previewed = false
+    s.preview_built = false
+    s.preview_sig = "".clone()
+    settings_apply(mut s)
+    s.want_adv_refresh = true
+    settings_request_save(mut s)
+}
+
+// ---------------------------------------------------------------- pending settings I/O (between turns)
+
+/// Fulfil queued settings operations that need host services: key save/clear
+/// (keyring only), effective-config refresh, and advisor-cache clear. Called
+/// from `drive()`; never from a draw path.
+pub fn do_settings_ops(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.want_adv_refresh {
+        s.want_adv_refresh = false
+        settings_refresh_effective(mut s)
+    }
+    if s.want_key_save {
+        s.want_key_save = false
+        let res = curfew.settings.keyring_save(mut s.keyring, s.key_input.clone())
+        if res.ok {
+            s.key_note = "Saved in Keychain".clone()
+            s.key_error = "".clone()
+            s.key_input = "".clone()
+            s.key_reveal = false
+        } else {
+            s.key_note = "".clone()
+            s.key_error = "Not saved: ${res.error}".clone()
+        }
+        settings_refresh_effective(mut s)
+    }
+    if s.want_key_clear {
+        s.want_key_clear = false
+        let res = curfew.settings.keyring_clear(mut s.keyring)
+        if res.ok {
+            s.key_note = "Cleared the Keychain key".clone()
+            s.key_error = "".clone()
+            s.key_input = "".clone()
+            s.key_reveal = false
+        } else {
+            s.key_error = "Not cleared: ${res.error}".clone()
+        }
+        settings_refresh_effective(mut s)
+    }
+    if s.want_cache_clear {
+        s.want_cache_clear = false
+        let root = settings_store_dir(s)
+        let r = curfew.advise.advise_cache_clear(root)
+        if r.0 {
+            s.adv_cache_note = "Cleared ${r.1} cached answer(s)".clone()
+        } else {
+            s.adv_cache_note = "Could not clear the advisor cache".clone()
+        }
+    }
+}

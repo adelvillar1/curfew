@@ -65,6 +65,9 @@ pub fn disk_protected_reason(path: str, ctx: ScanContext, live_held: bool, file_
     let home = ctx.home.clone()
     if path_under(p, "${home}/.hermes") { return "hermes-protected" }
     if path_under(p, "${home}/Library/Application Support/Curfew") { return "curfew-store" }
+    for e in ctx.extra_protected {
+        if e.len() > 0u64 && path_under(p.clone(), e.clone()) { return "user-protected" }
+    }
     if path_under(p, "/System") || path_under(p, "/usr") { return "system-path" }
     if is_app_bundle_path(p.clone()) { return "app-bundle" }
     if path_under(p, "${home}/.ssh") || path_under(p, "/etc/ssh")

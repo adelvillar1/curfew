@@ -12,6 +12,9 @@ pub struct ScanContext {
     live_sessions: Vec<str> = []
     ended_sessions: Vec<str> = []
     captured_at: u64 = 0
+    /// User-protected paths from Settings (`Protection.ExtraPaths`): treated as
+    /// Keep by `disk_protected_reason` and every guard built on it.
+    extra_protected: Vec<str> = []
 }
 
 pub fn context_of(meta: ScanMeta) -> ScanContext {

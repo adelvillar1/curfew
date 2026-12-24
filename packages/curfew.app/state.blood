@@ -81,6 +81,41 @@ pub enum MsgKind {
     RestartConfirm
     AdviceAsk
     AdviceRegenerate
+    // Settings (M1/M4): every change is a message; persistence happens via
+    // `want_settings_save` between turns. No message sends the key anywhere but
+    // the injected keyring.
+    SettingsSetTheme
+    SettingsToggleAuto
+    SettingsIntervalDown
+    SettingsIntervalUp
+    SettingsToggleAdvisor
+    SettingsTtlDown
+    SettingsTtlUp
+    SettingsUrlType
+    SettingsUrlBackspace
+    SettingsModelType
+    SettingsModelBackspace
+    SettingsAdvSave
+    SettingsKeyType
+    SettingsKeyBackspace
+    SettingsKeyReveal
+    SettingsKeySave
+    SettingsKeyClear
+    SettingsClearCache
+    SettingsProtectType
+    SettingsProtectBackspace
+    SettingsProtectAdd
+    SettingsProtectRemove
+    SettingsReset
+    // Updates (M2-M4): GitHub-only check / download+verify / install+relaunch.
+    SettingsCheckNow
+    SettingsToggleAutoCheck
+    SettingsDownloadVerify
+    SettingsInstallAsk
+    SettingsInstallConfirm
+    SettingsUpdateClose
+    SettingsOpenRelease
+    SettingsAutoCheckDone
 }
 
 /// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
@@ -122,6 +157,7 @@ pub fn auto_refresh_paused(s: State) -> bool {
         || s.mcp_modal_open || s.mcp_busy || s.mcp_planning
         || s.restart_modal_open || s.restart_busy || s.restart_planning
         || s.restore_confirm != ""
+        || s.update_modal_open || s.update_busy != 0u64
 }
 
 /// Named navigation message: every button that changes view goes through `view_index`
@@ -354,6 +390,56 @@ pub struct State {
     want_advice_load: bool = false
     qa_advice: str = ""
     advice_fixture_dir: str = ""
+    // M1: Settings v1. `settings` never holds the API key (keyring only);
+    // `app_home` is the user's home for store/settings paths.
+    app_home: str = ""
+    settings_loaded: bool = false
+    settings: curfew.settings.SettingsDoc = curfew.settings.SettingsDoc {}
+    settings_notes: Vec<str> = []
+    settings_save_note: str = ""
+    want_settings_save: bool = false
+    keyring: curfew.settings.Keyring = curfew.settings.Keyring {}
+    key_status: str = "No key"
+    key_source: str = "none"
+    key_input: str = ""
+    key_reveal: bool = false
+    key_note: str = ""
+    key_error: str = ""
+    adv_enabled: bool = true
+    adv_url: str = ""
+    adv_model: str = ""
+    adv_ttl_secs: u64 = 604800u64
+    adv_url_input: str = ""
+    adv_model_input: str = ""
+    adv_note: str = ""
+    adv_cache_note: str = ""
+    protect_input: str = ""
+    protect_note: str = ""
+    refresh_interval_secs: u64 = 30u64
+    // M2-M4: in-app updates (GitHub only). No request runs until Check now or
+    // the opted-in auto-check; download/verify/install are explicit actions.
+    update_check: curfew.updates.UpdateCheck = curfew.updates.UpdateCheck {}
+    update_checked: bool = false
+    update_busy: u64 = 0u64
+    update_verify: curfew.updates.VerifyResult = curfew.updates.VerifyResult {}
+    update_preview: curfew.updates.InstallPreview = curfew.updates.InstallPreview {}
+    update_modal_open: bool = false
+    update_note: str = ""
+    update_fail: str = ""
+    want_update_check: bool = false
+    want_update_download: bool = false
+    want_update_install: bool = false
+    qa_update: str = ""
+    update_auto_checked: bool = false
+    qa_update_app_path: str = ""
+    want_update_preview: bool = false
+    pending_url: str = ""
+    quit_requested: bool = false
+    want_key_save: bool = false
+    want_key_clear: bool = false
+    want_adv_refresh: bool = false
+    want_cache_clear: bool = false
+    qa_update_done: bool = false
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -374,7 +460,7 @@ pub fn sweep_ids(s: State) -> Vec<str> {
 pub fn sweep_sig(s: State) -> str {
     let out = ""
     for id in sweep_ids(s) { out = "${out}${id}|" }
-    out
+    "${out}prot:${curfew.settings.protection_revision(s.settings.protection.extra_paths.clone())}".clone()
 }
 
 pub fn sweep_selection(s: State) -> curfew.exec.Selection {
@@ -669,7 +755,7 @@ pub fn toggled(v: Vec<str>, s: str) -> Vec<str> {
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg.kind {
         .Tick => {
-            if s.focused && s.loaded && !s.want_scan && !auto_refresh_paused(s) {
+            if s.focused && s.loaded && !s.want_scan && !auto_refresh_paused(s) && s.settings.refresh.auto {
                 s.focus_ticks = s.focus_ticks + 1u64
                 if s.focus_ticks >= s.refresh_ticks {
                     s.focus_ticks = 0u64
@@ -678,10 +764,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        .ToggleTheme => { s.paper = !s.paper }
+        .ToggleTheme => { settings_toggle_theme(mut s) }
         .Rescan => {
             s.focus_ticks = 0u64
-            s.refresh_ticks = 10u64
+            s.refresh_ticks = settings_base_ticks(s)
             s.want_scan = true
         }
         .WindowInfo => { s.focused = msg.a == 1u64 }
@@ -1188,6 +1274,37 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .AdviceAsk => { advice_ask(mut s, false) }
+        .SettingsSetTheme => { settings_set_theme(mut s, msg.a == 1u64) }
+        .SettingsToggleAuto => { settings_toggle_auto(mut s) }
+        .SettingsIntervalDown => { settings_step_interval(mut s, -15i64) }
+        .SettingsIntervalUp => { settings_step_interval(mut s, 15i64) }
+        .SettingsToggleAdvisor => { settings_toggle_advisor(mut s) }
+        .SettingsTtlDown => { settings_step_ttl(mut s, -1i64) }
+        .SettingsTtlUp => { settings_step_ttl(mut s, 1i64) }
+        .SettingsUrlType => { settings_url_type(mut s, msg.a.to_u32()) }
+        .SettingsUrlBackspace => { settings_url_backspace(mut s) }
+        .SettingsModelType => { settings_model_type(mut s, msg.a.to_u32()) }
+        .SettingsModelBackspace => { settings_model_backspace(mut s) }
+        .SettingsAdvSave => { settings_adv_save(mut s) }
+        .SettingsKeyType => { settings_key_type(mut s, msg.a.to_u32()) }
+        .SettingsKeyBackspace => { settings_key_backspace(mut s) }
+        .SettingsKeyReveal => { settings_key_reveal_toggle(mut s) }
+        .SettingsKeySave => { settings_key_save_request(mut s) }
+        .SettingsKeyClear => { settings_key_clear_request(mut s) }
+        .SettingsClearCache => { settings_clear_cache_request(mut s) }
+        .SettingsProtectType => { settings_protect_type(mut s, msg.a.to_u32()) }
+        .SettingsProtectBackspace => { settings_protect_backspace(mut s) }
+        .SettingsProtectAdd => { settings_protect_add(mut s) }
+        .SettingsProtectRemove => { settings_protect_remove(mut s, msg.a) }
+        .SettingsReset => { settings_reset_now(mut s) }
+        .SettingsCheckNow => { settings_check_now(mut s) }
+        .SettingsToggleAutoCheck => { settings_toggle_auto_check(mut s) }
+        .SettingsDownloadVerify => { settings_download_verify_ask(mut s) }
+        .SettingsInstallAsk => { settings_install_ask(mut s) }
+        .SettingsInstallConfirm => { settings_install_confirm(mut s) }
+        .SettingsUpdateClose => { settings_update_close(mut s) }
+        .SettingsOpenRelease => { settings_open_release(mut s) }
+        .SettingsAutoCheckDone => { s.update_auto_checked = true }
         .AdviceRegenerate => { advice_ask(mut s, true) }
         .RevealMcpConfigs => {
             if s.mcp_loaded {

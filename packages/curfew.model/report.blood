@@ -2,27 +2,34 @@
 namespace curfew.model
 
 pub fn build_report(corpus: Corpus) -> ScanReport {
+    build_report_with(corpus, Vec.new<str>())
+}
+
+/// Build the report with Settings' extra protected paths applied to the scan
+/// context (user-protected paths become Keep everywhere the model checks them).
+pub fn build_report_with(corpus: Corpus, extra_protected: Vec<str>) -> ScanReport {
     let meta = corpus.meta.clone()
     let ctx = context_of(meta.clone())
+    ctx.extra_protected = extra_protected.clone()
     let items = Vec.new<ResidueItem>()
     for p in corpus.processes {
-        items.push(process_item(p.clone(), corpus.processes, corpus.ports, ctx))
+        items.push(process_item(p.clone(), corpus.processes, corpus.ports, ctx.clone()))
     }
     for pf in corpus.ports {
-        items.push(port_item(pf.clone(), corpus.processes, ctx))
+        items.push(port_item(pf.clone(), corpus.processes, ctx.clone()))
     }
     for d in corpus.disk {
-        items.push(disk_item(d.clone(), corpus.symlinks, ctx))
+        items.push(disk_item(d.clone(), corpus.symlinks, ctx.clone()))
     }
     for w in corpus.worktrees {
-        items.push(worktree_item(w.clone(), ctx))
+        items.push(worktree_item(w.clone(), ctx.clone()))
     }
     for s in corpus.sessions {
-        items.push(session_item(s.clone(), ctx))
+        items.push(session_item(s.clone(), ctx.clone()))
     }
     let apps = Vec.new<AppRecord>()
     for a in corpus.apps {
-        apps.push(classify_app(a.clone(), ctx))
+        apps.push(classify_app(a.clone(), ctx.clone()))
     }
     let totals = compute_totals(items, apps)
     let scan = if meta.scan == "incomplete" || meta.incomplete_reasons.len() > 0 || meta.unreadable_paths.len() > 0 {

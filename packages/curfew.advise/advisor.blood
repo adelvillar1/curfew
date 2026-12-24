@@ -518,9 +518,10 @@ fn adv_cache_invalid(state: str) -> AdvCacheSel {
     AdvCacheSel { state: state.clone(), doc: AdviseDoc {} }
 }
 
-/// Evaluate cached document text: it must decode, name the same app/bundle and
-/// model, and carry a valid alternative list; then its age decides hit/expired.
-pub fn advise_cache_eval(text: str, now: u64, payload: AdvisePayload, model: str) -> AdvCacheSel {
+/// Evaluate cached document text with the configured TTL (seconds): it must
+/// decode, name the same app/bundle and model, and carry a valid alternative
+/// list; then its age decides hit/expired.
+pub fn advise_cache_eval_ttl(text: str, now: u64, payload: AdvisePayload, model: str, ttl_secs: u64) -> AdvCacheSel {
     if text.trim().len() == 0u64 { return adv_cache_invalid("corrupt".clone()) }
     let doc: AdviseDoc = try { std.json.decode<AdviseDoc>(text.clone())? } catch {
         std.json.Bad { .. } => { return adv_cache_invalid("corrupt".clone()) }
@@ -539,8 +540,14 @@ pub fn advise_cache_eval(text: str, now: u64, payload: AdvisePayload, model: str
         if a.confidence < 0.0f64 || a.confidence > 1.0f64 { return adv_cache_invalid("corrupt".clone()) }
     }
     let age = now - doc.generated_at
-    if age > ADV_TTL_SECS { return AdvCacheSel { state: "expired".clone(), doc } }
+    let ttl = if ttl_secs == 0u64 { ADV_TTL_SECS } else { ttl_secs }
+    if age > ttl { return AdvCacheSel { state: "expired".clone(), doc } }
     AdvCacheSel { state: "hit".clone(), doc }
+}
+
+/// Default-TTL wrapper (7 days) kept for the existing model tests.
+pub fn advise_cache_eval(text: str, now: u64, payload: AdvisePayload, model: str) -> AdvCacheSel {
+    advise_cache_eval_ttl(text, now, payload, model, ADV_TTL_SECS)
 }
 
 // ---------------------------------------------------------------- QA fixtures
