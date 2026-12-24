@@ -40,12 +40,12 @@ selector, no token), with downloads and installs only after explicit clicks. No 
 `~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
 as root.
 
-### Current release — 2.0.3
+### Current release — 2.0.4
 
-- **Tag:** `v2.0.3` at `2ee4788` (main moves ahead with docs); published on GitHub and Gitea
-  (release id 143) with `Curfew-2.0.3.dmg` **3,005,577 B**, SHA-256
-  `7c8dc6e16ea2e295f834db7947e9cf0381d039f639c9a7d95be17a632809bc0e`, and
-  `Curfew-2.0.3.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
+- **Tag:** `v2.0.4` at `b11b08b` (main moves ahead with docs); published on GitHub and Gitea
+  with `Curfew-2.0.4.dmg` **3,005,589 B**, SHA-256
+  `1ee85d78c2c0f23782921dc15a384e856843ddeebdd1405836a9b50f2bd81a37`, and
+  `Curfew-2.0.4.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
 - **Settings → Witness (2.0.2):** seventh Settings card; `Arm witness` enables
   `Witness.Enabled` (persisted, default off), takes one sample immediately and then samples
@@ -58,6 +58,10 @@ as root.
   read-only mount, bundle id/version and strict codesign; backup + rollback; non-secret
   update log. No Gitea endpoint/token/selector/fallback exists in the app or CLI; Gitea is a
   private manual mirror.
+- **One crescent icon everywhere (2.0.4):** `CFBundleIconFile` now names `Curfew.icns`
+  explicitly; the stale old-icon `build/pkgcheck` copy is removed; every remaining bundle's
+  `Curfew.icns` is the new crescent (`a13dbd06…f5ec92886`); Finder/Dock/IconServices caches
+  refreshed so Applications, Dock, rail and DMG all show the same blue crescent + white dot.
 - **Rail update notice (2.0.3):** after a completed GitHub check finds a newer stable
   release, a bottom-left rail notification card shows accent dot + **Update available** +
   `v<version> · Settings` + `→` (hidden for up-to-date/checking/errored checks). Clicking it
@@ -69,13 +73,13 @@ as root.
 - **2.0.1 test branch:** `local/2.0.1-update-fix` (`be81c07`, pushed to both remotes) is
   2.0.1 plus the KI-143 modal fix, kept for testing the 2.0.1 → 2.0.2 in-app update; it is
   not a release.
-- **Verified:** 300 tests; KI ledger 143 rows (54 fixed, 5 verified, 67 accepted, 17
+- **Verified:** 300 tests; KI ledger 144 rows (55 fixed, 5 verified, 67 accepted, 17
   table-only, 0 open); owner verified the 2.0.1 → 2.0.2 in-app update and Witness arm/pause.
 
 ### What's new in v2 (Blood-based rewrite)
 
 - Rebuilt from scratch in **Blood 0.0.19** (`~/.blood/bin/blood`), replacing the v1 SwiftUI
-  menubar app. The v2 bundle is `~/Applications/Curfew.app`, `dev.curfew.app` **2.0.2**;
+  menubar app. The v2 bundle is `~/Applications/Curfew.app`, `dev.curfew.app` **2.0.4**;
   if a legacy v1 bundle (`dev.curfew.menubar`, e.g. `Curfew-legacy-0.2.1.app`) exists on a
   host, the installer/updater never replaces it.
 - **11-view native observatory** with drill-down inspectors, Startup/MCP inventories, Memory
@@ -95,7 +99,7 @@ as root.
   closes; `curfew witness` remains the way to sample while the app is closed.
 - **Tested and audited:** **300 tests**, 9 action goldens, property/lifecycle models, the
   M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card and 2.0.3 rail toast captures) and
-  the M5 66-capture set vision-read clean, KI ledger through KI-143 with 0 open defects;
+  the M5 66-capture set vision-read clean, KI ledger through KI-144 with 0 open defects;
   all plans are **completed** (settings-and-updates closed with owner acceptance; reviewer
   SHIP waived rather than claimed).
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
@@ -163,22 +167,25 @@ open -n ~/Applications/Curfew.app
 `~/Applications/Curfew.app`. It **refuses** (exit 73) to replace the legacy v1 menubar app
 (`dev.curfew.menubar`) or any non-`dev.curfew.app` bundle without `--force`; an existing v2
 bundle is moved aside to `build/Curfew-prev.app` instead of deleted (KI-1). Options: `--out
-DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.3 (`2ee4788`)**; the
-original 2.0.1 bundle used for the update test is backed up at
-`build/Curfew-installed-original-2.0.1.app`.
-`scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns` regenerates `scripts/Curfew.icns`
-from the same crescent+dot geometry as the in-app rail logo (`paint_logo`).
+DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.4 (`b11b08b`)**; older bundles are
+kept in `build/` for rollback. `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns`
+regenerates `scripts/Curfew.icns` from the same crescent+dot geometry as the in-app rail logo
+(`paint_logo`), and `scripts/Info.plist` names it explicitly (`CFBundleIconFile = Curfew.icns`).
+Only the new crescent icon is used anywhere: all bundle copies share SHA-256 `a13dbd06…f5ec92886`
+and the stale old-icon `build/pkgcheck` copy was removed (KI-144). If Finder ever shows a stale
+icon after an in-place replacement, unregister/refresh with `lsregister -f -R ~/Applications/Curfew.app`,
+clear `~/Library/Caches/com.apple.iconservices.store`, and restart Finder/Dock.
 
 Cut a distributable DMG (builds + signs the app, stages it with an `/Applications` symlink,
 mounts the image read-only to verify it, writes the `.sha256`):
 
 ```sh
-sh scripts/make-dmg.sh                  # build/Curfew-2.0.3.dmg (+ .sha256)
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.4.dmg (+ .sha256)
 ```
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
 [Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
-`docs/releases/v2.0.3.md` (and `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
+`docs/releases/v2.0.4.md` (and `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
 not notarized: right-click → Open on first launch). `scripts/publish-release.sh <version>
 --notes-file docs/releases/v<version>.md` uploads the DMG + `.sha256` to both remotes and
 re-downloads/verifies them; the app updater reads **GitHub only**.
@@ -504,8 +511,8 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-24-settings-and-updates.md` — Settings, in-app updates and Witness
   plan, **completed 2026-12-24** (Evidence M0–M6, 2.0.2 rebuild and download-feedback fix
   KI-143, owner acceptance; reviewer SHIP waived).
-- `docs/releases/v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
-- `docs/known-issues.md` — KI ledger (**143 rows through KI-143; 54 fixed, 5 verified,
+- `docs/releases/v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
+- `docs/known-issues.md` — KI ledger (**144 rows through KI-144; 55 fixed, 5 verified,
   67 accepted, 17 table-only, 0 open**).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/`,
   `docs/plans/mockups/2026-12-23-memory-relief/` and
