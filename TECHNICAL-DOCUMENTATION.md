@@ -66,7 +66,7 @@ Evidence), `docs/features/agent-residue.md`, `docs/features/startup-mcp.md` and
   `/usr/bin/id`, `/usr/sbin/sysctl`. The packaging script uses `/bin/cp`, `/bin/mv`,
   `/bin/rm`, `/usr/bin/sed`, `/usr/bin/plutil`, `/usr/bin/codesign`, `/usr/bin/shasum`,
   `/usr/libexec/PlistBuddy`.
-- **No root, no model runtime, two explicit network paths (2.1.0).** The only networking is
+- **No root, no model runtime, two explicit network paths (2.0.1).** The only networking is
   (1) the advisor request (`curfew.advise` bounded `/usr/bin/python3 -I` stdlib-urllib child)
   and (2) the GitHub-only update check/download (`curfew.updates` bounded `/usr/bin/python3
   -I` child; fixed URLs for `adelvillar1/curfew`; no token; no Gitea code path). Both run only
@@ -994,7 +994,7 @@ witness events and ledger. The `Sweep`/`Uninstall`/`Reap`/`Restore` flows call
 `curfew.exec` only after an explicit preview + Confirm; the Memory restart button calls
 `restart_plan`/`restart_apply` only from the preview modal's Confirm; no automatic action
 exists. The app
-calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.1.0):
+calls `chdir($HOME)` before scanning (belt-and-braces for KI-15). Settings (2.0.1):
 `views_settings.blood` renders six cards (Appearance, Background refresh, AI alternatives,
 Updates, Protection, About) + the update modal; masked key field with Show/Hide; labeled
 On/Off toggles; fields take printable keys while focused; update source is the read-only

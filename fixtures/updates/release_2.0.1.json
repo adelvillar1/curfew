@@ -1,0 +1,20 @@
+{
+  "tag_name": "v2.0.1",
+  "name": "Curfew 2.0.1",
+  "draft": false,
+  "prerelease": false,
+  "body": "Settings page and in-app updates \u2014 from GitHub releases (https://github.com/adelvillar1/curfew/releases). Checksum-verified install.",
+  "html_url": "https://github.com/adelvillar1/curfew/releases/tag/v2.0.1",
+  "assets": [
+    {
+      "name": "Curfew-2.0.1.dmg",
+      "browser_download_url": "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg",
+      "size": 47
+    },
+    {
+      "name": "Curfew-2.0.1.dmg.sha256",
+      "browser_download_url": "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256",
+      "size": 87
+    }
+  ]
+}

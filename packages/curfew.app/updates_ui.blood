@@ -91,13 +91,13 @@ pub fn qa_apply_update(mut s: State) {
     }
     let ck = curfew.updates.UpdateCheck {
         state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
-        version: "2.1.0".clone(), release_name: "Curfew 2.1.0".clone(),
+        version: "2.0.1".clone(), release_name: "Curfew 2.0.1".clone(),
         release_url: curfew.updates.UPDATES_RELEASE_PAGE.clone(),
         notes: "Settings page, in-app updates from GitHub releases, checksum-verified install.".clone(),
-        asset_name: "Curfew-2.1.0.dmg".clone(), asset_size: 3000000u64,
-        asset_url: "https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg".clone(),
-        sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
-        sha_url: "https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256".clone(),
+        asset_name: "Curfew-2.0.1.dmg".clone(), asset_size: 3000000u64,
+        asset_url: "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg".clone(),
+        sha_name: "Curfew-2.0.1.dmg.sha256".clone(),
+        sha_url: "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256".clone(),
         http_status: 200u64, source: "github".clone(),
     }
     if case == "uptodate".clone() {
@@ -117,41 +117,41 @@ pub fn qa_apply_update(mut s: State) {
         return
     }
     s.update_verify = curfew.updates.VerifyResult {
-        ok: true, error: "".clone(), version: "2.1.0".clone(), bundle_id: "dev.curfew.app".clone(),
+        ok: true, error: "".clone(), version: "2.0.1".clone(), bundle_id: "dev.curfew.app".clone(),
         build: "abc1234".clone(), sha256: sha.clone(), size: 3000000u64,
-        dmg_path: "~/Library/Application Support/Curfew/v2/updates/2.1.0/Curfew-2.1.0.dmg".clone(),
-        staged_path: "~/Library/Application Support/Curfew/v2/updates/staged/Curfew-2.1.0.app".clone(),
+        dmg_path: "~/Library/Application Support/Curfew/v2/updates/2.0.1/Curfew-2.0.1.dmg".clone(),
+        staged_path: "~/Library/Application Support/Curfew/v2/updates/staged/Curfew-2.0.1.app".clone(),
         signature: "ad-hoc signed, not notarized".clone(),
     }
     s.update_preview = curfew.updates.install_preview(
         "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(),
-        "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(),
+        "2.0.1".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(),
         "~/Library/Application Support/Curfew/v2".clone(), true,
     )
     if case == "downloading".clone() {
         s.update_busy = 2u64
         s.update_modal_open = true
-        s.update_note = "Downloading Curfew-2.1.0.dmg".clone()
+        s.update_note = "Downloading Curfew-2.0.1.dmg".clone()
     } else if case == "verifying".clone() {
         s.update_busy = 3u64
         s.update_modal_open = true
-        s.update_note = "Verifying 2.1.0".clone()
+        s.update_note = "Verifying 2.0.1".clone()
     } else if case == "ready".clone() {
         s.update_busy = 4u64
         s.update_modal_open = true
-        s.update_note = "Ready to install 2.1.0".clone()
+        s.update_note = "Ready to install 2.0.1".clone()
     } else if case == "installing".clone() {
         s.update_busy = 5u64
         s.update_modal_open = true
-        s.update_note = "Installing 2.1.0".clone()
+        s.update_note = "Installing 2.0.1".clone()
     } else if case == "done".clone() {
         s.update_busy = 6u64
         s.update_modal_open = true
-        s.update_note = "Installed 2.1.0".clone()
+        s.update_note = "Installed 2.0.1".clone()
     } else if case == "failed".clone() {
         s.update_busy = 7u64
         s.update_modal_open = true
-        s.update_fail = "Checksum mismatch — the download did not match Curfew-2.1.0.dmg.sha256. The installed 2.0.0 app was left untouched.".clone()
+        s.update_fail = "Checksum mismatch — the download did not match Curfew-2.0.1.dmg.sha256. The installed 2.0.0 app was left untouched.".clone()
         s.update_verify = curfew.updates.VerifyResult {}
     }
 }

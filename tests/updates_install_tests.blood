@@ -88,28 +88,28 @@ test "updates install: verify_app refuses unreadable, wrong id, wrong version an
         defer std.r#test.TempDir.close_quiet(move td)
         let base = td.path()
         let good = "${base}/Good.app".clone()
-        assert ui3_make_app(good.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
-        let ok = curfew.updates.verify_app(good.clone(), "2.1.0".clone())
-        assert ok.ok && ok.error == "" && ok.bundle_id == "dev.curfew.app" && ok.version == "2.1.0" && ok.build == "abc1234"
+        assert ui3_make_app(good.clone(), "dev.curfew.app".clone(), "2.0.1".clone(), "abc1234".clone())
+        let ok = curfew.updates.verify_app(good.clone(), "2.0.1".clone())
+        assert ok.ok && ok.error == "" && ok.bundle_id == "dev.curfew.app" && ok.version == "2.0.1" && ok.build == "abc1234"
         // wrong expected version
         let wrong_ver = curfew.updates.verify_app(good.clone(), "2.2.0".clone())
         assert !wrong_ver.ok && wrong_ver.error == "version-mismatch".clone()
         // wrong bundle id
         let other = "${base}/Other.app".clone()
-        assert ui3_make_app(other.clone(), "com.example.other".clone(), "2.1.0".clone(), "x".clone())
-        let wrong_id = curfew.updates.verify_app(other, "2.1.0".clone())
+        assert ui3_make_app(other.clone(), "com.example.other".clone(), "2.0.1".clone(), "x".clone())
+        let wrong_id = curfew.updates.verify_app(other, "2.0.1".clone())
         assert !wrong_id.ok && wrong_id.error == "bundle-id-mismatch".clone()
         // unreadable bundle (no Info.plist)
         let missing = "${base}/Missing.app".clone()
-        let miss = curfew.updates.verify_app(missing, "2.1.0".clone())
+        let miss = curfew.updates.verify_app(missing, "2.0.1".clone())
         assert !miss.ok && miss.error == "bundle-unreadable".clone()
         // bad signature: break the signed binary
         let bad = "${base}/Bad.app".clone()
-        assert ui3_make_app(bad.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        assert ui3_make_app(bad.clone(), "dev.curfew.app".clone(), "2.0.1".clone(), "abc1234".clone())
         let exe = "${bad}/Contents/MacOS/Curfew".clone()
         let orig = ui3_read(exe.clone())
         plant(exe.clone(), "${orig}# tampered\n".clone())
-        let sig = curfew.updates.verify_app(bad, "2.1.0".clone())
+        let sig = curfew.updates.verify_app(bad, "2.0.1".clone())
         assert !sig.ok && sig.error == "signature-failed".clone()
         // dir_writable: temp dir writable; chmod 500 dir not writable
         let wdir = "${base}/writable".clone()
@@ -130,16 +130,16 @@ test "updates install: fake-app TempDir e2e — download, verify, mount, stage, 
         let base = td.path()
         let store = "${base}/store".clone()
         let home = "${base}/home".clone()
-        // target app 2.1.0 inside a DMG stage
+        // target app 2.0.1 inside a DMG stage
         let stage = "${base}/dmg-stage".clone()
         let target_app = "${stage}/Curfew.app".clone()
-        assert ui3_make_app(target_app.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
-        let dmg = "${base}/Curfew-2.1.0.dmg".clone()
+        assert ui3_make_app(target_app.clone(), "dev.curfew.app".clone(), "2.0.1".clone(), "abc1234".clone())
+        let dmg = "${base}/Curfew-2.0.1.dmg".clone()
         assert ui3_make_dmg(stage.clone(), dmg.clone())
         let sha = curfew.updates.sha256_file(dmg.clone())
         assert sha.len() == 64u64
-        let sha_file = "${base}/Curfew-2.1.0.dmg.sha256".clone()
-        plant(sha_file.clone(), "${sha}  Curfew-2.1.0.dmg\n".clone())
+        let sha_file = "${base}/Curfew-2.0.1.dmg.sha256".clone()
+        plant(sha_file.clone(), "${sha}  Curfew-2.0.1.dmg\n".clone())
 
         // installed app 2.0.0 at a TempDir Applications path (never ~/Applications)
         let apps_dir = "${home}/Applications".clone()
@@ -150,23 +150,23 @@ test "updates install: fake-app TempDir e2e — download, verify, mount, stage, 
         let st = ui3_stub("ok".clone(), "${base}/cap".clone(), dmg.clone(), sha_file.clone())?
         let ck = curfew.updates.UpdateCheck {
             state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
-            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
-            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
-            asset_url: "${st.1}/asset/Curfew-2.1.0.dmg".clone(),
-            sha_url: "${st.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            version: "2.0.1".clone(), asset_name: "Curfew-2.0.1.dmg".clone(),
+            sha_name: "Curfew-2.0.1.dmg.sha256".clone(),
+            asset_url: "${st.1}/asset/Curfew-2.0.1.dmg".clone(),
+            sha_url: "${st.1}/asset/Curfew-2.0.1.dmg.sha256".clone(),
             asset_size: 0u64, source: "github".clone(),
         }
         let vr = curfew.updates.download_verify(ck.clone(), store.clone())
         std.sys.IoChild.abort(move st.0)
         assert vr.ok && vr.error == ""
-        assert vr.version == "2.1.0" && vr.bundle_id == "dev.curfew.app" && vr.build == "abc1234"
+        assert vr.version == "2.0.1" && vr.bundle_id == "dev.curfew.app" && vr.build == "abc1234"
         assert vr.sha256 == sha
         assert vr.signature == "ad-hoc signed, not notarized"
-        assert vr.staged_path == curfew.updates.staged_app_path(store.clone(), "2.1.0".clone())
+        assert vr.staged_path == curfew.updates.staged_app_path(store.clone(), "2.0.1".clone())
         assert std.sys.Fs.exists(vr.staged_path.clone())?
         // mount point detached and gone; the staged copy verifies on its own
-        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.1.0".clone()))?
-        let stg = curfew.updates.verify_app(vr.staged_path.clone(), "2.1.0".clone())
+        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.0.1".clone()))?
+        let stg = curfew.updates.verify_app(vr.staged_path.clone(), "2.0.1".clone())
         assert stg.ok
 
         // 2. exact preview from the installed 2.0.0 bundle
@@ -177,7 +177,7 @@ test "updates install: fake-app TempDir e2e — download, verify, mount, stage, 
             vr.version.clone(), vr.build.clone(), vr.bundle_id.clone(), vr.sha256.clone(), store.clone(), true,
         )
         assert pv.ok && pv.refusal == ""
-        assert pv.app_path == installed && pv.target_version == "2.1.0" && pv.current_version == "2.0.0"
+        assert pv.app_path == installed && pv.target_version == "2.0.1" && pv.current_version == "2.0.0"
         assert pv.backup_path == curfew.updates.backup_app_path(store.clone(), "2.0.0".clone())
         assert pv.source == "GitHub · adelvillar1/curfew"
         assert pv.signature == "ad-hoc signed, not notarized"
@@ -190,9 +190,9 @@ test "updates install: fake-app TempDir e2e — download, verify, mount, stage, 
         assert sw.launch_argv.len() == 3u64 && sw.launch_argv[0] == "/usr/bin/open"
         assert sw.launch_argv[1] == "-n".clone() && sw.launch_argv[2] == installed
         assert sw.launch_error == ""
-        // installed bundle is now 2.1.0 (id/version/codesign verified inside swap)
-        let after = curfew.updates.verify_app(installed.clone(), "2.1.0".clone())
-        assert after.ok && after.version == "2.1.0" && after.build == "abc1234"
+        // installed bundle is now 2.0.1 (id/version/codesign verified inside swap)
+        let after = curfew.updates.verify_app(installed.clone(), "2.0.1".clone())
+        assert after.ok && after.version == "2.0.1" && after.build == "abc1234"
         // backup is the previous 2.0.0 bundle, verified
         let bak = curfew.updates.verify_app(pv.backup_path.clone(), "2.0.0".clone())
         assert bak.ok && bak.version == "2.0.0"
@@ -201,12 +201,12 @@ test "updates install: fake-app TempDir e2e — download, verify, mount, stage, 
 
         // 4. update log record round-trips (non-secret)
         let rec = curfew.updates.UpdateLogRec {
-            ts: 1798100000u64, from: "2.0.0".clone(), to: "2.1.0".clone(), sha256: sha.clone(),
+            ts: 1798100000u64, from: "2.0.0".clone(), to: "2.0.1".clone(), sha256: sha.clone(),
             source: "github".clone(), result: "installed".clone(),
         }
         assert curfew.updates.append_update_log(store.clone(), rec.clone())
         let log = curfew.updates.read_update_log(store.clone())
-        assert log.len() == 1u64 && log[0].from == "2.0.0" && log[0].to == "2.1.0"
+        assert log.len() == 1u64 && log[0].from == "2.0.0" && log[0].to == "2.0.1"
         assert log[0].result == "installed" && log[0].source == "github" && log[0].sha256 == sha
         let raw = ui3_read(curfew.updates.update_log_path(store.clone()))
         assert raw.contains("\"Result\":\"installed\"") && !raw.contains("http") && !raw.contains("token")
@@ -222,12 +222,12 @@ test "updates install: injected swap failure restores the previous bundle and re
         let apps = "${base}/Applications".clone()
         let installed = "${apps}/Curfew.app".clone()
         assert ui3_make_app(installed.clone(), "dev.curfew.app".clone(), "2.0.0".clone(), "4d92926".clone())
-        let staged = curfew.updates.staged_app_path(store.clone(), "2.1.0".clone())
-        assert ui3_make_app(staged.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        let staged = curfew.updates.staged_app_path(store.clone(), "2.0.1".clone())
+        assert ui3_make_app(staged.clone(), "dev.curfew.app".clone(), "2.0.1".clone(), "abc1234".clone())
         let sha = "e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594".clone()
         let pv = curfew.updates.install_preview(
             "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), installed.clone(),
-            "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
+            "2.0.1".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
         )
         assert pv.ok
         // inject_fail = 1: the rename fails after the backup → rollback restores 2.0.0
@@ -241,7 +241,7 @@ test "updates install: injected swap failure restores the previous bundle and re
         // a non-Ok preview is refused before touching anything
         let refused_pv = curfew.updates.install_preview(
             "2.0.0".clone(), "4d92926".clone(), "dev.curfew.menubar".clone(), installed.clone(),
-            "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
+            "2.0.1".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
         )
         assert !refused_pv.ok
         let sw2 = curfew.updates.swap_install(refused_pv, staged.clone(), curfew.updates.LAUNCH_RECORD, 0u64)
@@ -256,7 +256,7 @@ test "updates install: injected swap failure restores the previous bundle and re
         assert ui3_make_app(legacy.clone(), "dev.curfew.menubar".clone(), "0.2.1".clone(), "x".clone())
         let bad = curfew.updates.InstallPreview {
             ok: true, refusal: "".clone(), current_version: "0.2.1".clone(), current_build: "x".clone(),
-            target_version: "2.1.0".clone(), target_build: "abc1234".clone(), bundle_id: "dev.curfew.app".clone(),
+            target_version: "2.0.1".clone(), target_build: "abc1234".clone(), bundle_id: "dev.curfew.app".clone(),
             app_path: legacy.clone(), staged_path: staged.clone(),
             backup_path: curfew.updates.backup_app_path(store.clone(), "0.2.1".clone()),
             sha256: sha.clone(), source: "GitHub · adelvillar1/curfew".clone(),

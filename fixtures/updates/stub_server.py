@@ -17,8 +17,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHA_TXT = "fixtures/updates/Curfew-2.1.0.dmg.sha256"
-DMG = "fixtures/updates/Curfew-2.1.0.dmg.bin"
+SHA_TXT = "fixtures/updates/Curfew-2.0.1.dmg.sha256"
+DMG = "fixtures/updates/Curfew-2.0.1.dmg.bin"
 
 
 def repo_file(rel):
@@ -26,7 +26,7 @@ def repo_file(rel):
 
 
 def full_release():
-    return json.load(open(os.path.join(HERE, "release_2.1.0.json")))
+    return json.load(open(os.path.join(HERE, "release_2.0.1.json")))
 
 
 class Handler(BaseHTTPRequestHandler):

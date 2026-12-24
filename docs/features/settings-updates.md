@@ -1,6 +1,6 @@
 # Settings, in-app updates, and configurable surfaces
 
-Feature page for the 2.1.0 release (plan: `docs/plans/2026-12-24-settings-and-updates.md`,
+Feature page for the 2.0.1 release (plan: `docs/plans/2026-12-24-settings-and-updates.md`,
 status active; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-updates/`).
 
 ## What it is
@@ -147,7 +147,7 @@ release has the `.sha256` asset backfilled on both remotes.
 - GitHub's unauthenticated API rate limit (60/h) can refuse checks; the UI shows
   `rate_limited` and auto-check is default-off/daily.
 - Ad-hoc signing means checksum integrity, not publisher identity.
-- Real self-update swap of the installed 2.1.0 build is for the owner/orchestrator to
+- Real self-update swap of the installed 2.0.1 build is for the owner/orchestrator to
   exercise; automated proof is the TempDir fake-app e2e (download → verify → mount →
-  stage → preview → swap → rollback) plus the real 2.0.0 → 2.1.0 CLI detection check.
+  stage → preview → swap → rollback) plus the real 2.0.0 → 2.0.1 CLI detection check.
 - Settings `Last checked` uses UTC (`fmt_day`/`fmt_hm`), consistent with other labels.

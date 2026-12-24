@@ -209,10 +209,10 @@
   <div class="modal" id="modal">
     <div class="variant service">
       <h3>Update available</h3>
-      <div class="sub">GitHub · adelvillar1/curfew · you have 2.0.0 · release 2.1.0</div>
+      <div class="sub">GitHub · adelvillar1/curfew · you have 2.0.0 · release 2.0.1</div>
       <div class="kv">
-        <span>Asset</span><span class="mono">Curfew-2.1.0.dmg · 3.0 MB</span>
-        <span>Checksum</span><span class="mono">Curfew-2.1.0.dmg.sha256 · verified after download</span>
+        <span>Asset</span><span class="mono">Curfew-2.0.1.dmg · 3.0 MB</span>
+        <span>Checksum</span><span class="mono">Curfew-2.0.1.dmg.sha256 · verified after download</span>
         <span>Signature</span><span class="mono">ad-hoc signed, not notarized</span>
       </div>
       <div class="note">Release notes: Settings page, in-app updates from GitHub releases, checksum-verified install. Streamlines local preferences; nothing installs silently.</div>
@@ -223,7 +223,7 @@
       <div class="sub" id="m-sub">Exact preview — nothing happens until you confirm.</div>
       <div class="kv" id="m-kv">
         <span>Current</span><span class="mono">2.0.0 · build 4d92926</span>
-        <span>Target</span><span class="mono">2.1.0 · build abc1234</span>
+        <span>Target</span><span class="mono">2.0.1 · build abc1234</span>
         <span>Bundle</span><span class="mono">dev.curfew.app</span>
         <span>Path</span><span class="mono">~/Applications/Curfew.app</span>
         <span>SHA-256</span><span class="mono">e496045d…2ee594</span>
@@ -258,32 +258,32 @@
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn">Cancel</button>';
     } else if (m === 'download') {
-      title.textContent = 'Downloading update 2.1.0';
-      sub.textContent = 'Curfew-2.1.0.dmg and its .sha256 asset → ~/Library/Application Support/Curfew/v2/updates/2.1.0/';
+      title.textContent = 'Downloading update 2.0.1';
+      sub.textContent = 'Curfew-2.0.1.dmg and its .sha256 asset → ~/Library/Application Support/Curfew/v2/updates/2.0.1/';
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn">Cancel</button>';
       kv.insertAdjacentHTML('afterend', '<div class="bar"><i style="width:62%"></i></div>');
     } else if (m === 'verifying') {
-      title.textContent = 'Verifying 2.1.0';
+      title.textContent = 'Verifying 2.0.1';
       sub.innerHTML = '<span class="spinner"></span>shasum -a 256 · hdiutil read-only mount · bundle id/version · codesign --verify --deep --strict';
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn">Cancel</button>';
     } else if (m === 'ready') {
-      title.textContent = 'Ready to install 2.1.0';
-      sub.textContent = 'Checksum matches · dev.curfew.app 2.1.0 · ad-hoc signed, not notarized';
+      title.textContent = 'Ready to install 2.0.1';
+      sub.textContent = 'Checksum matches · dev.curfew.app 2.0.1 · ad-hoc signed, not notarized';
     } else if (m === 'installing') {
-      title.textContent = 'Installing 2.1.0';
+      title.textContent = 'Installing 2.0.1';
       sub.innerHTML = '<span class="spinner"></span>Backing up 2.0.0 → swapping the bundle at ~/Applications/Curfew.app → opening the new version';
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn" disabled>Installing…</button>';
     } else if (m === 'done') {
-      title.textContent = 'Installed 2.1.0';
-      sub.textContent = 'The new version was verified (dev.curfew.app 2.1.0) and opened. Logged to updates/update-log.jsonl.';
+      title.textContent = 'Installed 2.0.1';
+      sub.textContent = 'The new version was verified (dev.curfew.app 2.0.1) and opened. Logged to updates/update-log.jsonl.';
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn primary">Close</button>';
     } else if (m === 'failed') {
       title.textContent = 'Update failed';
-      sub.textContent = 'Checksum mismatch — the download did not match Curfew-2.1.0.dmg.sha256. The installed 2.0.0 app was left untouched.';
+      sub.textContent = 'Checksum mismatch — the download did not match Curfew-2.0.1.dmg.sha256. The installed 2.0.0 app was left untouched.';
       kv.style.display = 'none';
       foot.innerHTML = '<button class="btn">Close</button><button class="btn primary">Try again</button>';
     } else if (m === 'checkerror') {

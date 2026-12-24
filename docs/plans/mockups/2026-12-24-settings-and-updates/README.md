@@ -17,8 +17,8 @@ Query params: `theme=night|paper`, `size=1024` (stacked two-column cards), `view
 | `settings-paper-1024x768.png` | Settings, Paper, 1024×768 |
 | `update-available-night-1280x880.png` | Update available card (read-only GitHub source, asset, checksum asset, ad-hoc label, notes, Download & verify / Not now) |
 | `update-preview-night-1280x880.png` | Ready to install — exact preview (current/target/bundle/path/SHA-256/source/backup) + rollback promise |
-| `update-installing-night-1280x880.png` | Installing 2.1.0 (backup → swap → open, disabled Installing… button) |
-| `update-done-night-1280x880.png` | Installed 2.1.0 (verified + opened, update-log line, Close) |
+| `update-installing-night-1280x880.png` | Installing 2.0.1 (backup → swap → open, disabled Installing… button) |
+| `update-done-night-1280x880.png` | Installed 2.0.1 (verified + opened, update-log line, Close) |
 | `update-failed-night-1280x880.png` | Update failed — checksum mismatch, installed 2.0.0 untouched, Close / Try again |
 | `update-error-night-1280x880.png` | Update check failed — GitHub API rate limit HTTP 403, nothing downloaded |
 
@@ -31,10 +31,10 @@ See `verdicts-2026-12-24.md` in this directory for the as-built 44-view matrix +
 - `settings-night-1280x880`: PASS — 11-item rail with Settings active; Appearance, Background refresh, AI alternatives (masked key + Show/Save/Clear, status line, TTL, Clear advisor cache), Updates (read-only `GitHub · adelvillar1/curfew`, auto-check Off default, Check now); Protection/About below the fold (scroll page). No clipping/overlap.
 - `settings-paper-1280x880`: PASS — light theme legible (cards, helper text, badges, buttons, inputs); 11-item rail; Settings active.
 - `settings-night-1024x768` (first read): defects found — witness footer rendered below the viewport (grid row grew with content), Provider URL clipped at 1024, bare-dot toggles read ambiguous, status line orphan wrap. **Fixed in the mockup** (grid row `minmax(0,1fr)` + `min-height:0` + rail `overflow:hidden` → witness pinned at y705–756 of 768; URL wraps in a value box; toggle gets a track; helper/status copy shortened). Re-read: PASS — 11-item rail, footer pinned, URL complete, toggles readable; only the documented page scroll fold (`Clear advisor cache` below 768) remains.
-- `update-available`: PASS — title, source, 2.0.0 → 2.1.0, asset name/size, checksum asset, `ad-hoc signed, not notarized`, notes, Download & verify / Not now.
-- `update-preview`: PASS — Ready to install 2.1.0, checksum matches, dev.curfew.app 2.1.0, exact preview fields, rollback promise, Cancel / Install & relaunch.
+- `update-available`: PASS — title, source, 2.0.0 → 2.0.1, asset name/size, checksum asset, `ad-hoc signed, not notarized`, notes, Download & verify / Not now.
+- `update-preview`: PASS — Ready to install 2.0.1, checksum matches, dev.curfew.app 2.0.1, exact preview fields, rollback promise, Cancel / Install & relaunch.
 - `update-installing`: PASS — spinner, backup → swap → open description, disabled Installing…, no clipping.
-- `update-done` (first read): amber rollback note wrongly present in Done. **Fixed** (`#m-warn` hidden for checking/download/verifying/done/failed/checkerror). Re-read: PASS — no amber note, Installed 2.1.0, verified/opened, update-log mention, Close.
+- `update-done` (first read): amber rollback note wrongly present in Done. **Fixed** (`#m-warn` hidden for checking/download/verifying/done/failed/checkerror). Re-read: PASS — no amber note, Installed 2.0.1, verified/opened, update-log mention, Close.
 - `update-failed` (re-read): PASS — no amber note, checksum mismatch, 2.0.0 untouched, Close / Try again.
 - `update-error`: PASS — Update check failed, GitHub API rate limit (HTTP 403), nothing downloaded, Close.
 

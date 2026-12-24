@@ -48,7 +48,7 @@ as root.
   view, restart previews, the AI alternatives card and a **Settings** page (appearance,
   refresh, advisor key/URL/model/TTL, GitHub-only in-app updates, extra protected paths,
   about/reset).
-- **In-app updates from GitHub Releases** (2.1.0): default-off daily check, checksum + bundle
+- **In-app updates from GitHub Releases** (2.0.1): default-off daily check, checksum + bundle
   id/version + `codesign --verify --deep --strict`, read-only mount, staged install with
   backup/rollback and a non-secret update log — nothing downloads or installs without your
   click; the app is ad-hoc signed and not notarized.
@@ -57,7 +57,7 @@ as root.
   only.
 - **Tested and audited:** **296 tests**, 9 action goldens, property/lifecycle models, the
   M4 Settings/updates matrix (44 views + 24 states) and the M5 66-capture set vision-read
-  clean, KI ledger through KI-140 with 0 open defects; the 2.1.0 plan stays active pending the
+  clean, KI ledger through KI-140 with 0 open defects; the 2.0.1 plan stays active pending the
   orchestrator's reviewer SHIP.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).

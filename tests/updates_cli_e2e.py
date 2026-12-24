@@ -82,19 +82,19 @@ def main():
         check("no --check made no request", not os.path.exists(os.path.join(cap0, "requests.log")))
         check("no --check wrote no settings", not os.path.exists(os.path.join(store, "settings.json")))
 
-        # 1. ok scenario with --check: available 2.1.0, asset pair, last_checked written
+        # 1. ok scenario with --check: available 2.0.1, asset pair, last_checked written
         cap1 = os.path.join(base, "cap1")
         p, url = start_stub("ok", cap1)
         rc, out, err = run(["updates", "--check", "--json", "--store", store], home, {"CURFEW_UPDATES_API_URL": url})
         p.stdin.close()
         p.wait(timeout=10)
         d1 = json.loads(out) if out.strip().startswith("{") else {}
-        check("ok --check exit 0 + available 2.1.0",
+        check("ok --check exit 0 + available 2.0.1",
               rc == 0 and d1.get("State") == "ok_available" and d1.get("Available") is True
-              and d1.get("Version") == "2.1.0" and d1.get("Error") == "",
+              and d1.get("Version") == "2.0.1" and d1.get("Error") == "",
               "rc=%d state=%s ver=%s" % (rc, d1.get("State"), d1.get("Version")))
         check("asset pair + github source + https release URL",
-              d1.get("AssetName") == "Curfew-2.1.0.dmg" and d1.get("ShaName") == "Curfew-2.1.0.dmg.sha256"
+              d1.get("AssetName") == "Curfew-2.0.1.dmg" and d1.get("ShaName") == "Curfew-2.0.1.dmg.sha256"
               and d1.get("AssetSize", 0) > 0 and d1.get("Source") == "github"
               and d1.get("ReleaseURL", "").startswith("https://github.com/adelvillar1/curfew/releases"))
         check("notes are scheme-less", "https://" not in d1.get("Notes", "") and "http://" not in d1.get("Notes", ""))
@@ -112,8 +112,8 @@ def main():
         p.stdin.close()
         p.wait(timeout=10)
         check("human output names GitHub source + update available",
-              rc == 0 and "GitHub · adelvillar1/curfew" in out and "Update available: 2.1.0" in out
-              and "Curfew-2.1.0.dmg" in out and "ad-hoc signed, not notarized" in out, "rc=%d" % rc)
+              rc == 0 and "GitHub · adelvillar1/curfew" in out and "Update available: 2.0.1" in out
+              and "Curfew-2.0.1.dmg" in out and "ad-hoc signed, not notarized" in out, "rc=%d" % rc)
 
         # 2. named error states → exit 1
         for sc, err_name in [("missing_asset", "no_asset"), ("rate_limited", "rate_limited"),

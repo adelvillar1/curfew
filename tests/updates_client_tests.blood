@@ -58,14 +58,14 @@ test "updates: GitHub-only check against the localhost stub — ok/uptodate and 
         let api = "${base}/releases/latest".clone()
         let ck = curfew.updates.updates_check_live(api.clone(), "2.0.0".clone())
         assert ck.state == "ok_available" && ck.available && ck.error == ""
-        assert ck.version == "2.1.0" && ck.asset_name == "Curfew-2.1.0.dmg"
-        assert ck.sha_name == "Curfew-2.1.0.dmg.sha256"
+        assert ck.version == "2.0.1" && ck.asset_name == "Curfew-2.0.1.dmg"
+        assert ck.sha_name == "Curfew-2.0.1.dmg.sha256"
         assert ck.asset_size > 0u64
         assert ck.source == "github"
         assert ck.asset_url.starts_with("https://github.com/adelvillar1/curfew/releases/download/".clone())
         assert !ck.notes.contains("https://".clone()) && ck.notes.contains("Settings page".clone())
         // same version → up to date, no request needed beyond the one check
-        let same = curfew.updates.updates_check_live(api.clone(), "2.1.0".clone())
+        let same = curfew.updates.updates_check_live(api.clone(), "2.0.1".clone())
         assert same.state == "ok_up_to_date" && !same.available && same.error == ""
         // the only path requested is the releases metadata endpoint (no Gitea, no other host)
         let log = up_read("${capture}/requests.log".clone())
@@ -107,28 +107,28 @@ test "updates: download_pair + verify_download against the stub (checksum, missi
         let store = "${td.path()}/store".clone()
         let st = up_stub("ok".clone(), capture.clone())?
         let base = st.1
-        let expected = curfew.updates.parse_sha256_text(up_read("fixtures/updates/Curfew-2.1.0.dmg.sha256".clone()))
+        let expected = curfew.updates.parse_sha256_text(up_read("fixtures/updates/Curfew-2.0.1.dmg.sha256".clone()))
         assert expected.len() == 64u64
         let ck = curfew.updates.UpdateCheck {
             state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
-            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
-            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
-            asset_url: "${base}/asset/Curfew-2.1.0.dmg".clone(),
-            sha_url: "${base}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            version: "2.0.1".clone(), asset_name: "Curfew-2.0.1.dmg".clone(),
+            sha_name: "Curfew-2.0.1.dmg.sha256".clone(),
+            asset_url: "${base}/asset/Curfew-2.0.1.dmg".clone(),
+            sha_url: "${base}/asset/Curfew-2.0.1.dmg.sha256".clone(),
             asset_size: 47u64, source: "github".clone(),
         }
         let dl = curfew.updates.download_pair(ck.clone(), store.clone())
         std.sys.IoChild.abort(move st.0)
         assert dl.ok && dl.error == ""
         assert dl.sha256 == expected
-        assert dl.dmg_path == "${store}/updates/2.1.0/Curfew-2.1.0.dmg".clone()
-        assert dl.sha_path == "${store}/updates/2.1.0/Curfew-2.1.0.dmg.sha256".clone()
+        assert dl.dmg_path == "${store}/updates/2.0.1/Curfew-2.0.1.dmg".clone()
+        assert dl.sha_path == "${store}/updates/2.0.1/Curfew-2.0.1.dmg.sha256".clone()
         assert std.sys.Fs.exists(dl.dmg_path.clone())? && std.sys.Fs.exists(dl.sha_path.clone())?
         let v = curfew.updates.verify_download(dl.dmg_path.clone(), dl.sha_path.clone())
         assert v.ok && v.expected == expected && v.actual == expected && v.size == 47u64
         // checksum mismatch: perturb the sha asset → refused, message names checksum-mismatch
         let bad_sha = "${td.path()}/bad.sha256".clone()
-        let _ = std.sys.Fs.write_atomic(bad_sha.clone(), std.bytes.of_str("0000000000000000000000000000000000000000000000000000000000000000  Curfew-2.1.0.dmg\n".clone()))?;
+        let _ = std.sys.Fs.write_atomic(bad_sha.clone(), std.bytes.of_str("0000000000000000000000000000000000000000000000000000000000000000  Curfew-2.0.1.dmg\n".clone()))?;
         let vb = curfew.updates.verify_download(dl.dmg_path.clone(), bad_sha.clone())
         assert !vb.ok && vb.error == "checksum-mismatch".clone()
         // missing/garbled sha asset text → no-sha-asset
@@ -144,26 +144,26 @@ test "updates: download_pair + verify_download against the stub (checksum, missi
         let st3 = up_stub("ok".clone(), "${td.path()}/cap3".clone())?
         let ck3 = curfew.updates.UpdateCheck {
             state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
-            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
-            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
-            asset_url: "${st3.1}/asset/Curfew-2.1.0.dmg".clone(),
-            sha_url: "${st3.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            version: "2.0.1".clone(), asset_name: "Curfew-2.0.1.dmg".clone(),
+            sha_name: "Curfew-2.0.1.dmg.sha256".clone(),
+            asset_url: "${st3.1}/asset/Curfew-2.0.1.dmg".clone(),
+            sha_url: "${st3.1}/asset/Curfew-2.0.1.dmg.sha256".clone(),
             asset_size: 47u64, source: "github".clone(),
         }
         let vr = curfew.updates.download_verify(ck3, store.clone())
         std.sys.IoChild.abort(move st3.0)
         assert !vr.ok && vr.error == "mount-failed".clone()
-        assert !std.sys.Fs.exists(curfew.updates.staged_app_path(store.clone(), "2.1.0".clone()))?
-        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.1.0".clone()))?
+        assert !std.sys.Fs.exists(curfew.updates.staged_app_path(store.clone(), "2.0.1".clone()))?
+        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.0.1".clone()))?
         // missing sha asset from the stub: missing_asset scenario serves 404 for the sha
         let cap2 = "${td.path()}/cap2".clone()
         let st2 = up_stub("missing_asset".clone(), cap2)?
         let ck2 = curfew.updates.UpdateCheck {
             state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
-            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
-            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
-            asset_url: "${st2.1}/asset/Curfew-2.1.0.dmg".clone(),
-            sha_url: "${st2.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            version: "2.0.1".clone(), asset_name: "Curfew-2.0.1.dmg".clone(),
+            sha_name: "Curfew-2.0.1.dmg.sha256".clone(),
+            asset_url: "${st2.1}/asset/Curfew-2.0.1.dmg".clone(),
+            sha_url: "${st2.1}/asset/Curfew-2.0.1.dmg.sha256".clone(),
             asset_size: 47u64, source: "github".clone(),
         }
         let dl2 = curfew.updates.download_pair(ck2, store.clone())

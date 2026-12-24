@@ -9,75 +9,75 @@ fn ustrs(items: [str]) -> Vec<str> {
     v
 }
 
-const REL_FULL: str = "{\"tag_name\":\"v2.1.0\",\"name\":\"Curfew 2.1.0\",\"draft\":false,\"prerelease\":false,\"body\":\"Settings + in-app updates. Download https://github.com/adelvillar1/curfew/releases and read http://example.com notes.\",\"html_url\":\"https://github.com/adelvillar1/curfew/releases/tag/v2.1.0\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg\",\"size\":3000000},{\"name\":\"Curfew-2.1.0.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256\",\"size\":80}]}";
+const REL_FULL: str = "{\"tag_name\":\"v2.0.1\",\"name\":\"Curfew 2.0.1\",\"draft\":false,\"prerelease\":false,\"body\":\"Settings + in-app updates. Download https://github.com/adelvillar1/curfew/releases and read http://example.com notes.\",\"html_url\":\"https://github.com/adelvillar1/curfew/releases/tag/v2.0.1\",\"assets\":[{\"name\":\"Curfew-2.0.1.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg\",\"size\":3000000},{\"name\":\"Curfew-2.0.1.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256\",\"size\":80}]}";
 
 test "updates: semver parse, compare and newer" {
-    assert curfew.updates.version_parse("2.1.0".clone()).ok
-    assert curfew.updates.version_parse("v2.1.0".clone()).ok
+    assert curfew.updates.version_parse("2.0.1".clone()).ok
+    assert curfew.updates.version_parse("v2.0.1".clone()).ok
     assert curfew.updates.version_parse("V10.0.3".clone()).ok
     assert !curfew.updates.version_parse("2.1".clone()).ok
-    assert !curfew.updates.version_parse("2.1.0-beta.1".clone()).ok
+    assert !curfew.updates.version_parse("2.0.1-beta.1".clone()).ok
     assert !curfew.updates.version_parse("v".clone()).ok
     assert !curfew.updates.version_parse("a.b.c".clone()).ok
     assert !curfew.updates.version_parse("".clone()).ok
     let v = curfew.updates.version_parse("v2.10.3".clone())
     assert v.major == 2u64 && v.minor == 10u64 && v.patch == 3u64
     assert curfew.updates.version_text(v) == "2.10.3"
-    assert curfew.updates.version_cmp("2.1.0".clone(), "2.0.0".clone()) == 1i64
-    assert curfew.updates.version_cmp("2.0.0".clone(), "2.1.0".clone()) == -1i64
-    assert curfew.updates.version_cmp("2.1.0".clone(), "2.1.0".clone()) == 0i64
+    assert curfew.updates.version_cmp("2.0.1".clone(), "2.0.0".clone()) == 1i64
+    assert curfew.updates.version_cmp("2.0.0".clone(), "2.0.1".clone()) == -1i64
+    assert curfew.updates.version_cmp("2.0.1".clone(), "2.0.1".clone()) == 0i64
     assert curfew.updates.version_cmp("2.10.0".clone(), "2.9.9".clone()) == 1i64
     assert curfew.updates.version_cmp("1.2.3".clone(), "1.2.10".clone()) == -1i64
     assert curfew.updates.version_cmp("bogus".clone(), "1.0.0".clone()) == -1i64
     assert curfew.updates.version_cmp("1.0.0".clone(), "bogus".clone()) == 1i64
     assert curfew.updates.version_cmp("bogus".clone(), "nope".clone()) == 0i64
-    assert curfew.updates.version_newer("2.1.0".clone(), "2.0.0".clone())
+    assert curfew.updates.version_newer("2.0.1".clone(), "2.0.0".clone())
     assert !curfew.updates.version_newer("2.0.0".clone(), "2.0.0".clone())
     assert !curfew.updates.version_newer("1.9.9".clone(), "2.0.0".clone())
-    assert !curfew.updates.version_newer("2.1.0-rc1".clone(), "2.0.0".clone())
-    assert !curfew.updates.version_newer("2.1.0".clone(), "nope".clone())
+    assert !curfew.updates.version_newer("2.0.1-rc1".clone(), "2.0.0".clone())
+    assert !curfew.updates.version_newer("2.0.1".clone(), "nope".clone())
 }
 
 test "updates: GitHub release check selects the stable newer release with both assets" {
     let ck = curfew.updates.check_from_json(REL_FULL.clone(), "2.0.0".clone())
     assert ck.state == "ok_available" && ck.available && ck.error == ""
-    assert ck.version == "2.1.0" && ck.current == "2.0.0"
-    assert ck.asset_name == "Curfew-2.1.0.dmg" && ck.asset_size == 3000000u64
-    assert ck.asset_url == "https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg"
-    assert ck.sha_name == "Curfew-2.1.0.dmg.sha256"
-    assert ck.sha_url == "https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256"
+    assert ck.version == "2.0.1" && ck.current == "2.0.0"
+    assert ck.asset_name == "Curfew-2.0.1.dmg" && ck.asset_size == 3000000u64
+    assert ck.asset_url == "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg"
+    assert ck.sha_name == "Curfew-2.0.1.dmg.sha256"
+    assert ck.sha_url == "https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256"
     assert ck.source == "github" && ck.http_status == 200u64
     // release notes are scheme-less and bounded
     assert !ck.notes.contains("https://".clone()) && !ck.notes.contains("http://".clone())
     assert ck.notes.contains("github.com/adelvillar1/curfew/releases".clone())
-    assert ck.release_url == "https://github.com/adelvillar1/curfew/releases/tag/v2.1.0"
+    assert ck.release_url == "https://github.com/adelvillar1/curfew/releases/tag/v2.0.1"
     // a same-version release is up to date (no asset required)
-    let same = curfew.updates.check_from_json(REL_FULL.clone(), "2.1.0".clone())
+    let same = curfew.updates.check_from_json(REL_FULL.clone(), "2.0.1".clone())
     assert same.state == "ok_up_to_date" && !same.available && same.error == ""
     let older = curfew.updates.check_from_json(REL_FULL.clone(), "2.2.0".clone())
     assert older.state == "ok_up_to_date" && !older.available
     // headline / labels
-    assert curfew.updates.check_headline(ck.clone()).contains("Update available: 2.1.0")
+    assert curfew.updates.check_headline(ck.clone()).contains("Update available: 2.0.1")
     assert curfew.updates.availability_label(ck.clone()) == "Update available"
     assert curfew.updates.availability_label(same.clone()) == "Up to date"
-    assert curfew.updates.asset_label(ck.clone()).contains("Curfew-2.1.0.dmg")
-    assert curfew.updates.dmg_asset_name("2.1.0".clone()) == "Curfew-2.1.0.dmg"
-    assert curfew.updates.sha_asset_name("2.1.0".clone()) == "Curfew-2.1.0.dmg.sha256"
+    assert curfew.updates.asset_label(ck.clone()).contains("Curfew-2.0.1.dmg")
+    assert curfew.updates.dmg_asset_name("2.0.1".clone()) == "Curfew-2.0.1.dmg"
+    assert curfew.updates.sha_asset_name("2.0.1".clone()) == "Curfew-2.0.1.dmg.sha256"
 }
 
 test "updates: missing asset, wrong host, unstable and malformed payloads are named errors" {
-    let only_dmg = "{\"tag_name\":\"v2.1.0\",\"body\":\"x\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg\",\"size\":3000000}]}";
+    let only_dmg = "{\"tag_name\":\"v2.0.1\",\"body\":\"x\",\"assets\":[{\"name\":\"Curfew-2.0.1.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg\",\"size\":3000000}]}";
     let a = curfew.updates.check_from_json(only_dmg.clone(), "2.0.0".clone())
     assert a.state == "error" && a.error == "no_asset" && !a.available
-    let wrong_host = "{\"tag_name\":\"v2.1.0\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://evil.example/Curfew-2.1.0.dmg\",\"size\":10},{\"name\":\"Curfew-2.1.0.dmg.sha256\",\"browser_download_url\":\"https://evil.example/sha\",\"size\":10}]}";
+    let wrong_host = "{\"tag_name\":\"v2.0.1\",\"assets\":[{\"name\":\"Curfew-2.0.1.dmg\",\"browser_download_url\":\"https://evil.example/Curfew-2.0.1.dmg\",\"size\":10},{\"name\":\"Curfew-2.0.1.dmg.sha256\",\"browser_download_url\":\"https://evil.example/sha\",\"size\":10}]}";
     let b = curfew.updates.check_from_json(wrong_host.clone(), "2.0.0".clone())
     assert b.state == "error" && b.error == "no_asset"
-    let zero = "{\"tag_name\":\"v2.1.0\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg\",\"size\":0},{\"name\":\"Curfew-2.1.0.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256\",\"size\":80}]}";
+    let zero = "{\"tag_name\":\"v2.0.1\",\"assets\":[{\"name\":\"Curfew-2.0.1.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg\",\"size\":0},{\"name\":\"Curfew-2.0.1.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256\",\"size\":80}]}";
     let c = curfew.updates.check_from_json(zero.clone(), "2.0.0".clone())
     assert c.state == "error" && c.error == "no_asset"
-    let draft = "{\"tag_name\":\"v2.1.0\",\"draft\":true,\"assets\":[]}".clone()
+    let draft = "{\"tag_name\":\"v2.0.1\",\"draft\":true,\"assets\":[]}".clone()
     assert curfew.updates.check_from_json(draft, "2.0.0".clone()).error == "malformed".clone()
-    let pre = "{\"tag_name\":\"v2.1.0\",\"prerelease\":true,\"assets\":[]}".clone()
+    let pre = "{\"tag_name\":\"v2.0.1\",\"prerelease\":true,\"assets\":[]}".clone()
     assert curfew.updates.check_from_json(pre, "2.0.0".clone()).error == "malformed".clone()
     let badtag = "{\"tag_name\":\"nightly\",\"assets\":[]}".clone()
     assert curfew.updates.check_from_json(badtag, "2.0.0".clone()).error == "malformed".clone()
@@ -123,45 +123,45 @@ test "updates: install preview refusals and exact fields" {
     let sha = "e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594";
     let pv = curfew.updates.install_preview(
         "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(),
-        "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), "/Users/owner/store".clone(), true,
+        "2.0.1".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), "/Users/owner/store".clone(), true,
     )
     assert pv.ok && pv.refusal == ""
-    assert pv.current_version == "2.0.0" && pv.target_version == "2.1.0"
-    assert pv.staged_path == "/Users/owner/store/updates/staged/Curfew-2.1.0.app"
+    assert pv.current_version == "2.0.0" && pv.target_version == "2.0.1"
+    assert pv.staged_path == "/Users/owner/store/updates/staged/Curfew-2.0.1.app"
     assert pv.backup_path == "/Users/owner/store/updates/previous/Curfew-2.0.0.app"
     assert pv.sha256 == sha && pv.bundle_id == "dev.curfew.app"
     assert pv.source == "GitHub · adelvillar1/curfew"
     assert pv.signature == "ad-hoc signed, not notarized"
     assert pv.restores.contains("restored".clone())
     // legacy menubar bundle and path are never replaced
-    let legacy1 = curfew.updates.install_preview("0.2.1".clone(), "x".clone(), "dev.curfew.menubar".clone(), "/Users/owner/Applications/Curfew-legacy-0.2.1.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let legacy1 = curfew.updates.install_preview("0.2.1".clone(), "x".clone(), "dev.curfew.menubar".clone(), "/Users/owner/Applications/Curfew-legacy-0.2.1.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !legacy1.ok && legacy1.refusal.contains("legacy".clone())
-    let legacy2 = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.menubar".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let legacy2 = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.menubar".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !legacy2.ok && legacy2.refusal.contains("legacy".clone())
     // non-Curfew bundle
-    let other = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "com.example.other".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let other = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "com.example.other".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !other.ok && other.refusal.contains("dev.curfew.app".clone())
     // running from a read-only DMG or translocation
-    let vol = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Volumes/Curfew 2.0.0/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let vol = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Volumes/Curfew 2.0.0/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !vol.ok && vol.refusal.contains("read-only DMG".clone())
-    let trans = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/private/var/folders/a/AppTranslocation/123/d/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let trans = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/private/var/folders/a/AppTranslocation/123/d/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !trans.ok && trans.refusal.contains("translocated".clone())
     // wrong target id, not newer, invalid digest, unwritable, non-.app path
-    let badid = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.menubar".clone(), sha.clone(), "/s".clone(), true)
+    let badid = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.menubar".clone(), sha.clone(), "/s".clone(), true)
     assert !badid.ok && badid.refusal.contains("target bundle".clone())
-    let same = curfew.updates.install_preview("2.1.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let same = curfew.updates.install_preview("2.0.1".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !same.ok && same.refusal.contains("not newer".clone())
-    let older = curfew.updates.install_preview("2.2.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let older = curfew.updates.install_preview("2.2.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !older.ok && older.refusal.contains("not newer".clone())
-    let badsha = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), "nope".clone(), "/s".clone(), true)
+    let badsha = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), "nope".clone(), "/s".clone(), true)
     assert !badsha.ok && badsha.refusal.contains("SHA-256".clone())
-    let ro = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), false)
+    let ro = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), false)
     assert !ro.ok && ro.refusal.contains("not writable".clone())
-    let notapp = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let notapp = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !notapp.ok && notapp.refusal.contains("not an app bundle".clone())
-    let relpath = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let relpath = curfew.updates.install_preview("2.0.0".clone(), "x".clone(), "dev.curfew.app".clone(), "Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !relpath.ok && relpath.refusal.contains("not an app bundle".clone())
-    let badcur = curfew.updates.install_preview("dev".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.1.0".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
+    let badcur = curfew.updates.install_preview("dev".clone(), "x".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(), "2.0.1".clone(), "abc".clone(), "dev.curfew.app".clone(), sha.clone(), "/s".clone(), true)
     assert !badcur.ok
 }
 
@@ -178,12 +178,12 @@ test "updates: auto-check is default-off and at most once per 24 hours" {
 
 test "updates: update log record is non-secret JSON with the github source" {
     let rec = curfew.updates.UpdateLogRec {
-        ts: 1797940800u64, from: "2.0.0".clone(), to: "2.1.0".clone(),
+        ts: 1797940800u64, from: "2.0.0".clone(), to: "2.0.1".clone(),
         sha256: "e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594".clone(), source: "github".clone(), result: "installed".clone(),
     }
     let line = curfew.updates.update_log_line(rec.clone())
     assert line.ends_with("\n".clone())
-    assert line.contains("\"From\":\"2.0.0\"") && line.contains("\"To\":\"2.1.0\"")
+    assert line.contains("\"From\":\"2.0.0\"") && line.contains("\"To\":\"2.0.1\"")
     assert line.contains("\"Source\":\"github\"") && line.contains("\"Result\":\"installed\"")
     assert !line.contains("http") && !line.contains("key") && !line.contains("/Users")
     let bad = curfew.updates.UpdateLogRec { source: "gitea".clone() }
@@ -191,13 +191,13 @@ test "updates: update log record is non-secret JSON with the github source" {
 }
 
 test "updates: release notes strip schemes across non-ASCII text without a utf8 boundary trap" {
-    let body = "Curfew 2.1.0 — settings ✓ and updates → see https://github.com/adelvillar1/curfew/releases and http://example.com/x — fin".clone()
+    let body = "Curfew 2.0.1 — settings ✓ and updates → see https://github.com/adelvillar1/curfew/releases and http://example.com/x — fin".clone()
     let out = curfew.updates.notes_strip_schemes(body)
     assert !out.contains("https://".clone()) && !out.contains("http://".clone())
     assert out.contains("—".clone()) && out.contains("✓".clone()) && out.contains("→".clone()) && out.contains("fin".clone())
     assert out.contains("github.com/adelvillar1/curfew/releases".clone())
     // the real-shaped body decodes through the check as ok_available
-    let text = "{\"tag_name\":\"v2.1.0\",\"name\":\"Curfew 2.1.0\",\"draft\":false,\"prerelease\":false,\"body\":\"Notes — https://x.example/y ✓\",\"html_url\":\"https://github.com/adelvillar1/curfew/releases/tag/v2.1.0\",\"assets\":[{\"name\":\"Curfew-2.1.0.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg\",\"size\":10},{\"name\":\"Curfew-2.1.0.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.1.0/Curfew-2.1.0.dmg.sha256\",\"size\":10}]}".clone()
+    let text = "{\"tag_name\":\"v2.0.1\",\"name\":\"Curfew 2.0.1\",\"draft\":false,\"prerelease\":false,\"body\":\"Notes — https://x.example/y ✓\",\"html_url\":\"https://github.com/adelvillar1/curfew/releases/tag/v2.0.1\",\"assets\":[{\"name\":\"Curfew-2.0.1.dmg\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg\",\"size\":10},{\"name\":\"Curfew-2.0.1.dmg.sha256\",\"browser_download_url\":\"https://github.com/adelvillar1/curfew/releases/download/v2.0.1/Curfew-2.0.1.dmg.sha256\",\"size\":10}]}".clone()
     let ck = curfew.updates.check_from_json(text, "2.0.0".clone())
     assert ck.state == "ok_available" && ck.available && ck.error == ""
     assert !ck.notes.contains("https://".clone()) && ck.notes.contains("—".clone())
