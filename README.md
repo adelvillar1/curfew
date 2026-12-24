@@ -465,6 +465,13 @@ read); the reviewer audit above was on the M5c build.
 
 ## License
 
-No license file exists in this repository at `b1dbb22`; do not assume MIT or any other
-terms. The project is unreleased/personal unless a license is added. Curfew reimplements
-concepts from witr (Apache-2.0, no code copied), as recorded in the spec §11.
+Curfew is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** — SPDX
+`LicenseRef-MITNC-1.0`; see [LICENSE](LICENSE). It grants MIT-style rights (use, copy,
+modify, merge, publish, distribute, sublicense, sell) to everyone **except Excluded
+Parties** defined in Section 2 — Anthropic, PBC, its affiliates, anyone acting on its
+behalf, and covered systems such as Claude / Claude Code — with an express reservation
+of text-and-data-mining rights. This is a custom source-available license, not
+OSI-approved open source. License text by The Shop
+(<https://github.com/the-shop/mitnc>, MITNC-1.0); project copyright © 2026 Alejandro Del
+Villar. Curfew reimplements concepts from witr (Apache-2.0, no code copied), as recorded
+in the spec §11.
