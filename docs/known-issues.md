@@ -21,7 +21,7 @@ N5a (2026-12-23) fixed: **KI-85** (plural copy: `numer()` in `tokens.blood`, no 
 
 KI-23 (own no-follow delete; tests), KI-24 (restore conflict/recovery semantics; tests), KI-25 (real `sweep --dry-run` exit 0, no journal — see update row), KI-63 (first-paint measured 295–328 ms launch→window-visible on QA fixtures — see update row; from-snapshot isolation not claimed), KI-119 (M5c: the recaptured committed `scratch/m5/` set shows the full advice card at 1280×880; see update row).
 
-### Accepted / documented (62 listed here; 79 with the 17 table-only rows)
+### Accepted / documented (63 listed here; 80 with the 17 table-only rows)
 
 - Environment/tool facts: KI-7 (TCC denials named lower bound), KI-8 (macOS tool shapes), KI-14 (host media-cache wedge mitigated by named skip).
 - Decisions/trade-offs: KI-6 (host-conditional C1, owner-approved), KI-12 (parallelism exhausted), KI-13 (shallow rescan cache with `--fresh`/TTL), KI-28 (abstract verify model + tests), KI-37 (why/all edge semantics), KI-40 (exit precedence), KI-55 (CLI totals include RSS vs UI disk-only, documented), KI-49/KI-56 (packaging replacement behavior), KI-27 (`--store` documented; restore context minimal), KI-31 (QA-only env surface), KI-22 (fixture reap identity; QA live path), KI-33 (UI reap QA-spawned orphan only; real orphan needs witness), KI-26 (explicit selection; Review/app rules), KI-29 (lint advice), KI-11 (thin pre-witness attribution), KI-38 (why light collector 0.5 s), KI-43 (`all` O(n²) ordering, 0.4 s warm), KI-41 (subset of witr surface / unbounded summary), KI-4 (name_mismatch warning heuristic), KI-62 (1024 fold = scroll; synthetic scroll not drivable in QA).
