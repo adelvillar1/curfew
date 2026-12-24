@@ -254,3 +254,18 @@ test "settings ui: witness arm toggle persists, queues one sample, and pauses cl
     curfew.app.settings_toggle_witness(mut q)
     assert q.want_witness_sample && q.settings.witness.enabled
 }
+
+test "settings ui: successful download queues the install preview (2.0.2 download-feedback fix)" {
+    provide { std.sys.Host } {
+        let src = su_read("packages/curfew.app/load.blood".clone())
+        assert src.contains("curfew: update verified ".clone())
+        assert src.contains("settings_install_ask(mut s)".clone())
+        let s = curfew.app.State { app_home: "/Users/owner".clone() }
+        s.update_verify = curfew.updates.VerifyResult {
+            ok: true, error: "".clone(), version: "2.0.2".clone(),
+            staged_path: "/tmp/staged.app".clone(),
+        }
+        curfew.app.settings_install_ask(mut s)
+        assert s.want_update_preview && s.update_busy == 4u64 && s.update_modal_open
+    }
+}

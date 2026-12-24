@@ -547,6 +547,10 @@ pub fn do_update_download(mut s: State) needs { std.sys.Process, std.sys.Fs, std
         s.update_note = "Ready to install ${vr.version} · checksum matches · ${vr.signature}".clone()
         s.update_fail = "".clone()
         load_log("curfew: update verified ${vr.version} ${vr.sha256} (staged)\n")
+        // Build the install preview now so the modal advances to "Ready to install"
+        // with the explicit Install & relaunch confirm (2.0.2 fix: without this the
+        // modal stayed on "Update available" and the click looked ignored).
+        settings_install_ask(mut s)
     } else {
         s.update_busy = 7u64
         s.update_fail = "Update failed: ${vr.error} — the installed app was left untouched".clone()
