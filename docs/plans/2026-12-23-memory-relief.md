@@ -734,3 +734,17 @@ Owner question: "shouldn't the app icon be the same as the in app icon?"
 **Evidence:** 512 px iconset read by vision — "blue crescent moon with a full circular pale dot on a dark rounded square", clean smooth curves, no clipping/defects. `scripts/Curfew.icns` **87,324 B**, sha256 `a13dbd069ee977d19a50d61fdfdfd3dd714c716998580e2357147c8f5ec92886`; installed bundle Resources/Curfew.icns sha matches (`fe21674`).
 
 **Checks/install:** `blood check` ok; full `blood test` ×2 → `picked=259 executed=180 passed=259 failed=0 skipped=0 refused=0 cached=79` (assertions added to `ui_wiring_tests`, test count unchanged). `sh scripts/package-app.sh --install` → `~/Applications/Curfew.app` `dev.curfew.app` **2.0.0 (`fe21674`)**, binary sha256 `ee08dc4d…25d76f11`, icon sha256 `a13dbd06…f5ec92886`, codesign `--verify --deep --strict` ok, legacy untouched. Docs: KI-133 (Low, fixed); ledger **133 rows — 49 fixed, 5 verified/resolved, 62 listed accepted, 17 table-only, 0 open** (49+5+62+17=133); README/TECHNICAL updated. Plan remains `status: completed`. **Owner action: quit and reopen Curfew to load `fe21674`; if macOS Dock still shows the cached old icon, `killall Dock` refreshes it.**
+
+## Evidence — M5m (release 2.0.0 + DMG on GitHub and Gitea, 2026-12-24)
+
+Owner request: cut a release and DMG and make it available on both remotes.
+
+**Release artifacts:** added `scripts/make-dmg.sh` (wraps `package-app.sh`, stages `Curfew.app` + `/Applications` symlink, creates `build/Curfew-2.0.0.dmg` as UDZO/HFS+, mounts read-only to verify bundle id/version/`codesign --verify --deep --strict`, detaches, writes `.sha256`); added `docs/releases/v2.0.0.md` and README/TECHNICAL install + release docs. Tag **`v2.0.0`** annotated at commit **`b6b5500`** (main pushed to both remotes; old Swift tags `v0.2.0`/`v0.2.1` already removed).
+
+**DMG:** `Curfew-2.0.0.dmg` — **2,797,850 bytes**, sha256 `3a3a9de66303b553e0a9d750394762d0d003ffb6fe23f0ec1132760bd826efc0`; app **dev.curfew.app 2.0.0 (`b6b5500`)**, arm64, binary sha256 `e3f540f6…583e5038`, icon `a13dbd06…f5ec92886`; ad-hoc signed, not notarized (release notes say right-click → Open). Mounted read-only during build: `Curfew.app` + `Applications` symlink present, bundle id/version verified, codesign strict ok.
+
+**GitHub release:** `https://github.com/adelvillar1/curfew/releases/tag/v2.0.0` — title “Curfew 2.0.0 — control your unruly mac”, published (not draft/prerelease), asset `Curfew-2.0.0.dmg` state uploaded, 2,797,850 B, body includes the sha256. Downloaded asset with `gh release download` → sha256 matches.
+
+**Gitea release:** `https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases/tag/v2.0.0` — release id 138, published (not draft/prerelease), asset `Curfew-2.0.0.dmg` 2,797,850 B, download URL `.../releases/download/v2.0.0/Curfew-2.0.0.dmg`, body includes the sha256; Gitea repo description updated to match GitHub. Downloaded asset via authenticated curl → sha256 matches. (Gitea API requires auth; `urllib` default UA is blocked by Cloudflare 1010, so use `curl -K -` with the git-credential helper's Basic auth and a normal UA.)
+
+**Verification:** both remotes `main` + tag `v2.0.0`; GitHub & Gitea release assets byte-identical to `build/Curfew-2.0.0.dmg`; local tree clean. Docs commit follows the tag on `main` (tag remains `b6b5500`). Ledger unchanged (133 rows — 49 fixed, 5 verified, 62 accepted, 17 table-only, 0 open); tests 259.
