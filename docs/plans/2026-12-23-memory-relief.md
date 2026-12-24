@@ -1,7 +1,7 @@
 ---
-status: active
+status: completed
 created: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 slug: memory-relief
 ---
 
@@ -91,19 +91,19 @@ Two new plan/apply actions, same preview → journal intent → act → verify �
 
 ## Acceptance criteria
 
-- [ ] C0 `blood check && blood test` green; builds for `curfew.main` and `curfew.app.main`; no regression in existing 126 tests.
-- [ ] C1 Memory facts match this Mac: total RAM, swap used/total, memory_pressure free%, top apps/processes checked against `ps`/`vm_stat`/`swapusage`; app totals sum all processes under the bundle; RSS shared-page caveat visible.
-- [ ] C2 Rules: pressure amber/red/green, app restart candidate/watch, process high, growing (history only), service high; tests + fixture corpus; no fabricated trend.
-- [ ] C3 Witness memory samples bounded (top 12/12, 7-day retention, 8 MiB/day cap) and accessible through `--store`; no real store written in tests.
-- [ ] C4 Memory view: 3rd nav item in the 10-item shell (Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), pressure state, metrics, atlas, top apps, selected-app inspector, top processes, restart modal, AI alternatives card; 40/40 captures (10 views × 2 themes × 2 sizes) + modal, vision-read clean; ⌘K includes Memory; no clipping/overflow.
-- [ ] C5 Restart app: preview names bundle/path/PIDs/count/RSS; guards self/ancestor/system/Hermes-as-ancestor; graceful quit 8 s → verify gone → reopen → verify new PID; refusal leaves app running (no force kill); journal intent→outcome; dummy-app e2e passes; no real app restarted in tests.
-- [ ] C6 Restart service: only running `gui/<uid>/<label>`; refuses Hermes/system/Apple; kickstart -k; verify; journal; tests.
-- [ ] C7 Standalone processes have no restart button; inspector explains why and offers `why`/Processes.
-- [ ] C8 AI advisor: explicit only; redacted payload asserted; strict schema validated; installed/system tags checked; no-key/offline/timeout states; cache/refresh; advisory label and model/time shown; cannot authorize restart; stub-server tests, no real API in tests.
-- [ ] C9 CLI: `memory`, `advise`, `restart` JSON + goldens + exit codes 0–5 documented (0 ok, 1 review/pressure flags or failed action, 2 not found/not running, 3 permission/denied, 4 refusal/usage/conflict, 5 IO/provider/internal; 6 unused headroom — not an invented behaviour); dry-run default; `--store` QA; help/docs.
-- [ ] C10 Docs updated (DESIGN tokens/Memory view, FUNCTIONAL rules/restart/AI, TECHNICAL packages/contracts/privacy, feature page, README); KI ledger + Evidence; reviewer SHIP; app repackaged/reinstalled; legacy backup untouched.
-- [ ] C11 Security/privacy: no root; no secret in output/journal/cache; Hermes runtime protected; no auto-install; no destructive action without preview+confirm; sanitized text; no network except explicit advisor call.
-- [ ] C12 Real-machine safety: no real user app/service restarted, no real sweep/uninstall; all mutation/restart tests TempDir/dummy; real scans visible in evidence.
+- [x] C0 `blood check && blood test` green; builds for `curfew.main` and `curfew.app.main`; no regression in existing 126 tests.
+- [x] C1 Memory facts match this Mac: total RAM, swap used/total, memory_pressure free%, top apps/processes checked against `ps`/`vm_stat`/`swapusage`; app totals sum all processes under the bundle; RSS shared-page caveat visible.
+- [x] C2 Rules: pressure amber/red/green, app restart candidate/watch, process high, growing (history only), service high; tests + fixture corpus; no fabricated trend.
+- [x] C3 Witness memory samples bounded (top 12/12, 7-day retention, 8 MiB/day cap) and accessible through `--store`; no real store written in tests.
+- [x] C4 Memory view: 3rd nav item in the 10-item shell (Overview, Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), pressure state, metrics, atlas, top apps, selected-app inspector, top processes, restart modal, AI alternatives card; 40/40 captures (10 views × 2 themes × 2 sizes) + modal, vision-read clean; ⌘K includes Memory; no clipping/overflow.
+- [x] C5 Restart app: preview names bundle/path/PIDs/count/RSS; guards self/ancestor/system/Hermes-as-ancestor; graceful quit 8 s → verify gone → reopen → verify new PID; refusal leaves app running (no force kill); journal intent→outcome; dummy-app e2e passes; no real app restarted in tests.
+- [x] C6 Restart service: only running `gui/<uid>/<label>`; refuses Hermes/system/Apple; kickstart -k; verify; journal; tests.
+- [x] C7 Standalone processes have no restart button; inspector explains why and offers `why`/Processes.
+- [x] C8 AI advisor: explicit only; redacted payload asserted; strict schema validated; installed/system tags checked; no-key/offline/timeout states; cache/refresh; advisory label and model/time shown; cannot authorize restart; stub-server tests, no real API in tests.
+- [x] C9 CLI: `memory`, `advise`, `restart` JSON + goldens + exit codes 0–5 documented (0 ok, 1 review/pressure flags or failed action, 2 not found/not running, 3 permission/denied, 4 refusal/usage/conflict, 5 IO/provider/internal; 6 unused headroom — not an invented behaviour); dry-run default; `--store` QA; help/docs.
+- [x] C10 Docs updated (DESIGN tokens/Memory view, FUNCTIONAL rules/restart/AI, TECHNICAL packages/contracts/privacy, feature page, README); KI ledger + Evidence; reviewer SHIP; app repackaged/reinstalled; legacy backup untouched.
+- [x] C11 Security/privacy: no root; no secret in output/journal/cache; Hermes runtime protected; no auto-install; no destructive action without preview+confirm; sanitized text; no network except explicit advisor call.
+- [x] C12 Real-machine safety: no real user app/service restarted, no real sweep/uninstall; all mutation/restart tests TempDir/dummy; real scans visible in evidence.
 
 ## Verification
 
@@ -565,3 +565,74 @@ Date: 2026-12-24 (CST). Scope: implement the M5 reviewer nits (exit-code wording
 **Docs/ledger:** DESIGN §5 inspector/modal wording, TECHNICAL (`text.blood` plural/numer, tokens delegation, 252 tests), feature page wording; `docs/known-issues.md` adds **KI-125** (title-bar spacing not reproducible, accepted) and recounts **125 rows (KI-1..KI-125) — 40 fixed, 5 verified/resolved, 63 listed accepted, 17 table-only, 0 open** (40+5+63+17=125). No new open items. Plan stays **active**.
 
 **Remaining:** Phase 2 reviewer (26 controls on new set + recheck affected Memory/restart cells + final verdict); on SHIP → package/install `~/Applications/Curfew.app`, verify version/codesign/legacy backup, Evidence M5d, flip plan to completed.
+
+## Reviewer verdict
+
+Fresh read-only reviewer, 2026-12-24, HEAD `c5c9485` (Phase 1/1b checkpoint `review_part1.md` at `c96f0cb` + fix re-verify, Phase 2 `review_part2.md`). **VERDICT: SHIP (ready for package/install)**; C0–C12 PASS (full per-criterion evidence in `~/.hermes/profiles/reviewer/cache/scratch/m5final/review_part1.md` / `review_part2.md`).
+
+- **C0 PASS** — `blood check` ok exit 0; full `blood test` ×2 at `c5c9485`: cached `picked=252 executed=175 passed=252 failed=0 skipped=0 refused=0 cached=77` and `BLOOD_NO_VERDICT_CACHE=1` `picked=252 executed=252 passed=252 failed=0`, both exit 0; declarations `grep -c '^test "'` = 252 = picked; builds ok; 9 action goldens byte-identical across 3 runs; `curfew --help` lists memory/restart/advise + all prior verbs.
+- **C1–C3 PASS** — live `memory --json` matched `sysctl`/`vm.swapusage`/`memory_pressure` byte-exact (+0.11% RSS table churn), RSS caveat present, host drift recorded; rules/property tests, no fabricated trend (live History not ready, fixture golden sha256 `53bbd43e…`); witness `--once` bounded record (top 12/12, 1788 B, redaction scan clean, TempDir store).
+- **C4 PASS** — 10-item nav with Memory 3rd verified in all 70 reads; **capture audit 40/40 views + 26/26 controls all PASS** (Phase 1/1b read the 40 views on the pre-fix set: 38 clean, 2 with the one LOW `2 processs` typo; Phase 2 re-read the 4 affected Memory cells on the post-fix set + all 26 controls: 30/30 PASS, 0 timeouts, 0 unread); no horizontal clipping/overlap/mid-word cut; residuals KI-93/108/114/124/125 matched their ledger rows.
+- **C5/C6/C7 PASS** — guard table, graceful quit 8 s → reopen 10 s → verify new PID, no SIGKILL/kill path, journal intent→outcome, real Swift dummy-app e2e (KI-113), service kickstart `gui/<uid>` only, standalone rows inspect-only; new-set modal captures confirm unsaved-work box, no-SIGKILL warnings, numbered commands, `Not reversible`, full guard line, protected targets offer a single `Close`.
+- **C8 PASS** — `advice_cli_e2e.py` 28/28 (localhost stub, TempDir store); redaction lines present in every advice state (idle/loading/cached/error/unavailable); strict-schema rejection honest; no secret value on screen; no install button; `advise_run` called only from the CLI verb and the explicit Regenerate.
+- **C9–C12 PASS** — exit codes 0–5 (6 unused) documented + comments fixed; docs complete; **ledger reconciles programmatically** (125 distinct ids KI-1..KI-125, no gaps; 40 fixed + 5 verified + 63 accepted listed + 17 table-only = 125; 0 open; KI-125 row present); no root / no secret / single bounded network path; new-set provenance 66/66 ok, TempDir stores empty, real store untouched, no real app/service/startup/MCP/config mutated.
+- **Findings:** 1 LOW — `docs/known-issues.md:24` heading still read "62 listed here; 79 with the 17 table-only rows" while the accepted lists hold 63 (summary line already said 63); fixed in M5d (below). 2 NITs accepted, no code change: (a) refused-state footer inconsistency — restart protected/refused modals render a single `Close`, startup/mcp refused modals keep disabled-confirm + `Cancel` (`modals.blood:231-245`; predates this branch, reviewed in the startup/MCP plan; both deny the action and show no enabled Confirm) — recorded as an Evidence note, no KI required; (b) KI-93 fold slice on `mcp-uninstall-night-1024` zoom-measured as exactly the line KI-93 documents; KI-125 title-bar spacing stands as recorded. Former Phase 1 LOWs verified FIXED at HEAD (plural `processes`; stale 0–6 comments → 0–5 with 6 unused at `main.blood:1121`, `restart.blood:982`, `memory.blood:1117`).
+
+## Evidence — M5d (close)
+
+Date: 2026-12-24 (CST, ~11:15–11:30). Scope: the reviewer LOW heading fix, verification runs, package/install + installed verification, close docs, plan Evidence/flip. No code/rules changed; no real startup/MCP/restart/config mutation; no real network/API; no secrets. Started from clean `c5c9485`. Commits: `2443ed4` (heading fix), `ee554a5` (docs), this final docs/plan commit. Plan **completed**.
+
+**1. Ledger heading fix (commit `2443ed4`, docs only)**
+
+- `docs/known-issues.md:24` now reads `### Accepted / documented (63 listed here; 80 with the 17 table-only rows)` (was `62 …; 79 …`).
+- Programmatic recount (`scratch/m5d_recount.py`, run on the edited tree): table distinct ids **125** (KI-1..KI-125, no gaps); fixed list **40**; verified list **5** (KI-23, 24, 25, 63, 119); accepted-section raw mentions **65**, net listed **63** after the two cross-references (KI-101 inside KI-100's text, KI-119's verified note); table-only KI-68..KI-84 **17**; union 40+5+63+17 = **125** = table ids, 0 missing, 0 open; KI-125 row present (`| KI-125 | 2026-12-24 | …`); summary line 5 already said 63 listed / 80 with table-only. Matches the reviewer's independent recount.
+
+**2. Checks, builds, tests (tree `2443ed4` + docs)**
+
+- `~/.blood/bin/blood check` → `ok: check` (exit 0).
+- `~/.blood/bin/blood build curfew.main -o build/curfew` → `ok: built curfew.main -> build/curfew`; `~/.blood/bin/blood build curfew.app.main -o build/curfew-ui` → `ok: built curfew.app.main -> build/curfew-ui`.
+- Full `~/.blood/bin/blood test` ×2 → both `ok listed=0 picked=252 executed=175 passed=252 failed=0 skipped=0 refused=0 cached=77` (logs `scratch/m5d/test-run1.log`, `test-run2.log`). Baseline 252/252 unchanged.
+
+**3. Package/install (`sh scripts/package-app.sh --install`, commit `2443ed4`, log `scratch/m5d/package-install.log`)**
+
+```
+ok: built curfew.app.main -> /Users/alejandrodelvillar/Projects/curfew/build/curfew-ui
+package-app: previous bundle moved to /Users/alejandrodelvillar/Projects/curfew/build/Curfew-prev.app
+/Users/alejandrodelvillar/Projects/curfew/build/Curfew.app/Contents/Info.plist: OK
+/Users/alejandrodelvillar/Projects/curfew/build/Curfew.app: replacing existing signature
+/Users/alejandrodelvillar/Projects/curfew/build/Curfew.app: valid on disk
+/Users/alejandrodelvillar/Projects/curfew/build/Curfew.app: satisfies its Designated Requirement
+package-app: built /Users/alejandrodelvillar/Projects/curfew/build/Curfew.app
+  bundle id  dev.curfew.app
+  version    2.0.0 (2443ed4)
+  binary     /Users/alejandrodelvillar/Projects/curfew/build/Curfew.app/Contents/MacOS/Curfew
+20c96f6e6e17dda93146b65a2e7555a24768655924d19ad0053970275bf878c5  .../build/Curfew.app/Contents/MacOS/Curfew
+2a784c786db9598e13c9574fe79dfd66ad394c6bfc3f849f099f995cbd671240  .../build/Curfew.app/Contents/Resources/Curfew.icns
+20c96f6e6e17dda93146b65a2e7555a24768655924d19ad0053970275bf878c5  /Users/alejandrodelvillar/Applications/Curfew.app/Contents/MacOS/Curfew
+package-app: installed /Users/alejandrodelvillar/Applications/Curfew.app
+```
+(exit 0; the previous v2 bundle was moved aside to `build/Curfew-prev.app`, not deleted)
+
+**4. Installed bundle verification**
+
+- `~/Applications/Curfew.app` mtime **Dec 24 11:25:12 2026** (bundle, `Contents/MacOS/Curfew`, `Contents/Info.plist`, `Contents/Resources/Curfew.icns` all current).
+- `defaults read ~/Applications/Curfew.app/Contents/Info.plist CFBundleIdentifier` → `dev.curfew.app`; `CFBundleShortVersionString` → `2.0.0`; `CFBundleVersion` → `2443ed4`.
+- `codesign --verify --deep --strict --verbose=2 ~/Applications/Curfew.app` → `valid on disk`, `satisfies its Designated Requirement`, **exit 0**; `codesign -dv` → `Identifier=dev.curfew.app`, `Format=app bundle with Mach-O thin (arm64)`, `flags=0x2(adhoc)`, `Signature=adhoc`, `TeamIdentifier=not set`.
+- Installed binary sha256 `20c96f6e6e17dda93146b65a2e7555a24768655924d19ad0053970275bf878c5` = built binary.
+- Legacy `~/Applications/Curfew-legacy-0.2.1.app` untouched: dir mtime **Nov 30 09:53:11 2026**, `dev.curfew.menubar`, `0.2.1`, executable sha256 `f7e3d0f760336748e0e9984a3ad971f5f6df0062ad07474398b7d7642dc050ae` (identical before and after), `codesign --verify --deep --strict` exit 0. M0 spike `~/Applications/Curfew-v2-spike.app` mtime Dec 22 19:31:57 untouched.
+- Read-only launch of the installed binary (`scratch/m5d/pkg_launch.py`, fixture mode `CURFEW_FIXTURES` + TempDir `CURFEW_STORE` + `CURFEW_VIEW=memory`, no action/QA-apply flags): pid 94738 alive after 4 s, `ps` line `/Users/alejandrodelvillar/Applications/Curfew.app/Contents/MacOS/Curfew`; app log `curfew: scan start` / `curfew: scan done 0 ms (81 items, 6 apps)`; terminated with SIGTERM (returncode -15). Real store `~/Library/Application Support/Curfew` listing before == after (`curfew-app.lock, evidence-archive, journal.jsonl, quarantine, runs.json, scan-cache.json`); TempDir store entries `[]`. No startup/MCP/restart/config action taken.
+- No real config/startup/MCP/store mutation: store listing identical before and after; no `sweep`/`uninstall`/`restore`/`restart`/`startup`/`mcp` apply run; no network or advisor call.
+
+**5. Docs updated for close (commit `ee554a5`)**
+
+- `README.md`: install paragraph notes the M5d packaged/installed build (`dev.curfew.app` 2.0.0, codesign verified, legacy untouched); DESIGN row says final M5 set 40 views + 26 controls each vision-read; plan row says plan completed 2026-12-24; ledger row KI-125; M5 matrix paragraph states the reviewer audited 40/40 views + 26/26 controls clean (Phase 1/1b/2).
+- `TECHNICAL-DOCUMENTATION.md`: §8.1 legacy-handover paragraph + Tests/Builds bullet record the M5d repackage/install (`2443ed4`, ids/version/sha256/legacy checksum); ledger pointer KI-125.
+- `DESIGN.md`: §10 final-M5 paragraph and §11 10-item-nav bullet state the audit is complete (40/40 views + 26/26 controls PASS, residuals KI-93/108/114/124/125).
+- `docs/features/memory-restart-advisor.md`: Evidence range M0–M5d; tests 252/252 (growth chain, suite counts `memory_view_tests` 9, `tile_label_tests` 7); captures paragraph records the reviewer audit and the M5d install; non-goals no longer say pending; KI range KI-95..KI-125.
+- Stale-claim grep for `pending|awaiting|assigned to the fresh reviewer|not installed|repackage` over README/DESIGN/TECHNICAL/FUNCTIONAL/`docs/features/` returns only the two new M5d sentences and one unrelated sweep-recovery line.
+
+**6. Acceptance map C0–C12 (all boxed `[x]`):** C0 PASS (check/test 252 ×2, builds, goldens); C1 PASS (live facts match probes, RSS caveat); C2 PASS (rules/property tests, no fabricated trend); C3 PASS (witness records bounded, TempDir store); C4 **complete** (Memory 3rd of 10, all view/modal/card elements, 40/40 views + 26/26 controls audited clean by the fresh reviewer); C5 PASS (guards, graceful quit/reopen/verify, no kill, journal, dummy-app e2e); C6 PASS (kickstart user-domain only, guards); C7 PASS (standalone rows inspect-only); C8 PASS (explicit-only, redacted payload, strict schema, tags, cache, states, 28/28 stub e2e); C9 PASS (contracts, 9 goldens, exit codes 0–5 documented, dry-run default, `--store`); C10 **complete** (docs, ledger, Evidence, reviewer SHIP, app repackaged/reinstalled `dev.curfew.app` 2.0.0 codesign ok, legacy backup untouched); C11 PASS (no root/secrets, Hermes protected, preview+confirm, single explicit network path); C12 PASS (no real user app/service restarted, all mutation TempDir/simulator/dummy, real read-only runs in evidence).
+
+**Ledger:** 125 rows (KI-1..KI-125) — 40 fixed, 5 verified/resolved, 63 listed accepted/documented, 17 table-only, 0 open; heading corrected to 63/80; no KI added in M5d (the accepted NIT on the refused-footer inconsistency is recorded above as an Evidence note only, since it predates this branch and was reviewed in the startup/MCP plan).
+
+**Remaining:** none for this plan — `status: completed`. Follow-ons remain tracked in `docs/known-issues.md` (accepted Low rows KI-95..KI-125; no open defects).
