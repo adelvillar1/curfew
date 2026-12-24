@@ -40,6 +40,13 @@ pub fn keyring_fake() -> Keyring {
     Keyring { fake: true, mem: "" }
 }
 
+/// QA fixture keyring pre-seeded with a non-secret placeholder value so the
+/// "key saved" Settings/CLI status state can be captured without the real
+/// Keychain. The placeholder is a UI fixture only; it is never a real key.
+pub fn keyring_fake_seeded(value: str) -> Keyring {
+    Keyring { fake: true, mem: value.clone() }
+}
+
 /// A key candidate is accepted only when it is non-empty, bounded and free of
 /// control characters (so it can never inject a second `security -i` line).
 pub fn keyring_key_ok(value: str) -> bool {

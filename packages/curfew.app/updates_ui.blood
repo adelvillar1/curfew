@@ -111,7 +111,11 @@ pub fn qa_apply_update(mut s: State) {
     }
     s.update_check = ck.clone()
     s.update_checked = true
-    if case == "available".clone() { return }
+    if case == "available-card".clone() { return }
+    if case == "available".clone() {
+        s.update_modal_open = true
+        return
+    }
     s.update_verify = curfew.updates.VerifyResult {
         ok: true, error: "".clone(), version: "2.1.0".clone(), bundle_id: "dev.curfew.app".clone(),
         build: "abc1234".clone(), sha256: sha.clone(), size: 3000000u64,
@@ -120,7 +124,7 @@ pub fn qa_apply_update(mut s: State) {
         signature: "ad-hoc signed, not notarized".clone(),
     }
     s.update_preview = curfew.updates.install_preview(
-        "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), "~/Applications/Curfew.app".clone(),
+        "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), "/Users/owner/Applications/Curfew.app".clone(),
         "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(),
         "~/Library/Application Support/Curfew/v2".clone(), true,
     )

@@ -516,6 +516,7 @@ pub fn main() -> u8 needs {
         else if v == "mcp" { state.view = .MCP }
         else if v == "apps" { state.view = .Apps }
         else if v == "sweep" { state.view = .Sweep }
+        else if v == "settings" { state.view = .Settings }
     }
     if std.sys.Env.var_non_empty("CURFEW_DRILL") is .Some(d) { state.disk_drill = d.clone() }
     if std.sys.Env.var_non_empty("CURFEW_SIZE") is .Some(sz) {
@@ -629,10 +630,30 @@ pub fn main() -> u8 needs {
         if std.sys.Env.var_non_empty("CURFEW_QA_ADVICE") is .Some(v) {
             state.qa_advice = v.clone()
         }
+        // M4 QA/capture: update card/modal fixture state (`available` |
+        // `available-card` | `checkerror` | `uptodate` | `downloading` |
+        // `verifying` | `ready` | `installing` | `done` | `failed`). Pure
+        // fixture values; no request, download or install runs in QA.
+        if std.sys.Env.var_non_empty("CURFEW_QA_UPDATE") is .Some(v) {
+            state.qa_update = v.clone()
+        }
+        if std.sys.Env.var_non_empty("CURFEW_QA_APP_PATH") is .Some(pth) {
+            state.qa_update_app_path = pth.clone()
+        }
     }
     if state.qa_mode || state.fixture {
-        state.keyring = curfew.settings.keyring_fake()
+        state.keyring = settings_keyring_for(state)
         settings_refresh_effective(mut state)
+    }
+    // Current version/build for the Settings About/Updates cards: the running
+    // bundle's Info.plist when bundled, else the source fallback. In fixture QA
+    // (dev binary) show the deterministic capture baseline 2.0.0 · 4d92926.
+    let cv = app_version_of(state)
+    state.cur_version = cv.0.clone()
+    state.cur_build = cv.1.clone()
+    if (state.qa_mode || state.fixture) && state.cur_version == curfew.updates.APP_VERSION.clone() && state.cur_build == "" {
+        state.cur_version = "2.0.0".clone()
+        state.cur_build = "4d92926".clone()
     }
     provide { ui.WindowHost } {
         // The window opens on the scanning state; the first read-only scan runs between

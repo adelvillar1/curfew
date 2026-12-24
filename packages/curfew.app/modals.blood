@@ -46,7 +46,7 @@ fn modal_scrim(mut v: ui.View<Msg>, p: Pal, key: str, start: |mut ui.View<Msg>| 
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
-        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
         v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -159,7 +159,7 @@ pub fn startup_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("startup_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
-        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
         v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -338,7 +338,7 @@ fn mcp_modal_body(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, e: curfew.mo
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("mcp_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
-        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })
         v.rect("bd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
         v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -625,7 +625,7 @@ pub fn restart_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
     v.stack("restart_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, msg0(.CloseOverlay))
-        let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })
         v.rect("rbd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
         v.on_click(msg0(.CloseOverlay))
         v.col("rcenter", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>

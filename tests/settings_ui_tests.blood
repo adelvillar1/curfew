@@ -1,0 +1,235 @@
+/// M4 Settings view + update modal wiring tests: 11th nav/view/palette entry,
+/// named navigation, six section cards, masked key field, labeled toggles,
+/// GitHub-only read-only source, update modal states, and source guards that the
+/// view layer can never reach the network, a process or a file write.
+namespace curfew.tests
+
+fn su_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+test "settings ui: Settings is the 11th nav/view/palette entry with named navigation" {
+    provide { std.sys.Host } {
+        let st = su_read("packages/curfew.app/state.blood".clone())
+        assert st.contains("Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep, Settings }".clone())
+        assert st.contains("else if i == 10u64 { .Settings }".clone())
+        assert st.contains(".Settings => 10u64".clone())
+        assert st.contains(".Settings => \"Settings\".clone()".clone())
+        assert st.contains("let ix = if i > 10u64 { 10u64 } else { i }".clone())
+        assert st.contains("pub fn go_msg(k: ViewKind) -> Msg".clone())
+        let draw = su_read("packages/curfew.app/draw.blood".clone())
+        assert draw.contains("nav_row(mut v, p, sk, \"n10\", \"Settings\", \"⌘,\", s.view is .Settings, go_msg(.Settings))".clone())
+        assert draw.contains(".Settings => view_settings(mut v, s, p, sk, cw, wide)".clone())
+        assert draw.contains("v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, go_msg(.Settings))".clone())
+        // the palette overlay re-declares ⌘, in its own scope (blocks_input isolation)
+        let pal_scope = std.text.find_sub_in(draw.clone(), 0u64, draw.len(), "fn palette_overlay".clone())
+        assert pal_scope is .Some(_)
+        let pat = match pal_scope { .Some(x) => x, .None => 0u64 }
+        let ptail = draw[pat..draw.len()].clone()
+        assert ptail.contains("v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, go_msg(.Settings))".clone())
+        assert draw.contains("if s.update_modal_open { update_modal_overlay(mut v, s, p, sk) }".clone())
+        // typing keys are gated to the Settings view with a focused field
+        assert draw.contains("if s.view is .Settings && !s.palette_open && !s.update_modal_open && s.settings_focus != 0u64 {".clone())
+        assert draw.contains("settings_type_msg(s.settings_focus, t0.to_u32())".clone())
+        assert draw.contains("settings_backspace_msg(s.settings_focus)".clone())
+        // no hardcoded Go ordinal anywhere in the app shell, including the new files
+        for f in ["draw.blood".clone(), "views_settings.blood".clone(), "settings.blood".clone(), "updates_ui.blood".clone()] {
+            let src = su_read("packages/curfew.app/${f}".clone())
+            assert !src.contains("msg(.Go,".clone())
+        }
+        // all Settings/update message kinds have a handler arm
+        let kinds = ["SettingsSetTheme", "SettingsToggleAuto", "SettingsIntervalDown", "SettingsIntervalUp",
+            "SettingsToggleAdvisor", "SettingsTtlDown", "SettingsTtlUp", "SettingsUrlType", "SettingsUrlBackspace",
+            "SettingsModelType", "SettingsModelBackspace", "SettingsAdvSave", "SettingsKeyType", "SettingsKeyBackspace",
+            "SettingsKeyReveal", "SettingsKeySave", "SettingsKeyClear", "SettingsClearCache", "SettingsProtectType",
+            "SettingsProtectBackspace", "SettingsProtectAdd", "SettingsProtectRemove", "SettingsFocus", "SettingsReset",
+            "SettingsCheckNow", "SettingsToggleAutoCheck", "SettingsDownloadVerify", "SettingsInstallAsk",
+            "SettingsInstallConfirm", "SettingsUpdateClose", "SettingsOpenRelease"]
+        for k in kinds {
+            assert st.contains("    ${k}".clone())
+            assert st.contains(".${k} => {".clone())
+        }
+    }
+}
+
+test "settings ui: six section cards, masked key, labeled toggles, GitHub-only read-only source" {
+    provide { std.sys.Host } {
+        let views = su_read("packages/curfew.app/views_settings.blood".clone())
+        for title in ["APPEARANCE".clone(), "BACKGROUND REFRESH".clone(), "AI ALTERNATIVES (ADVISOR)".clone(), "UPDATES".clone(), "PROTECTION".clone(), "ABOUT".clone()] {
+            assert views.contains("\"${title}\"".clone())
+        }
+        // every card control is a message
+        let msgs = ["SettingsSetTheme", "SettingsToggleAuto", "SettingsIntervalDown", "SettingsIntervalUp",
+            "SettingsToggleAdvisor", "SettingsTtlDown", "SettingsTtlUp", "SettingsAdvSave", "SettingsKeyReveal",
+            "SettingsKeySave", "SettingsKeyClear", "SettingsClearCache", "SettingsProtectAdd", "SettingsProtectRemove",
+            "SettingsToggleAutoCheck", "SettingsCheckNow", "SettingsOpenRelease", "SettingsDownloadVerify",
+            "SettingsInstallAsk", "SettingsInstallConfirm", "SettingsUpdateClose", "SettingsReset", "SettingsFocus"]
+        for m in msgs { assert views.contains(".${m}".clone()) }
+        // API key: masked display via the helper, Show/Hide toggle, Save disabled while empty
+        assert views.contains("settings_key_display(s.key_input.clone(), s.key_reveal)".clone())
+        assert views.contains("if s.key_reveal { \"Hide\" } else { \"Show\" }".clone())
+        assert views.contains("btn(mut v, \"key_save\", p, \"Save\", true, s.key_input.len() > 0u64, msg0(.SettingsKeySave))".clone())
+        assert views.contains("Masked · stored in Keychain".clone())
+        // status label is the safe source label, never a key
+        assert views.contains("s.key_status.clone()".clone())
+        assert !views.contains("s.adv_cfg".clone())
+        // toggles are labeled with words, not colour alone
+        assert views.contains("if on { \"On\" } else { \"Off\" }".clone())
+        assert views.contains("Default off; at most once per 24 h on launch".clone())
+        // release source is the read-only GitHub chip; no Gitea control exists
+        assert views.contains("curfew.updates.UPDATES_SOURCE_LABEL.clone()".clone())
+        assert views.contains("fixed — no selector".clone())
+        assert !views.contains("gitea".clone()) && !views.contains("Gitea".clone()) && !views.contains("GITEA".clone())
+        // update modal states (the view builds these titles with real dollars)
+        let dollar = std.text.from_scalar(36u32)
+        assert views.contains("Update available".clone())
+        assert views.contains("Downloading update ${dollar}{ck.version}".clone())
+        assert views.contains("Verifying ${dollar}{ck.version}".clone())
+        assert views.contains("Ready to install ${dollar}{pv.target_version}".clone())
+        assert views.contains("Installing ${dollar}{pv.target_version}".clone())
+        assert views.contains("Installed ${dollar}{pv.target_version}".clone())
+        assert views.contains("Update failed".clone()) && views.contains("Update check failed".clone())
+        assert views.contains("Install & relaunch".clone())
+        assert views.contains("Previous app will be restored if the swap fails".clone())
+        assert views.contains("The installed app was left untouched unless a swap was confirmed".clone())
+        // the view layer never reaches a process, a socket or a file write
+        let forbidden = ["std.sys.Process".clone(), "std.sys.Fs".clone(), "curfew.advise.advise_run".clone(),
+            "advise_http_post".clone(), "advide".clone(), "updates_check_live".clone(), "download_verify".clone(),
+            "swap_install".clone(), "append_update_log".clone(), "/usr/bin/".clone(), "python".clone(),
+            "shell".clone(), "gitea".clone()]
+        for tok in forbidden { assert !views.contains(tok.clone()) }
+        // settings.blood never puts the key into the settings document or a note
+        let stg = su_read("packages/curfew.app/settings.blood".clone())
+        assert stg.contains("curfew.settings.keyring_save(mut s.keyring, s.key_input.clone())".clone())
+        assert !stg.contains("s.settings.api_key".clone())
+        assert !stg.contains("settings.api_key".clone())
+        assert !stg.contains("api_key =".clone())
+        // main.blood wiring: view selection + QA update hooks
+        let main = su_read("packages/curfew.app/main.blood".clone())
+        assert main.contains("else if v == \"settings\" { state.view = .Settings }".clone())
+        assert main.contains("CURFEW_QA_UPDATE".clone())
+        assert main.contains("CURFEW_QA_APP_PATH".clone())
+        assert main.contains("update_modal_overlay".clone()) == false
+    }
+}
+
+test "settings ui: QA update fixture states are pure and cover every modal state" {
+    let s = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+    // available opens the modal, available-card keeps it closed (card capture)
+    s.qa_update = "available".clone()
+    curfew.app.qa_apply_update(mut s)
+    assert s.update_checked && s.update_check.available && s.update_modal_open && s.update_busy == 0u64
+    assert s.update_check.version == "2.1.0" && s.update_check.asset_name == "Curfew-2.1.0.dmg"
+    assert s.update_check.source == "github" && !s.update_check.notes.contains("https://".clone())
+    let s2 = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+    s2.qa_update = "available-card".clone()
+    curfew.app.qa_apply_update(mut s2)
+    assert s2.update_checked && s2.update_check.available && !s2.update_modal_open
+    // checkerror
+    let s3 = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+    s3.qa_update = "checkerror".clone()
+    curfew.app.qa_apply_update(mut s3)
+    assert s3.update_busy == 7u64 && s3.update_fail.contains("rate limit".clone()) && s3.update_modal_open
+    assert s3.update_check.error == "rate_limited".clone() && !s3.update_check.available
+    // uptodate
+    let s4 = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+    s4.qa_update = "uptodate".clone()
+    curfew.app.qa_apply_update(mut s4)
+    assert s4.update_checked && !s4.update_check.available && s4.update_check.state == "ok_up_to_date".clone()
+    // downloading / verifying / ready / installing / done / failed
+    let busy_of = ["downloading".clone(), "verifying".clone(), "ready".clone(), "installing".clone(), "done".clone(), "failed".clone()]
+    let want = [2u64, 3u64, 4u64, 5u64, 6u64, 7u64]
+    for i in 0..busy_of.len() {
+        let st = curfew.app.State { qa_mode: true, fixture: true, app_home: "/Users/owner".clone() }
+        st.qa_update = busy_of[i].clone()
+        curfew.app.qa_apply_update(mut st)
+        assert st.update_busy == want[i]
+        assert st.update_modal_open
+        if want[i] >= 2u64 && want[i] <= 6u64 {
+            assert st.update_verify.ok && st.update_preview.ok
+            assert st.update_preview.staged_path.ends_with("/updates/staged/Curfew-2.1.0.app".clone())
+            assert st.update_preview.backup_path.ends_with("/updates/previous/Curfew-2.0.0.app".clone())
+            assert st.update_preview.app_path == "/Users/owner/Applications/Curfew.app".clone()
+            assert st.update_preview.source == "GitHub · adelvillar1/curfew".clone()
+            assert st.update_preview.signature == "ad-hoc signed, not notarized".clone()
+        }
+        if want[i] == 7u64 {
+            assert st.update_fail.contains("Checksum mismatch".clone())
+            assert !st.update_verify.ok
+            assert st.update_fail.contains("installed 2.0.0 app was left untouched".clone())
+        }
+    }
+}
+
+test "settings ui: update actions are explicit state transitions only" {
+    let s = curfew.app.State { qa_mode: false, fixture: false, app_home: "/Users/owner".clone() }
+    s.settings = curfew.settings.settings_default()
+    // no request is queued until Check now
+    assert !s.want_update_check && s.update_busy == 0u64
+    curfew.app.settings_check_now(mut s)
+    assert s.want_update_check && s.update_busy == 1u64
+    // Download & verify is refused unless a release is available
+    curfew.app.settings_download_verify_ask(mut s)
+    assert !s.want_update_download
+    s.update_busy = 0u64
+    s.update_check = curfew.updates.UpdateCheck { available: true, state: "ok_available".clone(), version: "2.1.0".clone() }
+    curfew.app.settings_download_verify_ask(mut s)
+    assert s.want_update_download && s.update_busy == 2u64 && s.update_modal_open
+    // install preview/confirm are refused unless verified + previewed
+    let s2 = curfew.app.State { app_home: "/Users/owner".clone() }
+    curfew.app.settings_install_confirm(mut s2)
+    assert !s2.want_update_install
+    curfew.app.settings_install_ask(mut s2)
+    assert !s2.want_update_preview
+    s2.update_verify = curfew.updates.VerifyResult { ok: true, staged_path: "/tmp/staged.app".clone(), version: "2.1.0".clone() }
+    curfew.app.settings_install_ask(mut s2)
+    assert s2.want_update_preview && s2.update_busy == 4u64 && s2.update_modal_open
+    // confirm is refused in QA/fixture mode even with an Ok preview
+    s2.qa_mode = true
+    curfew.app.settings_install_confirm(mut s2)
+    assert !s2.want_update_install
+    s2.qa_mode = false
+    s2.update_preview = curfew.updates.InstallPreview { ok: true, target_version: "2.1.0".clone() }
+    curfew.app.settings_install_confirm(mut s2)
+    assert s2.want_update_install && s2.update_busy == 5u64
+    // auto-check toggle flips the saved preference (default off)
+    let s3 = curfew.app.State { app_home: "/Users/owner".clone() }
+    s3.settings = curfew.settings.settings_default()
+    assert !s3.settings.updates.auto_check
+    curfew.app.settings_toggle_auto_check(mut s3)
+    assert s3.settings.updates.auto_check && s3.want_settings_save
+    // closing the modal clears the transient preview/failure state
+    s2.update_busy = 6u64
+    s2.want_update_install = false
+    curfew.app.settings_update_close(mut s2)
+    assert !s2.update_modal_open && s2.update_busy == 0u64 && !s2.update_preview.ok
+}
+
+test "settings ui: QA fixture keyring can be pre-seeded with a non-secret placeholder" {
+    provide { std.sys.Host } {
+        let k = curfew.settings.keyring_fake_seeded("fixture-key-not-real".clone())
+        assert curfew.settings.keyring_key_ok("fixture-key-not-real".clone())
+        let g = curfew.settings.keyring_get(k)
+        assert g.present && g.error == "" && g.value == "fixture-key-not-real".clone()
+        assert curfew.settings.keyring_status("keychain".clone()) == "Saved in Keychain".clone()
+        assert curfew.settings.keyring_status("none".clone()) == "No key".clone()
+    }
+}
+
+test "settings ui: every modal overlay paints the scrim (bd rect uses p.scrim, not a transparent rect)" {
+    provide { std.sys.Host } {
+        for f in ["packages/curfew.app/modals.blood".clone(), "packages/curfew.app/draw.blood".clone()] {
+            let src = su_read(f.clone())
+            assert src.contains("let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })".clone())
+            assert !src.contains("let bd_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })".clone())
+        }
+        let views = su_read("packages/curfew.app/views_settings.blood".clone())
+        assert views.contains("let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })".clone())
+        let modals = su_read("packages/curfew.app/modals.blood".clone())
+        let parts = std.text.split(modals.clone(), "let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })".clone())
+        assert parts.len() == 5u64
+    }
+}

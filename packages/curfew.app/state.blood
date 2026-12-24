@@ -5,7 +5,7 @@
 namespace curfew.app
 
 @derive(Copy, Eq)
-pub enum ViewKind { Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep }
+pub enum ViewKind { Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep, Settings }
 
 @derive(Copy, Eq)
 pub struct Msg {
@@ -106,6 +106,7 @@ pub enum MsgKind {
     SettingsProtectBackspace
     SettingsProtectAdd
     SettingsProtectRemove
+    SettingsFocus
     SettingsReset
     // Updates (M2-M4): GitHub-only check / download+verify / install+relaunch.
     SettingsCheckNow
@@ -125,10 +126,10 @@ pub struct AppNote {
     ok: bool = false
 }
 
-/// Index → view: the 10-item shell (Overview, Processes, Memory, Ports, Disk,
-/// Sessions, Startup, MCP, Apps, Sweep). Index `i` matches the palette row `i`.
+/// Index → view: the 11-item shell (Overview, Processes, Memory, Ports, Disk,
+/// Sessions, Startup, MCP, Apps, Sweep, Settings). Index `i` matches the palette row `i`.
 pub fn view_of(i: u64) -> ViewKind {
-    if i == 1u64 { .Processes } else if i == 2u64 { .Memory } else if i == 3u64 { .Ports } else if i == 4u64 { .Disk } else if i == 5u64 { .Sessions } else if i == 6u64 { .Startup } else if i == 7u64 { .MCP } else if i == 8u64 { .Apps } else if i == 9u64 { .Sweep } else { .Overview }
+    if i == 1u64 { .Processes } else if i == 2u64 { .Memory } else if i == 3u64 { .Ports } else if i == 4u64 { .Disk } else if i == 5u64 { .Sessions } else if i == 6u64 { .Startup } else if i == 7u64 { .MCP } else if i == 8u64 { .Apps } else if i == 9u64 { .Sweep } else if i == 10u64 { .Settings } else { .Overview }
 }
 
 pub fn view_index(k: ViewKind) -> u64 {
@@ -143,6 +144,7 @@ pub fn view_index(k: ViewKind) -> u64 {
         .MCP => 7u64
         .Apps => 8u64
         .Sweep => 9u64
+        .Settings => 10u64
     }
 }
 
@@ -164,12 +166,12 @@ pub fn auto_refresh_paused(s: State) -> bool {
 /// so inserting/reordering a view can never silently retarget a hardcoded index.
 pub fn go_msg(k: ViewKind) -> Msg { Msg { kind: .Go, a: view_index(k), b: 0u64 } }
 
-/// Move to palette destination `i` (clamped to 0..9), close the palette and clear the query.
+/// Move to palette destination `i` (clamped to 0..10), close the palette and clear the query.
 pub fn palette_go(mut s: State, i: u64) {
     s.palette_open = false
     s.palette_query = "".clone()
     s.uninstall_open = false
-    let ix = if i > 9u64 { 9u64 } else { i }
+    let ix = if i > 10u64 { 10u64 } else { i }
     let v = view_of(ix)
     if v is .Disk { s.disk_drill = "".clone() }
     if v is .Sweep { s.want_store_load = true }
@@ -190,6 +192,7 @@ pub fn view_title(k: ViewKind) -> str {
         .MCP => "MCP".clone()
         .Apps => "Apps".clone()
         .Sweep => "Sweep".clone()
+        .Settings => "Settings".clone()
     }
 }
 
@@ -440,6 +443,9 @@ pub struct State {
     want_adv_refresh: bool = false
     want_cache_clear: bool = false
     qa_update_done: bool = false
+    settings_focus: u64 = 0u64
+    cur_version: str = ""
+    cur_build: str = ""
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -1296,6 +1302,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SettingsProtectBackspace => { settings_protect_backspace(mut s) }
         .SettingsProtectAdd => { settings_protect_add(mut s) }
         .SettingsProtectRemove => { settings_protect_remove(mut s, msg.a) }
+        .SettingsFocus => { s.settings_focus = msg.a }
         .SettingsReset => { settings_reset_now(mut s) }
         .SettingsCheckNow => { settings_check_now(mut s) }
         .SettingsToggleAutoCheck => { settings_toggle_auto_check(mut s) }

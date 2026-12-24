@@ -1,0 +1,445 @@
+/// M4 Settings view and update modal overlay.
+///
+/// One scrolling page with six section cards (Appearance, Background refresh,
+/// AI alternatives, Updates, Protection, About), matching the approved mockup
+/// (`docs/plans/mockups/2026-12-24-settings-and-updates/`). Every control is a
+/// message; persistence and host operations happen between turns in
+/// `load.blood`/`settings.blood`. The API key is shown only in a fixed mask
+/// (12 dots) while typing or when Show is toggled; a saved key is never
+/// rendered again (the field is empty after Save and shows a status placeholder).
+/// Release source is read-only GitHub; no second mirror source or selector exists.
+namespace curfew.app
+
+// ---------------------------------------------------------------- small builders
+
+fn set_card_style(mut v: ui.View<Msg>, p: Pal) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line_soft), radius: 12.0,
+        pad: ui.Insets.all(14.0),
+    })
+}
+
+fn set_title_row(mut v: ui.View<Msg>, p: Pal, title: str, why: str) {
+    v.text("ct", title, st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink2))
+    if why.len() > 0u64 { v.text("cw", why, st(mut v, 10.5, ui.FACE_REGULAR, p.muted)) }
+}
+
+/// Label column (fixed on wide layouts) + control column, or stacked at 1024.
+fn set_row_begin(mut v: ui.View<Msg>, wide: bool, key: str) {
+    let _ = key
+    let _ = wide
+    let _ = v
+}
+
+fn set_toggle(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, on: bool, move m: Msg) {
+    let _ = sk
+    check_box(mut v, key, p, on, true, move m)
+    v.text("tg", if on { "On" } else { "Off" }, st(mut v, 11.5, ui.FACE_SEMIBOLD, if on { p.sage } else { p.muted }))
+}
+
+fn set_field(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, text: str, placeholder: str, focused: bool, width: f32, mono: bool, move focus_msg: Msg) {
+    let _ = sk
+    let bcol: ui.Color = if focused { p.accent } else { p.line }
+    let fst = v.style(ui.Style {
+        bg: .Some(p.bg2), border_w: 1.0, border: .Some(bcol), radius: 8.0,
+        pad: ui.Insets.xy(9.0, 6.0),
+    })
+    let tst = st(mut v, 11.0, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR }, if text.len() > 0u64 { p.ink } else { p.faint })
+    v.row(key, ui.Box { style: fst, w: .Fixed(width), h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        v.on_click(move focus_msg)
+        v.text("t", if text.len() > 0u64 { text.clone() } else { placeholder.clone() }, tst)
+    }
+}
+
+fn set_lbl(mut v: ui.View<Msg>, p: Pal, label: str, sub: str) {
+    v.col("lb", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+        v.text("l", label, st(mut v, 12.0, ui.FACE_REGULAR, p.ink2))
+        if sub.len() > 0u64 { v.text("s", sub, st(mut v, 10.5, ui.FACE_REGULAR, p.muted)) }
+    }
+}
+
+fn set_line(mut v: ui.View<Msg>, p: Pal, key: str, text: str, col: ui.Color, chars: u64) {
+    let lines = wrap_lines(text.clone(), chars)
+    let n = if lines.len() > 4u64 { 4u64 } else { lines.len() }
+    for j in 0..n {
+        v.text("${key}${j}", lines[j].clone(), st(mut v, 10.5, ui.FACE_REGULAR, col))
+    }
+}
+
+/// Approximate characters that fit one line at this width (used for wraps).
+fn set_chars(w: f32, reserve: f32) -> u64 {
+    let c = ((w - reserve) / 6.0).to_u64()
+    if c < 24u64 { 24u64 } else { c }
+}
+
+fn short_sha(s: str) -> str {
+    if s.len() < 16u64 { return s.clone() }
+    "${s[0u64..8u64]}…${s[s.len() - 6u64..s.len()]}".clone()
+}
+
+// ---------------------------------------------------------------- view
+
+pub fn view_settings(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wide: bool) {
+    let chars = set_chars(cw, 60.0)
+    let inner_w = if wide { cw - 28.0 } else { cw - 28.0 }
+    let field_w: f32 = if wide { 430.0 } else { if inner_w > 300.0 { inner_w - 150.0 } else { 280.0 } }
+
+    v.text("h1", "Settings", sk.h1)
+    v.spacer("hgap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+    set_line(mut v, p, "lede", "Local preferences for this Mac. No telemetry; the only network paths are an explicit AI advice request and the opted-in update check.", p.muted, chars)
+    v.spacer("g0", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- Appearance + Background refresh (side by side on wide, stacked at 1024)
+    let cst = set_card_style(mut v, p)
+    if wide {
+        let cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+        v.grid("sgrid1", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, cols) { mut v =>
+            v.col("appearance", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                appearance_card(mut v, s, p, sk)
+            }
+            v.col("refresh", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                refresh_card(mut v, s, p, sk)
+            }
+        }
+    } else {
+        v.col("appearance", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            appearance_card(mut v, s, p, sk)
+        }
+        v.spacer("g1a", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+        v.col("refresh", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            refresh_card(mut v, s, p, sk)
+        }
+    }
+    v.spacer("g2", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- AI alternatives
+    v.col("ai", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        set_title_row(mut v, p, "AI ALTERNATIVES (ADVISOR)", "Explicit request only. Sends the redacted payload; the key is stored only in the macOS Keychain and is never shown or logged.")
+        // enabled toggle
+        v.row("ai_en", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Advisor enabled", "")
+            v.space()
+            set_toggle(mut v, p, sk, "ai_tog", s.settings.advisor.enabled, msg0(.SettingsToggleAdvisor))
+        }
+        // provider URL
+        v.row("ai_url", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Provider URL", "http:// or https:// endpoint; Save below")
+            v.space()
+            set_field(mut v, p, sk, "url_field", s.adv_url_input.clone(), "https://…", s.settings_focus == 2u64, field_w, true, msg(.SettingsFocus, 2u64))
+        }
+        // model
+        v.row("ai_mdl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Model", "")
+            v.space()
+            set_field(mut v, p, sk, "mdl_field", s.adv_model_input.clone(), "model id", s.settings_focus == 3u64, 220.0, true, msg(.SettingsFocus, 3u64))
+            btn(mut v, "adv_save", p, "Save URL & model", false, true, msg0(.SettingsAdvSave))
+        }
+        if s.adv_note.len() > 0u64 {
+            v.text("adv_note", ellip(s.adv_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, if s.adv_note.starts_with("Saved".clone()) { p.sage } else { p.amber }))
+        }
+        // cache TTL
+        v.row("ai_ttl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Cache TTL", "Days before a cached answer is stale (1–30)")
+            v.space()
+            btn(mut v, "ttl_dn", p, "−1", false, true, msg0(.SettingsTtlDown))
+            v.text("ttl_v", "${s.settings.advisor.ttl_days} days", st(mut v, 12.0, ui.FACE_MONO, p.ink))
+            btn(mut v, "ttl_up", p, "+1", false, true, msg0(.SettingsTtlUp))
+            v.text("ttl_eff", "cache ${s.adv_ttl_secs / 86400u64} days", sk.mono_tiny)
+        }
+        // API key
+        v.row("ai_key", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "API key", "Masked · stored in Keychain (service dev.curfew.app.advisor / api-key)")
+            v.space()
+            let kd = settings_key_display(s.key_input.clone(), s.key_reveal)
+            let kp = if s.key_source == "keychain".clone() { "Saved in Keychain — type to replace".clone() }
+                else if s.key_source == "none".clone() { "No key — type to add".clone() }
+                else { "Env key set — type to replace".clone() }
+            set_field(mut v, p, sk, "key_field", kd, kp, s.settings_focus == 1u64, 250.0, true, msg(.SettingsFocus, 1u64))
+            btn(mut v, "key_rev", p, if s.key_reveal { "Hide" } else { "Show" }, false, true, msg0(.SettingsKeyReveal))
+            btn(mut v, "key_save", p, "Save", true, s.key_input.len() > 0u64, msg0(.SettingsKeySave))
+            btn(mut v, "key_clear", p, "Clear", false, true, msg0(.SettingsKeyClear))
+        }
+        // Status + effective line (never the key)
+        let kcol: ui.Color = if s.key_source == "none".clone() { p.amber } else { p.sage }
+        v.row("ai_stat", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            chip(mut v, "kchip", 10.5, p, s.key_status.clone(), kcol)
+            v.text("eff", ellip("effective: ${s.adv_url} · ${s.adv_model} · cache ${s.adv_ttl_secs / 86400u64} days", chars), sk.mono_tiny)
+        }
+        if s.key_note.len() > 0u64 {
+            v.text("key_note", ellip(s.key_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, p.sage))
+        }
+        if s.key_error.len() > 0u64 {
+            v.text("key_err", ellip(s.key_error.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, p.rust))
+        }
+        v.row("ai_cache", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            btn(mut v, "cache_clr", p, "Clear advisor cache", false, true, msg0(.SettingsClearCache))
+            v.text("cache_p", ellip("empties ~/Library/Application Support/Curfew/v2/advice (the QA store when --store is set)", chars), sk.mono_tiny)
+        }
+        if s.adv_cache_note.len() > 0u64 {
+            v.text("cache_note", ellip(s.adv_cache_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, p.muted))
+        }
+    }
+    v.spacer("g3", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- Updates
+    v.col("updates", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        set_title_row(mut v, p, "UPDATES", "Release source is read-only: GitHub releases of adelvillar1/curfew. Nothing downloads or installs without your click.")
+        v.row("up_src", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Release source", "")
+            v.space()
+            chip(mut v, "src_chip", 10.5, p, curfew.updates.UPDATES_SOURCE_LABEL.clone(), p.accent)
+            v.text("src_fix", "fixed — no selector", sk.mono_tiny)
+        }
+        v.row("up_auto", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Check automatically", "Default off; at most once per 24 h on launch")
+            v.space()
+            set_toggle(mut v, p, sk, "auto_tog", s.settings.updates.auto_check, msg0(.SettingsToggleAutoCheck))
+        }
+        v.row("up_ver", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Current version", "")
+            v.space()
+            v.text("cv", "${s.cur_version}${if s.cur_build != "" { " · build ${s.cur_build}" } else { "" }}", sk.mono_small)
+        }
+        v.row("up_last", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            set_lbl(mut v, p, "Last checked", "")
+            v.space()
+            let lc = s.settings.updates.last_checked
+            v.text("lc", if lc > 0u64 { "${fmt_day(lc, s.now)} · ${fmt_hm(lc)}" } else { "Never".clone() }, sk.mono_small)
+        }
+        v.row("up_btns", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            btn(mut v, "check_now", p, "Check now", true, s.update_busy == 0u64 || s.update_busy == 7u64, msg0(.SettingsCheckNow))
+            btn(mut v, "rel_page", p, "Open release page", false, true, msg0(.SettingsOpenRelease))
+            v.text("noreq", "no request is made until you click", sk.mono_tiny)
+        }
+        if s.update_checked {
+            let hl = curfew.updates.check_headline(s.update_check.clone())
+            let hcol: ui.Color = if s.update_check.error != "" { p.rust } else if s.update_check.available { p.accent } else { p.sage }
+            v.row("up_state", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                chip(mut v, "stchip", 10.5, p, curfew.updates.availability_label(s.update_check.clone()), hcol)
+                v.text("hl", ellip(hl, chars), st(mut v, 11.0, ui.FACE_REGULAR, p.ink2))
+            }
+        }
+        if s.update_check.available && s.update_check.error == "" {
+            let ab = v.style(ui.Style {
+                border_w: 1.0, border: .Some(p.line_soft), radius: 10.0, pad: ui.Insets.all(11.0), bg: .Some(p.bg2),
+            })
+            v.col("up_avail", ui.Box { style: ab, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("av", "Update ${s.update_check.version} · ${s.update_check.release_name}".clone(), st(mut v, 12.0, ui.FACE_SEMIBOLD, p.ink))
+                v.text("avm", ellip("GitHub · adelvillar1/curfew · you have ${s.cur_version} · release ${s.update_check.version}", chars), sk.mono_tiny)
+                v.text("ava", ellip("asset ${curfew.updates.asset_label(s.update_check.clone())} · checksum ${s.update_check.sha_name} · ${curfew.updates.SIGNATURE_LABEL}", chars), sk.mono_tiny)
+                if s.update_check.notes.len() > 0u64 {
+                    set_line(mut v, p, "an", "release notes: ${s.update_check.notes}", p.muted, chars)
+                }
+                v.row("avb", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    btn(mut v, "dl_verify", p, "Download & verify", true, s.update_busy == 0u64, msg0(.SettingsDownloadVerify))
+                    if s.update_busy == 2u64 { v.text("dl_state", "Downloading ${s.update_check.asset_name}…", sk.mono_tiny) }
+                    else if s.update_busy == 3u64 { v.text("dl_state", "Verifying checksum, mount, bundle and signature…", sk.mono_tiny) }
+                }
+            }
+        }
+        if s.update_verify.ok {
+            let hb = v.style(ui.Style {
+                border_w: 1.0, border: .Some(p.sage), radius: 10.0, pad: ui.Insets.all(11.0), bg: .Some(p.bg2),
+            })
+            v.col("up_ready", ui.Box { style: hb, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("rv", "Ready to install ${s.update_verify.version}".clone(), st(mut v, 12.0, ui.FACE_SEMIBOLD, p.ink))
+                v.text("rvd", ellip("checksum matches · dev.curfew.app ${s.update_verify.version} · ${s.update_verify.signature}", chars), sk.mono_tiny)
+                v.text("rvs", ellip("sha256 ${short_sha(s.update_verify.sha256.clone())} · staged ${s.update_verify.staged_path}", chars), sk.mono_tiny)
+                v.row("rvb", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    btn(mut v, "install_rel", p, "Install & relaunch…", true, s.update_busy == 4u64 || s.update_busy == 0u64, msg0(.SettingsInstallAsk))
+                    v.text("rvn", "opens the exact preview and asks for confirmation", sk.mono_tiny)
+                }
+            }
+        }
+        if s.update_note.len() > 0u64 {
+            v.text("up_note", ellip(s.update_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, if s.update_fail != "" { p.rust } else { p.muted }))
+        }
+        if s.update_fail.len() > 0u64 {
+            set_line(mut v, p, "up_fail", s.update_fail.clone(), p.rust, chars)
+        }
+    }
+    v.spacer("g4", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- Protection
+    v.col("protection", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        set_title_row(mut v, p, "PROTECTION", "Extra protected paths are treated as Keep: never swept, quarantined or uninstalled. Absolute paths only; no .., no system or store paths.")
+        if s.settings.protection.extra_paths.len() == 0u64 {
+            v.text("nopaths", "No extra protected paths.", sk.small_muted)
+        } else {
+            for i in 0..s.settings.protection.extra_paths.len() {
+                let pp = s.settings.protection.extra_paths[i].clone()
+                let pr = v.style(ui.Style {
+                    bg: .Some(p.bg2), border_w: 1.0, border: .Some(p.line_soft), radius: 8.0,
+                    pad: ui.Insets.xy(10.0, 7.0),
+                })
+                v.row("prot${i}", ui.Box { style: pr, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.text("p", ellip(pp.clone(), chars), st(mut v, 11.0, ui.FACE_MONO, p.ink2))
+                    v.space()
+                    chip(mut v, "chip", 10.0, p, "Keep · user-protected", p.sage)
+                    btn(mut v, "rm", p, "Remove", false, true, msg(.SettingsProtectRemove, i))
+                }
+            }
+        }
+        v.row("prot_add", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            set_field(mut v, p, sk, "prot_field", s.protect_input.clone(), "/absolute/path to protect", s.settings_focus == 4u64, field_w, true, msg(.SettingsFocus, 4u64))
+            btn(mut v, "prot_btn", p, "Add path", true, true, msg0(.SettingsProtectAdd))
+        }
+        if s.protect_note.len() > 0u64 {
+            v.text("prot_note", ellip(s.protect_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, if s.protect_note.starts_with("Not added".clone()) { p.amber } else { p.sage }))
+        }
+        set_line(mut v, p, "prot_builtin", "Built-in protections: ~/.hermes, Curfew store, /System, /usr, app bundles, .git, current session cwd, live write-held paths, remote-access config. Changing this list invalidates an open Sweep preview.", p.muted, chars)
+    }
+    v.spacer("g5", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+
+    // ---- About
+    let store_dir = settings_store_dir(s)
+    v.col("about", ui.Box { style: cst, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        set_title_row(mut v, p, "ABOUT", "")
+        v.text("av", ellip("Version ${s.cur_version}${if s.cur_build != "" { " (build ${s.cur_build})" } else { "" }} · ad-hoc signed, not notarized", chars), sk.mono_small)
+        v.text("ast", ellip("Store ${store_dir}", chars), sk.mono_tiny)
+        v.text("acfg", ellip("Config ${curfew.settings.settings_path(store_dir.clone())} (schema v${s.settings.version}, mode 0600, no secrets)", chars), sk.mono_tiny)
+        v.text("aupd", ellip("Updates ${curfew.updates.updates_dir(store_dir.clone())} (update-log.jsonl, staged/, previous/)", chars), sk.mono_tiny)
+        for i in 0..s.settings_notes.len() {
+            v.text("note${i}", ellip("settings note: ${s.settings_notes[i]}", chars), st(mut v, 10.5, ui.FACE_REGULAR, p.amber))
+        }
+        if s.settings_save_note.len() > 0u64 {
+            v.text("save_note", ellip(s.settings_save_note.clone(), chars), st(mut v, 10.5, ui.FACE_REGULAR, p.sage))
+        }
+        v.row("about_btns", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            btn(mut v, "about_gh", p, "GitHub release page", false, true, msg0(.SettingsOpenRelease))
+            btn(mut v, "about_rst", p, "Reset settings to defaults", true, true, msg0(.SettingsReset))
+            v.text("about_keep", "keeps the Keychain API key unless cleared separately", sk.mono_tiny)
+        }
+        set_line(mut v, p, "about_lic", "Curfew is released under the MITNC-1.0 license (MIT + NO CLAUDE; source-available, not OSI-approved); see LICENSE at the repository root.", p.muted, chars)
+    }
+}
+
+fn appearance_card(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    let _ = sk
+    set_title_row(mut v, p, "APPEARANCE", "Saved on this Mac; the topbar toggle updates the default for the next launch.")
+    v.row("a_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        set_lbl(mut v, p, "Default theme", "Night is the dark graphite theme.")
+        v.space()
+        btn(mut v, "th_night", p, "Night", !s.paper, true, msg(.SettingsSetTheme, 0u64))
+        btn(mut v, "th_paper", p, "Paper", s.paper, true, msg(.SettingsSetTheme, 1u64))
+    }
+}
+
+fn refresh_card(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    set_title_row(mut v, p, "BACKGROUND REFRESH", "Pauses on Sweep, Disk and any open preview or modal. Rescan always works.")
+    v.row("r_auto", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        set_lbl(mut v, p, "Auto refresh", "")
+        v.space()
+        set_toggle(mut v, p, sk, "auto_ref", s.settings.refresh.auto, msg0(.SettingsToggleAuto))
+    }
+    v.row("r_int", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        set_lbl(mut v, p, "Base interval", "Seconds between scans (15–300); backoff stays 30→120 s")
+        v.space()
+        btn(mut v, "int_dn", p, "−15", false, true, msg0(.SettingsIntervalDown))
+        v.text("int_v", "${s.refresh_interval_secs} s", st(mut v, 12.0, ui.FACE_MONO, p.ink))
+        btn(mut v, "int_up", p, "+15", false, true, msg0(.SettingsIntervalUp))
+    }
+}
+
+// ---------------------------------------------------------------- update modal overlay
+
+pub fn update_modal_overlay(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins) {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), pad: ui.Insets.zero() })
+    v.stack("update_modal", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, msg0(.SettingsUpdateClose))
+        let bd_st = v.style(ui.Style { bg: .Some(p.scrim), pad: ui.Insets.zero() })
+        v.rect("ubd", ui.Box { style: bd_st, w: .Fill, h: .Fill })
+        v.on_click(msg0(.SettingsUpdateClose))
+        v.col("ucenter", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("utop", .Fixed { pt: 0.0 }, .Fill)
+            v.row("umid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.spacer("ul", .Fill, .Fixed { pt: 0.0 })
+                let box_st = v.style(ui.Style {
+                    overlay: true, blocks_input: true, bg: .Some(p.panel), border_w: 1.0,
+                    border: .Some(p.line), radius: 14.0, pad: ui.Insets.all(16.0),
+                })
+                let ck = s.update_check.clone()
+                let pv = s.update_preview.clone()
+                let busy = s.update_busy
+                let failed = s.update_fail != "" || busy == 7u64
+                let check_failed = ck.error != "" && !ck.available
+                v.col("ubox", ui.Box { style: box_st, w: .Fixed(620.0), h: .Hug, gap: 6.0 }) { mut v =>
+                    if failed {
+                        v.text("ut", if check_failed { "Update check failed" } else { "Update failed" }.clone(), st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        let msg_fail = if s.update_fail != "" { s.update_fail.clone() } else { curfew.updates.check_headline(ck.clone()) }
+                        for l in wrap_lines(msg_fail.clone(), 86u64) { v.text("uf", l.clone(), sk.small_ink2) }
+                        v.text("uf2", "The installed app was left untouched unless a swap was confirmed; the update log records every result.", sk.tiny_muted)
+                        v.row("ufoot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_close", p, "Close", false, true, msg0(.SettingsUpdateClose))
+                            btn(mut v, "ub_retry", p, "Try again", true, true, msg0(.SettingsCheckNow))
+                        }
+                    } else if busy == 2u64 || busy == 3u64 {
+                        let phase = if busy == 2u64 { "Downloading update ${ck.version}" } else { "Verifying ${ck.version}" }.clone()
+                        v.text("ut", phase, st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        let step = if busy == 2u64 {
+                            "${ck.asset_name} and ${ck.sha_name} → ~/Library/Application Support/Curfew/v2/updates/${ck.version}/ (bounded download)"
+                        } else {
+                            "shasum -a 256 · hdiutil read-only mount · bundle id/version · codesign --verify --deep --strict"
+                        }.clone()
+                        v.text("us", step, sk.small_muted)
+                        v.row("ufoot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_wait", p, if busy == 2u64 { "Downloading…" } else { "Verifying…" }, false, false, msg0(.SettingsUpdateClose))
+                        }
+                    } else if busy == 5u64 {
+                        v.text("ut", "Installing ${pv.target_version}".clone(), st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("us", "Backing up ${pv.current_version} → swapping the bundle at ${pv.app_path} → opening the new version", sk.small_muted)
+                        v.text("us2", "Previous app will be restored if the swap fails. The current window closes after the new version opens.", st(mut v, 11.0, ui.FACE_REGULAR, p.amber))
+                        v.row("ufoot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_wait2", p, "Installing…", false, false, msg0(.SettingsUpdateClose))
+                        }
+                    } else if busy == 6u64 {
+                        v.text("ut", "Installed ${pv.target_version}".clone(), st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("us", "The new version was verified (dev.curfew.app ${pv.target_version}) and opened. Logged to updates/update-log.jsonl.", sk.small_muted)
+                        v.row("ufoot2", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_close2", p, "Close", true, true, msg0(.SettingsUpdateClose))
+                        }
+                    } else if busy == 4u64 && pv.ok {
+                        v.text("ut", "Ready to install ${pv.target_version}".clone(), st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("us", "Checksum matches · dev.curfew.app ${pv.target_version} · ${curfew.updates.SIGNATURE_LABEL}", sk.small_muted)
+                        kv_row(mut v, "pvc1", p, "Current", "${pv.current_version}${if pv.current_build != "" { " · build ${pv.current_build}" } else { "" }}", 86u64)
+                        kv_row(mut v, "pvc2", p, "Target", "${pv.target_version}${if pv.target_build != "" { " · build ${pv.target_build}" } else { "" }}", 86u64)
+                        kv_row(mut v, "pvc3", p, "Bundle", pv.bundle_id.clone(), 86u64)
+                        kv_row(mut v, "pvc4", p, "Path", pv.app_path.clone(), 86u64)
+                        kv_row(mut v, "pvc5", p, "SHA-256", short_sha(pv.sha256.clone()), 86u64)
+                        kv_row(mut v, "pvc6", p, "Source", pv.source.clone(), 86u64)
+                        kv_row(mut v, "pvc7", p, "Backup", pv.backup_path.clone(), 86u64)
+                        v.text("us3", "${pv.restores}. The current window closes after the new version opens.", st(mut v, 11.0, ui.FACE_REGULAR, p.amber))
+                        v.row("ufoot3", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_cancel", p, "Cancel", false, true, msg0(.SettingsUpdateClose))
+                            btn(mut v, "ub_install", p, "Install & relaunch", true, pv.ok && !s.qa_mode && !s.fixture, msg0(.SettingsInstallConfirm))
+                        }
+                        if s.qa_mode || s.fixture {
+                            v.text("uqa", "QA fixture: install is disabled in fixture mode (no app is replaced).", sk.tiny_muted)
+                        }
+                    } else {
+                        // Update available (explicit Download & verify / Not now)
+                        v.text("ut", "Update available", st(mut v, 14.0, ui.FACE_SEMIBOLD, p.ink))
+                        v.text("us", "GitHub · adelvillar1/curfew · you have ${s.cur_version} · release ${ck.version}", sk.small_muted)
+                        kv_row(mut v, "ua1", p, "Asset", curfew.updates.asset_label(ck.clone()), 86u64)
+                        kv_row(mut v, "ua2", p, "Checksum", "${ck.sha_name} · verified after download", 86u64)
+                        kv_row(mut v, "ua3", p, "Signature", curfew.updates.SIGNATURE_LABEL.clone(), 86u64)
+                        for l in wrap_lines("Release notes: ${ck.notes}", 86u64) { v.text("ua_n", l.clone(), sk.tiny_muted) }
+                        v.text("ua_n2", "Release notes are scheme-less and bounded; nothing installs silently.", sk.tiny_muted)
+                        v.row("ufoot4", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            btn(mut v, "ub_notnow", p, "Not now", false, true, msg0(.SettingsUpdateClose))
+                            btn(mut v, "ub_dl", p, "Download & verify", true, true, msg0(.SettingsDownloadVerify))
+                        }
+                    }
+                }
+                v.spacer("ur", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("ubot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    })
+}

@@ -1,7 +1,8 @@
 /// KI-18: the ⌘K palette text filter — pure model helpers (typing, UTF-8 backspace,
-/// case-insensitive match, shortcut keys, no-match, first match) plus the 10-row list the
+/// case-insensitive match, shortcut keys, no-match, first match) plus the 11-row list the
 /// app renders (curfew.model.palette_names/palette_kbds are the app's single source:
-/// Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep · preview).
+/// Overview, Processes, Memory, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep · preview,
+/// Settings).
 namespace curfew.tests
 
 fn typed(q: str, s: str) -> str {
@@ -10,11 +11,11 @@ fn typed(q: str, s: str) -> str {
     out
 }
 
-test "palette: an empty query matches all 10 destinations in order" {
+test "palette: an empty query matches all 11 destinations in order" {
     let names = curfew.model.palette_names()
     let kbds = curfew.model.palette_kbds()
-    assert names.len() == 10u64
-    assert kbds.len() == 10u64
+    assert names.len() == 11u64
+    assert kbds.len() == 11u64
     assert names[0] == "Overview"
     assert names[1] == "Processes"
     assert names[2] == "Memory"
@@ -25,10 +26,12 @@ test "palette: an empty query matches all 10 destinations in order" {
     assert names[7] == "MCP"
     assert names[8] == "Apps"
     assert names[9] == "Sweep · preview"
+    assert names[10] == "Settings"
     assert kbds[0] == "⌘1" && kbds[2] == "⌘3" && kbds[5] == "⌘6" && kbds[6] == "⌘7" && kbds[7] == "⌘8" && kbds[8] == "⌘9" && kbds[9] == "⌘0"
+    assert kbds[10] == "⌘,"
     let hits = curfew.model.palette_filter("".clone(), names.clone(), kbds.clone())
-    assert hits.len() == 10u64
-    assert hits[0] == 0u64 && hits[9] == 9u64
+    assert hits.len() == 11u64
+    assert hits[0] == 0u64 && hits[9] == 9u64 && hits[10] == 10u64
     // Default behavior is unchanged: with no query Enter picks the first row (Overview).
     let first = curfew.model.palette_first("".clone(), names, kbds)
     assert first is .Some { value: 0u64 }
@@ -42,7 +45,7 @@ test "palette: filter is case-insensitive substring of the destination name" {
     let b = curfew.model.palette_filter("PROC".clone(), names.clone(), kbds.clone())
     assert b.len() == 1u64 && b[0] == 1u64
     let c = curfew.model.palette_filter("se".clone(), names.clone(), kbds.clone())
-    assert c.len() == 2u64 && c[0] == 1u64 && c[1] == 5u64   // Processes, Sessions
+    assert c.len() == 3u64 && c[0] == 1u64 && c[1] == 5u64 && c[2] == 10u64   // Processes, Sessions, Settings
     let mem = curfew.model.palette_filter("mem".clone(), names.clone(), kbds.clone())
     assert mem.len() == 1u64 && mem[0] == 2u64                // Memory is 3rd
     let port = curfew.model.palette_filter("port".clone(), names.clone(), kbds.clone())
@@ -53,6 +56,17 @@ test "palette: filter is case-insensitive substring of the destination name" {
     assert d.len() == 1u64 && d[0] == 8u64
     let e = curfew.model.palette_filter("over".clone(), names.clone(), kbds.clone())
     assert e.len() == 1u64 && e[0] == 0u64
+}
+
+test "palette: Settings is reachable by name and by ⌘," {
+    let names = curfew.model.palette_names()
+    let kbds = curfew.model.palette_kbds()
+    let set = curfew.model.palette_filter("set".clone(), names.clone(), kbds.clone())
+    assert set.len() == 1u64 && set[0] == 10u64
+    let kbd = curfew.model.palette_filter("⌘,".clone(), names.clone(), kbds.clone())
+    assert kbd.len() == 1u64 && kbd[0] == 10u64
+    let first_settings = curfew.model.palette_first("sett".clone(), names, kbds)
+    assert first_settings is .Some { value: 10u64 }
 }
 
 test "palette: Startup and MCP are reachable by name and shortcut key" {

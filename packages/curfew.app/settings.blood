@@ -19,9 +19,14 @@ pub fn settings_store_dir(s: State) -> str {
 /// App keyring: the fake in-memory keyring in fixture/QA mode or with
 /// `CURFEW_QA_KEYRING=fake`; the real macOS Keychain otherwise.
 pub fn settings_keyring_for(s: State) -> curfew.settings.Keyring needs { std.sys.Env } {
-    if s.qa_mode || s.fixture { return curfew.settings.keyring_fake() }
-    if std.sys.Env.var_non_empty("CURFEW_QA_KEYRING".clone()) is .Some(v) {
+    let qa = std.sys.Env.var_non_empty("CURFEW_QA_KEYRING".clone())
+    if s.qa_mode || s.fixture {
+        if qa is .Some(v) { if v == "saved".clone() { return curfew.settings.keyring_fake_seeded("fixture-key-not-real".clone()) } }
+        return curfew.settings.keyring_fake()
+    }
+    if qa is .Some(v) {
         if v == "fake".clone() { return curfew.settings.keyring_fake() }
+        if v == "saved".clone() { return curfew.settings.keyring_fake_seeded("fixture-key-not-real".clone()) }
     }
     curfew.settings.keyring_real()
 }
@@ -342,4 +347,32 @@ pub fn do_settings_ops(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
             s.adv_cache_note = "Could not clear the advisor cache".clone()
         }
     }
+}
+
+// ---------------------------------------------------------------- field typing messages
+
+/// Message for one typed printable scalar routed to the focused Settings field
+/// (1 API key, 2 provider URL, 3 model, 4 protected path). Zero focus ignores.
+pub fn settings_type_msg(focus: u64, ch: u32) -> Msg {
+    if focus == 1u64 { return Msg { kind: .SettingsKeyType, a: ch.to_u64(), b: 0u64 } }
+    if focus == 2u64 { return Msg { kind: .SettingsUrlType, a: ch.to_u64(), b: 0u64 } }
+    if focus == 3u64 { return Msg { kind: .SettingsModelType, a: ch.to_u64(), b: 0u64 } }
+    if focus == 4u64 { return Msg { kind: .SettingsProtectType, a: ch.to_u64(), b: 0u64 } }
+    Msg { kind: .Tick, a: 0u64, b: 0u64 }
+}
+
+pub fn settings_backspace_msg(focus: u64) -> Msg {
+    if focus == 1u64 { return Msg { kind: .SettingsKeyBackspace, a: 0u64, b: 0u64 } }
+    if focus == 2u64 { return Msg { kind: .SettingsUrlBackspace, a: 0u64, b: 0u64 } }
+    if focus == 3u64 { return Msg { kind: .SettingsModelBackspace, a: 0u64, b: 0u64 } }
+    if focus == 4u64 { return Msg { kind: .SettingsProtectBackspace, a: 0u64, b: 0u64 } }
+    Msg { kind: .Tick, a: 0u64, b: 0u64 }
+}
+
+/// Masked display for the key field: a fixed 12-dot mask (never the length or
+/// the key); the typed text is shown only while `reveal` is on.
+pub fn settings_key_display(input: str, reveal: bool) -> str {
+    if input.len() == 0u64 { return "".clone() }
+    if reveal { return input.clone() }
+    "••••••••••••".clone()
 }
