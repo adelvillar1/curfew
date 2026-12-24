@@ -132,8 +132,8 @@ Inline sizes: Sweep selected-total 30 semibold; stat columns 24 medium; buttons 
 
 **Shell row:** rail `Fixed(214 px)` + main `Fill`.
 
-**Rail** (`draw_rail`), padding left 12 / top 18 / right 12 / bottom 14, background `bg-2`:
-1. Brand row: canvas crescent logo 26×26 (accent crescent + ink dot) + `CURFEW` / `residue watch`.
+**Rail** (`draw_rail`), padding left 12 / top 32 / right 12 / bottom 14, background `bg-2`. The 32 pt top padding puts the brand row below the stock macOS traffic lights (dots occupy y 9–22.5 pt in the 2× captures; measured clear gap 12 pt, KI-125 fixed 2026-12-24):
+1. Brand row: canvas crescent logo 26×26 (accent crescent + ink dot) + `CURFEW` / `control your unruly mac` (10.5 regular muted, single line).
 2. 20 pt gap; nav list (gap 2), each row radius 8, padding 10×8, active `panel-2`, hover `panel`:
    - `Overview` — no count
    - `Processes` — process item count
