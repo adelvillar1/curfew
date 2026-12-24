@@ -1,27 +1,31 @@
 # Curfew v2 — Technical Documentation
 
 Curfew v2 is a macOS user-level "agent residue" observatory and limited cleaner written in
-[Blood](https://github.com/anomalyco/blood) 0.0.19. It scans processes, listening ports,
-launchd jobs, disk residue, project worktrees, agent session stores, a rolling witness
-ledger and installed apps; shows verdicts whose rules live entirely in code; and can
-sweep (reap / reclaim / quarantine / uninstall) or restore what was quarantined, under an
-append-only journal.
+[Blood](https://github.com/anomalyco/blood) 0.0.19. It scans processes and their memory,
+listening ports, launchd jobs, disk residue, project worktrees, agent session stores, a
+rolling witness ledger and installed apps; shows verdicts and memory flags whose rules live
+entirely in code; can sweep (reap / reclaim / quarantine / uninstall) or restore what was
+quarantined under an append-only journal; can gracefully restart a running app or a user
+launchd service after a preview; and can, on explicit request only, ask the owner's
+configured model for advisory "better-citizen" alternative apps from a redacted payload.
 
 Nothing in this document is projected behaviour: every statement is read from the tree at
-`b1dbb22` (Curfew 2.0.0 + N5a) or from the Evidence recorded in
-`docs/plans/2026-12-22-curfew-rewrite.md` (M0–M5b2a) and
-`docs/plans/2026-12-23-startup-mcp-visibility.md` (N0–N4, N5a). Where a number is
-host-dependent (timings, permission-denied counts, startup/MCP item counts) it is labelled
-as measured on the owner's Mac.
+`565b4e0` (Curfew 2.0.0 + N5a + memory relief M5a) or from the Evidence recorded in
+`docs/plans/2026-12-22-curfew-rewrite.md` (M0–M5b2a),
+`docs/plans/2026-12-23-startup-mcp-visibility.md` (N0–N4, N5a) and
+`docs/plans/2026-12-23-memory-relief.md` (M0–M4) / the M5 section of that plan. Where a
+number is host-dependent (timings, permission-denied counts, startup/MCP/memory item counts)
+it is labelled as measured on the owner's Mac.
 
 Related documents: `docs/plans/2026-12-22-curfew-rewrite-spec.md` (product/rules/data
 model/architecture/UI spec), `docs/plans/2026-12-22-curfew-rewrite-model-fit.md`
 (model-fit, rules-are-authority decision), `docs/plans/2026-12-22-curfew-rewrite.md`
 (plan + Evidence), `docs/plans/2026-12-23-startup-mcp-visibility.md` (Startup/MCP plan +
-Evidence), `docs/plans/2026-12-23-memory-relief.md` (queued Memory plan — **not built**),
-`docs/features/agent-residue.md` and `docs/features/startup-mcp.md` (feature pages),
-`DESIGN.md` (visual/UX system), `FUNCTIONAL-SPECIFICATIONS.md` (behavior),
-`docs/known-issues.md` (KI ledger), `README.md` (quick start).
+Evidence), `docs/plans/2026-12-23-memory-relief.md` (Memory/restart/advisor plan +
+Evidence), `docs/features/agent-residue.md`, `docs/features/startup-mcp.md` and
+`docs/features/memory-restart-advisor.md` (feature pages), `DESIGN.md` (visual/UX system),
+`FUNCTIONAL-SPECIFICATIONS.md` (behavior), `docs/known-issues.md` (KI ledger),
+`README.md` (quick start).
 
 ## 1. Toolchain and workspace
 
@@ -39,12 +43,14 @@ Evidence), `docs/plans/2026-12-23-memory-relief.md` (queued Memory plan — **no
 | Package | Deps | FFI symbols |
 | --- | --- | --- |
 | `curfew.model` | none (pure: no I/O, no network) | — |
-| `curfew.witness` | none | — |
-| `curfew.scan` | `curfew.model`, `curfew.witness` | `getattrlistbulk` |
-| `curfew.exec` | `curfew.model` | — |
-| `curfew.cli` | `curfew.model`, `curfew.scan`, `curfew.exec`, `curfew.witness` | `getattrlistbulk` |
-| `curfew.app` | `curfew.model`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `ui`, `ui.app`, `ui.tokens` (✓ Blood) | `getattrlistbulk`, `chdir` |
-| `tests` (`curfew.tests`) | `curfew.model`, `curfew.cli`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `verify` (✓ Blood `pkg/verify`) | `getcwd` |
+| `curfew.memory` | `curfew.model` (pure: memory facts, thresholds, flags, doc, view derivations) | — |
+| `curfew.advise` | `curfew.model`, `curfew.memory` (advisor payload/parse/cache/view; the provider client spawns a bounded `/usr/bin/python3` child) | — |
+| `curfew.witness` | `curfew.model`, `curfew.memory` | — |
+| `curfew.scan` | `curfew.model`, `curfew.memory`, `curfew.witness` | `getattrlistbulk` |
+| `curfew.exec` | `curfew.model`, `curfew.scan`, `curfew.memory` | — |
+| `curfew.cli` | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness` | `getattrlistbulk` |
+| `curfew.app` | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `ui`, `ui.app`, `ui.tokens` (✓ Blood) | `getattrlistbulk`, `chdir` |
+| `tests` (`curfew.tests`) | `curfew.model`, `curfew.memory`, `curfew.advise`, `curfew.cli`, `curfew.scan`, `curfew.exec`, `curfew.witness`, `verify` (✓ Blood `pkg/verify`) | `getcwd` |
 
 - **No third-party C.** The only C ABI surfaces are macOS libc symbols declared through
   Blood FFI: `getattrlistbulk(2)` (bulk directory walker, `packages/curfew.scan/bulk.blood`)
@@ -95,7 +101,24 @@ packages/
     mcp.blood            McpDoc/McpServerEntry/McpHarnessUse/McpCapture, config entry model,
                          canonical grouping, match, attribution, status precedence, mcp_doc,
                          mcp_view_indices, parse_mcp_filter, mcp_exit_code, mcp_redact_arg
-    palette.blood        9-item nav order + ⌘K entries (Startup, MCP included)
+    palette.blood        10-item nav order + ⌘K entries (Memory, Startup, MCP included)
+  curfew.memory/         pure memory facts + rules (no I/O, no process, no network, no model)
+    memory.blood         thresholds as constants (pressure red/amber/green, app candidate/watch,
+                         growing, proc high/watch, service high), mem_pressure, mem_free_pct,
+                         mem_growing, mem_app_flags/mem_proc_flags/mem_service_flags, bundle-root
+                         /proc→app mapping, per-app aggregation, memory_doc, memory_exit_code
+    parse.blood          pure parsers for the system/ps/launchctl fixture text
+    view.blood           pure Memory view derivations (pressure words, metrics, atlas segments,
+                         state chips, flags text, restart-path metadata, history phase, trend)
+  curfew.advise/         on-demand AI alternatives advisor (pure logic + bounded client)
+    advisor.blood        payload, user content, chat body, strict reply parse (1–4, caps,
+                         control chars, installed/system tagging), cache key/eval, QA fixture
+                         docs, view strings, exit code, app lookup
+    client.blood         dotenv key parse, cfg from env, bounded `/usr/bin/python3` HTTP child,
+                         advise_run (cache → one attempt → parse → cache write; errors never
+                         write), fixture doc loader
+    host.blood           local `uname -m`-style arch, macOS major version, installed-app scan
+                         (names + bundle ids + system flag only; no path, no version, no date)
   curfew.scan/           read-only collectors + why/witness bridge
     exec.blood           absolute-path tool runner, run_tools_batch, clock helpers, num parsers
     parse.blood          pure parsers (ps, lsof, launchctl list/print, sysctl boottime, mdls,
@@ -123,6 +146,12 @@ packages/
     mcp_edit.blood       format adapters (read-only parse helpers): Hermes YAML, Codex TOML,
                          OpenCode/Claude/omp/ZCode JSON entry removal + validation; DSH has
                          no adapter
+    memory.blood         memory collector: one /bin/ps RSS snapshot + hw.memsize/hw.pagesize +
+                         vm.swapusage + `memory_pressure -Q` (vm_stat proxy fallback) + vm_stat
+                         + launchctl list; pure parsers, assemble_memory, live `collect_memory`
+                         and deterministic `collect_memory_fixture`; bounded absolute tools
+    mem_history.blood    read_memory_history_dir (witness day files, 24 h window, `kind` filter)
+                         + read_memory_history_selection (QA fixture whitelist, no traversal)
   curfew.exec/           plan -> journal -> act -> verify -> outcome, restore
     plan.blood           PlanEntry/Plan, default selection, explicit --id/--app planning
     journal.blood        journal.jsonl store paths, load/append/unresolved/balanced
@@ -133,6 +162,13 @@ packages/
     driver.blood         enrich_plan, summarize, human descriptions
     storeview.blood      quarantine listing for the Restore UI
     util.blood
+    restart.blood          RestartActionDoc, restart_plan/restart_apply (app + user service),
+                           guard matrix (self/ancestor/system/Apple/Hermes/app-managed/domain),
+                           graceful quit → poll 8 s → reopen → poll 10 s, launchctl kickstart
+                           -k → poll 8 s, journal intent/outcome under restart:* ids, no
+                           SIGKILL anywhere, restart_action_exit_code, restart_app_ui_block /
+                           restart_service_ui_block (UI guard), RestartTools/LiveRestartTools
+                           + restart_fixture_snap (QA fixture snapshot, no tool)
     startup_actions.blood  StartupActionDoc, startup_plan/startup_apply, startup_restore_plan/
                            apply, startup_preview_from_item (pure N4 fixture preview), guard
                            matrix, launchctl/osascript runners (StartupTools), journal
@@ -146,45 +182,69 @@ packages/
     types.blood          WProc/WSample/WRoot/WSeen/WLedger/WEvent/WStatus, caps/retention
     parse.blood          sample parsers / state parsers for sampler
     ledger.blood         pure ledger state machine (step, events, status, trim)
-    sampler.blood        one read-only tick, JSONL append, ledger write, prune, run_loop
+    mem.blood            bounded witness memory sampler: sysctl/memory_pressure/vm_stat (only
+                         when memory_pressure fails)/ps via `mem_run_tool`/`mem_run_batch`
+                         (2–3 s bounds), `mem_ps_parse`, `mem_capture_from_text`, one
+                         `kind:"memory"` record (top 12 apps / top 12 procs, `capture_ms`)
+    sampler.blood        one read-only tick, JSONL append (ancestry line, then the memory
+                         record in the same day file under the same cap/prune), ledger
+                         write, prune, run_loop
   curfew.cli/            CLI + JSON contract
     main.blood           arg parsing, verb dispatch, scan/sweep/restore/why/all/witness,
-                         startup/mcp dispatch, __walk, --help/-h (usage, exit 0)
+                         startup/mcp dispatch, memory/restart/advise dispatch, __walk,
+                         --help/-h (usage, exit 0)
     why.blood            why text/JSON renderers (sanitized)
     all.blood            all text renderers (sanitized)
     apps.blood           `curfew apps` table renderer (fmt_bytes, render_apps)
+    memory.blood         `curfew memory` table renderer (render_memory: pressure/swap/vm/apps/
+                         processes/services/history/totals/errors/notes)
+    restart.blood        `curfew restart app|service` renderer (render_restart_action: plan,
+                         commands, reversible: no, warnings/notes, old/new pids, journal)
+    advise.blood         `curfew advise <app>` renderer (render_advise, advise_sent_line;
+                         advisory label, provenance, sent facts, never a key/URL/install)
     startup.blood        startup inventory renderer (render_startup) + startup action doc
                          renderer (render_startup_action)
     mcp.blood            mcp inventory renderer (render_mcp) — read-only, no actions
     mcp_actions.blood    mcp uninstall/restore doc renderer (render_mcp_action, numbered plan
                          steps, no shell block)
     fixtures.blood       --fixtures loader
-  curfew.app/            native pkg/ui app (9 views, detail inspectors, previews)
+  curfew.app/            native pkg/ui app (10 views, detail inspectors, previews)
     tokens.blood         Pal/pal(paper) night+paper, numer()/plural(), fmt_* helpers
     prep.blood           digest, buckets, copy helpers, witness_rail_sub
     widgets.blood        chips, buttons, checkbox, treemap/tile_at (short-tile verdict fold),
                          dot, btn, hairline, canvas tree
-    state.blood          State, update, Startup/MCP modal state + plan requests, QA flags
-    draw.blood           shell/rail (9 nav)/topbar/banners/palette/uninstall/restore overlays
+    state.blood          State, update, Startup/MCP modal state + plan requests, restart modal
+                         state (open_restart_ask, do_restart_plan/apply), Memory selection
+                         (selected_mem_app/proc), advice state, QA flags
+    draw.blood           shell/rail (10 nav, Memory 3rd)/topbar/banners/palette {10 entries +
+                         text filter}/uninstall/restore overlays
     views.blood          Overview, Processes, Ports
     views2.blood         Disk, Sessions, Apps, Sweep
     views3.blood         Startup, MCP views + inspectors, info_box, startup_state_cell
-    modals.blood         Startup action modal + MCP uninstall modal (plan/refusal, scrolling
-                         body with pinned footer, row-estimate scroll hint)
-    load.blood           QA fixture loaders (fixtures/startup, fixtures/mcp, QA MCP home),
-                         Startup/MCP plan requests and apply calls
+    views4.blood         Memory view: pressure state, 4 metric cards, memory atlas, history
+                         panel, top apps, selected-app inspector, restart affordance, the AI
+                         alternatives card (`advice_card`), top processes with Restart column
+    modals.blood         Startup action modal + MCP uninstall modal + restart preview/refusal/
+                         outcome modal (plan, protected state with Close only, scrolling body
+                         with pinned footer, row-estimate scroll hint)
+    load.blood           QA fixture loaders (fixtures/startup, fixtures/mcp, QA MCP home,
+                         fixtures/memory + history case, restart fixture snapshot, advice
+                         fixture/QA doc), Startup/MCP plan requests and apply calls,
+                         load_memory, do_restart_plan/apply, advice requests
     main.blood
 scripts/
   package-app.sh         build + assemble + ad-hoc sign + --install
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (51,151 B)
   make-icon.py           reproducible icon generator
-tests/                   22 *.blood files (19 test modules + all_tests.blood, helpers.blood,
-                         package.blood), 189 tests total (rules, disk, apps, collector, exec,
-                         mcp, mcp_exec, startup, startup_exec, startup_mcp_view, palette,
+tests/                   28 files: 24 *_tests.blood modules + helpers.blood, package.blood,
+                         advice_cli_e2e.py, cli_failure_e2e.py; 242 tests total (rules, disk,
+                         apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
+                         startup_mcp_view, memory, memory_view, restart, advice, palette,
                          action_golden, property, lifecycle, why, all, sanitize, witness,
-                         golden) + cli_failure_e2e.py
-fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, action docs)
+                         golden)
+fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, memory,
+                         memory_history, advice, restart app/service/refused, action docs)
 docs/                    plans/, features/, known-issues.md
 spike/                   M0 probes (reference only, own workspace)
 ```
@@ -561,6 +621,68 @@ line `incomplete reason: <collector>: ...`; the CLI exit code becomes 1.
   printed or serialized into the doc/journal; a test greps doc JSON, plan JSON, journal text,
   `mcp.json` and rendered text for the synthetic secrets (0 matches).
 
+### 5.3 Restart app / service (`curfew.exec/restart.blood`, M3)
+
+- **Doc:** `RestartActionDoc` (see §7.1) from `restart_plan` (dry-run; guards + the live
+  snapshot, no command, no journal write) or `restart_apply` (guards → journal `intent` →
+  act → verify → journal `outcome`). `Kind` is `app` or `service`; `QID` is always `""` and
+  `Reversible`/`ReversibleBy` always false — a restart is not restorable and has no restore
+  entry.
+- **Targets:** `restart app <bundle-id | name | bundle path>` resolves to exactly one running
+  app (name ambiguity → `refused:multiple-matches`, never a guess); `restart service <label>`
+  resolves to a running job in `gui/<uid>/<label>`. A metadata-less bundle (KI-99) refuses
+  `refused:no-bundle-id`; a standalone process has no target kind at all.
+- **App act + verify:** `/usr/bin/osascript -e 'tell application id "<bundle>" to quit'` →
+  poll every 250 ms up to **8 s** (`RST_QUIT_WAIT_SECS`) for every old PID to leave the table
+  → `/usr/bin/open -a "<bundle path>"` → poll up to **10 s** (`RST_OPEN_WAIT_SECS`) for a PID
+  under the bundle that is not in the old set → best-effort RSS sample 3 s after reopen
+  (`RST_RSS_SAMPLE_MS`). Any old PID still alive → `refused:still-running`, app left running;
+  Apple Events/TCC denial → `refused:apple-event-denied`; quit/open failures →
+  `failed:quit(exit N)` / `failed:open(exit N)`; no new PID → `failed:no-new-pid` (never
+  claimed as restarted). **There is no `SIGKILL`, `force-kill` or `Process.kill` in this
+  layer** (asserted by a source-safety test).
+- **Service act + verify:** `/bin/launchctl kickstart -k gui/<uid>/<label>` → poll up to
+  **8 s** (`RST_KICK_WAIT_SECS`) for a new PID (or the job loaded with no running PID →
+  `restarted:service-idle`, recorded loaded-not-running); a no-op → `refused:still-running`;
+  denial → `refused:permission-denied`; other failure → `failed:kickstart(exit N)`. No
+  `sudo`, no `/Library/LaunchDaemons`, no `bootstrap`/`bootout`.
+- **Guards (before any command):** `refused:root-not-allowed` (caller uid 0 or a target pid
+  owned by root), `refused:invalid-target`, `refused:invalid-bundle-id`,
+  `refused:no-bundle-id`, `refused:valid-label`/`refused:invalid-label`,
+  `refused:snapshot-unavailable`, `refused:not-found`, `refused:multiple-matches`,
+  `refused:bundle-missing` (live only), `refused:protected-curfew-self` (Curfew,
+  `dev.curfew.app`, this process/bundle), `refused:protected-ancestor` (any target pid in
+  Curfew's ancestor chain), `refused:protected-system` (`/System/Applications`,
+  `/System/Library`), `refused:protected-apple` (`com.apple.*` and Finder, Dock,
+  WindowServer, SystemUIServer, Control Center, Notification Center, loginwindow),
+  `refused:protected-hermes` (service labels `ai.hermes.*` / `com.nousresearch.hermes*`),
+  `refused:app-managed` (`application.*` labels, or a launchd pid inside an app bundle),
+  `refused:not-running`, `refused:identity-mismatch`, `refused:not-user-domain`. Hermes Agent
+  as an *app* is allowed only when it is **not** an ancestor, with the explicit warning that
+  quitting ends the Hermes conversations/gateway renderer and that `ai.hermes.gateway` is
+  never restarted; under an agent-launched Curfew it is an ancestor →
+  `refused:protected-ancestor`.
+- **Journal:** `entry_id = restart:app:<bundle>` / `restart:service:<label>`, `action =
+  Restart`, `seq` intent then `seq+1` outcome, `verified` on the outcome, the final doc
+  embedded in the outcome plan. A guard refusal writes no journal line and runs no command; a
+  dry-run writes nothing at all. Unreadable journal → `journal-unreadable` (exit 5).
+- **UI guard vs exec guard:** the Memory view asks `restart_app_ui_block` /
+  `restart_service_ui_block` first; a blocked row renders a disabled button and
+  `No restart — <Word> (restart guard)`, and the preview modal opens in its protected state
+  (`Protected — <reason>`, only `Close`, no Confirm). Exec-level refusals that the UI guard
+  cannot reach are CLI/test-proven only (KI-114).
+- **Runners / fixtures:** `RestartTools` is a provided interface (`run` bounded 5 s,
+  `snap`, `sleep_ms`); tests inject `SimRestartTools` (a file-backed ps/launchctl/apps
+  simulator — no real `osascript`, `open` or `launchctl` is reachable from the suite).
+  `restart_fixture_snap` builds the preview from `<dir>/ps.txt` + `launchctl_list.txt` +
+  `apps.txt` for QA captures (preview only; `do_restart_apply` is unreachable in fixture
+  mode). Live `restart_plan` spawns one `/usr/bin/plutil` per candidate bundle (cap 32 —
+  KI-116).
+- **Real-machine status:** no real user app or service has been restarted. Evidence is the
+  injected simulator suite, **one TempDir dummy Cocoa app** built with `xcrun swiftc` (the
+  plan's `osacompile` applet did not stay resident on this host — KI-113) that opens, quits on
+  the Apple Event and reopens, and read-only live dry-runs.
+
 ## 6. Witness (`curfew.witness`)
 
 A read-only rolling ancestry sampler. One tick runs a `ps` snapshot, `launchctl list`,
@@ -588,11 +710,27 @@ the helper stays a root so its subtree is still observed). Bare `omp` CLI proces
 legitimate omp sessions and stay roots; `__omp_worker*` helpers never are. The witness
 itself is classified `hermes` when an enclosing Hermes root is live.
 
+**Memory record (M1, `curfew.witness/mem.blood`).** Every tick appends one additional
+`kind:"memory"` line right after the ancestry sample, into the same `YYYYMMDD.jsonl` under the
+same 8 MiB cap and 7-day prune (`append_line`), and reports it in `SampleOut`
+(`mem_appended/mem_capped/mem_ms/mem_err`) and in the `--json` doc. Record shape:
+`{kind, ts, free_pct, swap_used, swap_total, apps:[{bundle, name, rss, procs, oldest}],
+procs:[{pid, rss}], capture_ms}`; only the **top 12 apps and top 12 processes by RSS**
+(`MEM_RECORD_TOP`) are kept, no path/command/env is stored, and the shared aggregation comes
+from `curfew.memory` (`mem_record`, `aggregate_apps`) so the record and the live snapshot use
+the same rules. Tools: `/usr/sbin/sysctl -n hw.memsize|hw.pagesize|vm.swapusage`,
+`/usr/bin/memory_pressure -Q` (with `/usr/bin/vm_stat` only when it fails), and one
+`/bin/ps -axo pid=,ppid=,uid=,rss=,etime=,time=,stat=,tty=,sess=,command= -ww`; bounded 2–3 s
+(`mem_run_tool` / `mem_run_batch`), no launchctl, no network, no model, no root. Measured live
+tick: `MemMs` 49–50 ms, 11,690 B record. A failed capture appends an empty record with no
+error field (KI-104); the collectors duplicate the M0 wiring because `curfew.scan` already
+depends on `curfew.witness` (KI-102).
+
 `curfew witness [--interval SECS] [--once] [--json] [--store DIR]`: default interval 15 s
 (validated 1..86400); `--once` samples one tick and exits 0 (ok) / 1 (sample failed) / 4
 (invalid, including `--json` without `--once`); the loop runs until terminated.
 `--json` prints `{ts, ok, error, appended, capped, file, bytes, samples, tracked, roots,
-orphans, pruned_files, ledger, status}`.
+orphans, pruned_files, mem_appended, mem_capped, mem_ms, mem_err, ledger, status}`.
 
 ## 7. CLI and JSON contract (`curfew.cli`, entry `curfew.main`)
 
@@ -603,6 +741,10 @@ curfew scan [--json] [--fixtures DIR] [--fresh] [--store DIR]
 curfew why [name] [--pid N]... [--port N]... [--file PATH]... [--app NAME]... [--exact]
            [--short|--tree|--warnings] [--json] [--fixtures DIR] [--store DIR]
 curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]
+curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]
+curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]
+curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]
+curfew advise <app> [--json] [--refresh] [--store DIR]
 curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...
            [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]
            [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]
@@ -637,6 +779,20 @@ curfew mcp restore <qid|mcp:uninstall:<qid>> [--dry-run|--yes] [--json] [--store
 `--all`/`--from`/`--stop`/`--quarantine-install` are rejected on any other verb (exit 4);
 `--fixtures` is rejected on an action (exit 4); `--idle` is MCP-only and `--user/--system/
 --login` are startup-only (`startup --idle` → 4).
+
+Memory verbs (M0/M1/M3/M4):
+
+```text
+curfew memory [--json] [--top N] [--fixtures DIR] [--store DIR]
+curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]
+curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]
+curfew advise <app> [--json] [--refresh] [--store DIR]
+```
+
+`--top` (memory only, `1..200`, default 10), `--refresh` (advise only) and the inventory/
+selection flags are rejected on the other two verbs (exit 4); `--fixtures` is rejected on
+`restart` and `advise`; `restart` defaults to dry-run (`--dry-run --yes` → 4); `advise` takes
+exactly one positional target and is the only networked verb.
 
 ### 7.1 JSON shapes (pinned by goldens)
 
@@ -701,6 +857,36 @@ curfew mcp restore <qid|mcp:uninstall:<qid>> [--dry-run|--yes] [--json] [--store
   tests pin the real relation (`bytes == the config file size`) instead (KI-92). Regenerate
   with `CURFEW_WRITE_GOLDENS=1 blood test tests/action_golden_tests.blood` (never set in a
   normal run).
+- `memory --json` → `MemoryDoc` (see `FUNCTIONAL-SPECIFICATIONS.md` §8.2): `CapturedAt,
+  Hostname, Version, TotalRam, PageSize, Top, Pressure{State, FreePct, FreeSource,
+  SwapUsedPct, Reasons}, Swap{Used, Total, Free}, Vm{Free, Active, Inactive, Wired,
+  Compressor, Purgeable}, Apps[16 fields incl. Flags, RestartKind, RestartTarget, Protected],
+  Processes[14 fields], Services[Label, Pid, Rss, Flags, RestartKind, RestartTarget,
+  Protected], History{Available, Ready, Samples, WindowSecs, SpanSecs, LatestAgeSecs, Note},
+  Totals{Processes, Apps, Services, Rss, Flagged}, Errors, Notes`. Goldens:
+  `fixtures/memory_contract.golden` (no history, 6,469 B, `sha256 53bbd43e…`) and
+  `fixtures/memory_history_contract.golden` (base fixture + `ready_growing.jsonl`, `mem.growing`
+  on Aurora, `ad05c1ad…`), both byte-equal to the fixture CLI run modulo the fixture-dir path
+  inside the `capture:` note. `Version` is still `2.0.0-memory-m0` (KI-107).
+- `advise --json` → `AdviseDoc` `{App, BundleID, GeneratedAt, Model, Cached,
+  Alternatives[{Name, Kind, Installed, Why, Tradeoff, Confidence}], Note, Error}`; `Kind` is
+  the model's `system|installed|third_party`, `Installed`/system are re-derived locally from
+  the installed-app scan, `Alternatives` is `[]` on every `unavailable:*`/`error:*` doc.
+  Golden: `fixtures/advice_contract.golden`, produced from the localhost stub's `ok` reply
+  (`fixtures/advice/stub_server.py` + `fixtures/advice/responses/*.json`: ok, bad_shape,
+  malformed, too_many, empty_name, control_chars, huge, slow, http500, claimed_installed);
+  no key, no path.
+- `restart app|service --json` → `RestartActionDoc` `{Action, Mode, Target, Kind, App,
+  BundleID, Path, Version, Label, Domain, PIDs, Count, Rss, OldestSecs, Commands, Warning,
+  Warnings, Notes, Reversible, ReversibleBy, Refused, Refusal, Reason, Ok, Verified, Result,
+  OldPIDs, NewPIDs, NewRss, QID, JournalID, Journal, Errors}`. Goldens:
+  `fixtures/restart_app_preview.golden` (Aurora, `osascript` quit → `open -a`,
+  `Mode: dry-run`, `Reversible: false`), `fixtures/restart_service_preview.golden`
+  (`com.example.beacon-agent`, `launchctl kickstart -k gui/501/…`),
+  `fixtures/restart_refused.golden` (`ai.hermes.gateway` → `refused:protected-hermes`,
+  `Commands: []`, `Journal: /nonexistent/store/journal.jsonl`). Apply outcomes (`Done`,
+  `Refused: still-running`, failed quit/open/no-new-pid, `restarted:service-idle`) are pinned
+  by `tests/restart_tests.blood` with `SimRestartTools`, not by a golden (KI-117).
 
 ### 7.2 Sanitization
 
@@ -737,6 +923,9 @@ output (KI-39 resolved for `why`/`all`).
 | `startup disable\|enable\|quarantine\|login-remove\|restore` | 0 dry-run / ok; 1 failed; 2 not-found; 3 apple-event-denied or permission-denied; 4 refusal / conflict / invalid (`--dry-run --yes`, `--fixtures` on an action, protected/admin/path-escape/parse/label/kind refusals); 5 journal-unreadable; 6 unregistered (inspect only) |
 | `mcp` | 0 clean; 1 review items or collector errors; 2 no filter matches; 4 invalid flags / unknown filter; 5 fixture dir missing |
 | `mcp uninstall\|restore` | 0 dry-run / applied / verified / already-restored; 1 partial (`partial:still-running`, `partial:pid-identity`, `partial:kill-failed`) or `failed:*`; 2 `refused:not-found`; 3 `refused:permission-denied`; 4 other refusals/conflicts; 5 journal/quarantine IO (`journal-unreadable`, `failed:quarantine-dir-mode`, `failed:missing-quarantine`) |
+| `memory` | 0 green pressure, no `mem.*` flag, no collector error; 1 pressure amber/red or any `mem.*` flag in the full (uncapped) set or a collector error; 2 no processes captured; 4 invalid flags/usage (`--top` out of `1..200`, `--top` on another verb, `--refresh`, `--dry-run/--yes/--fresh`, positionals); 5 fixture dir missing |
+| `advise` | 0 answer (fresh or cached); 2 target not a running app (nothing sent); 4 usage / ambiguous target / rejected flags; 5 provider or internal failure (`unavailable:*`, `error:*`) |
+| `restart app\|service` | 0 dry-run preview or verified apply; 1 `failed:*` (`quit(exit N)`, `open(exit N)`, `no-new-pid`, `kickstart(exit N)`, `journal-intent-failed`, `journal-outcome-failed`); 2 `refused:not-found`; 3 `refused:apple-event-denied` / `refused:permission-denied`; 4 any other refusal (guards, `refused:still-running`, `refused:multiple-matches`, bad kind, empty target, `--dry-run --yes`, rejected flags); 5 `refused:snapshot-unavailable` / `journal-unreadable` |
 
 Exit 3 (`all`) and the `why` exit 3 path are fixture-proven; on the owner's Mac no live
 sample produced a matched process with an unreadable parent.
@@ -756,34 +945,56 @@ sample produced a matched process with an unreadable parent.
   items); `curfew mcp --json` (N2 live): `capture: 30 ms` (one ps + one launchctl list
   snapshot; config files read with a 2 MiB bounded read). Both are one-shot read-only
   collectors — no disk walk, no network, no `sfltool`.
+- `curfew memory --json` (M0 live, `--store` TempDir): `capture: 50–53 ms` warm on the
+  2nd/3rd run, `208 ms` on the first cold run (`capture:` note inside the doc; wall 0.06–0.07 s
+  warm, 0.40 s first). One `/bin/ps` snapshot + `hw.memsize`/`hw.pagesize`/`vm.swapusage` +
+  `memory_pressure -Q` (+ `vm_stat` only on failure) + `/bin/launchctl list` + `/usr/bin/plutil`
+  on running bundle Info.plist only — bounded, no root, no network, no model call, no disk walk.
+  A witness tick's memory record adds `MemMs` 49–50 ms to the 0.110 s tick. Numbers are
+  host-conditional (this Mac: 16 GB, 1,048,576 pages of 16 KB, 609–627 processes captured).
 
 ## 8. UI (`curfew.app`, `pkg/ui`)
 
 `packages/curfew.app` builds the native window `Curfew — residue` (1280×880 default, min
-1024×720, `ui.tokens` dark graphite/cobalt night + paper themes, 3 s tick, ⌘K palette,
-⌘1–⌘9 views in rail order (Overview, Processes, Ports, Disk, Sessions, Startup, MCP, Apps,
-Sweep), ⌘⏎ Sweep, ⌘R rescan, Esc close). Tick auto-refresh (KI-16 resolved):
+1024×720, `ui.tokens` dark graphite/cobalt night + paper themes, 3 s tick, ⌘K palette with a
+text filter, `⌘1`–`⌘9` = rail items 0–8 and `⌘0` = item 9 in the 10-item order (Overview,
+Processes, **Memory**, Ports, Disk, Sessions, Startup, MCP, Apps, Sweep), `⌘⏎` Sweep, `⌘R`
+rescan, `Esc` close). The palette overlay re-declares `Esc`/`⌘K`/`⌘1`–`⌘0`/`⌘⏎` in its own
+scope and each modal declares its own `Esc` (KI-67); Startup/MCP own printable keys for
+their local search while no overlay is open. Tick auto-refresh (KI-16 resolved):
 the real app receives `Tick` messages every 3 s and pauses while the window is unfocused
 (expected; verified with the screen locked); while focused/loaded, 10 ticks (~30 s) set
 `want_scan`, which `drive()` fulfils on the next `Runner.next` return, and the interval
 doubles up to 40 ticks (~120 s); `Rescan` resets it. A focused probe (same binary with
-`WindowInfo` forced to focused) showed scan start/done at tick 10 and interval 20. Views: `Overview`, `Processes`, `Ports`,
-`Disk`, `Sessions`, `Apps`, `Sweep`. Detail inspectors show Why-It-Exists chain, Source,
+`WindowInfo` forced to focused) showed scan start/done at tick 10 and interval 20. Views: `Overview`, `Processes`, `Memory`, `Ports`,
+`Disk`, `Sessions`, `Startup`, `MCP`, `Apps`, `Sweep`. Detail inspectors show Why-It-Exists chain, Source,
 launchd label/domain/keep-alive/trigger, Logs, Warnings, file holders, rule/rebuild cost,
 uninstall preview (`Available in M4` replaced by the wired preview → confirm in M4b),
 witness events and ledger. The `Sweep`/`Uninstall`/`Reap`/`Restore` flows call
-`curfew.exec` only after an explicit preview + Confirm; no automatic action exists. The app
+`curfew.exec` only after an explicit preview + Confirm; the Memory restart button calls
+`restart_plan`/`restart_apply` only from the preview modal's Confirm; no automatic action
+exists. The app
 calls `chdir($HOME)` before scanning (belt-and-braces for KI-15).
 
 Env overrides (read from `packages/curfew.app/main.blood`):
 
-- Capture/QA: `CURFEW_THEME=paper`, `CURFEW_VIEW=processes|ports|disk|sessions|apps|sweep`,
+- Capture/QA: `CURFEW_THEME=paper`,
+  `CURFEW_VIEW=processes|memory|ports|disk|sessions|startup|mcp|apps|sweep`,
   `CURFEW_DRILL=<bucket key>`, `CURFEW_SIZE=<W>x<H>`.
+- Fixture dirs (read whenever the dir exists, absent → real collector / built-in fixture doc):
+  `CURFEW_STARTUP_FIXTURES`, `CURFEW_MCP_FIXTURES`, `CURFEW_MEMORY_FIXTURES`,
+  `CURFEW_MEMORY_HISTORY` (`none` | `[a-z0-9_]+` → `history/<case>.jsonl` of the whitelist |
+  empty → `<dir>/witness_samples.jsonl`), `CURFEW_ADVICE_FIXTURES`.
 - QA store surface: `CURFEW_STORE` (TempDir store root), `CURFEW_FIXTURES` (fixture corpus).
   `CURFEW_QA_SELECT`, `CURFEW_QA_PREVIEW`, `CURFEW_QA_APPLY`, `CURFEW_QA_UNINSTALL`,
   `CURFEW_QA_UNINSTALL_CONFIRM`, `CURFEW_QA_RESTORE`, `CURFEW_QA_RESTORE_CONFIRM`,
   `CURFEW_QA_LIVE_REAP` drive the same `on()` messages as clicks and are honored **only when
-  both `CURFEW_FIXTURES` and `CURFEW_STORE` are set** (KI-31). A fixture corpus is static
+  both `CURFEW_FIXTURES` and `CURFEW_STORE` are set** (KI-31). The same block holds the N4
+  Startup/MCP flags (§8.2) and the M2–M4 Memory flags: `CURFEW_QA_MEM_APP` /
+  `CURFEW_QA_MEM_PROC` (row index selection), `CURFEW_QA_RESTART` (`app:<bundle id>` or
+  `service:<label>` — opens the restart preview modal from the fixture snapshot; preview only,
+  apply never runs in QA), `CURFEW_QA_ADVICE` (`fixture|cached|none|error|loading` — the
+  advice card rendered in that state without a click). A fixture corpus is static
   after apply (the row is annotated, file truth is in the TempDir). `LIVE_REAP` opts into
   live reap identity for a QA-spawned orphan (KI-33).
 
@@ -833,11 +1044,11 @@ No root, no network, no notarization.
 
 ### 8.2 Startup and MCP views, modals and QA (N4 / N5a)
 
-- **Nav/palette (`curfew.model/palette.blood`)**: 9 items in rail order (Overview, Processes,
-  Ports, Disk, Sessions, **Startup**, **MCP**, Apps, Sweep) with `⌘1…⌘9` and `⌘K` entries
-  (`⌘6` Startup, `⌘7` MCP). Memory is absent: `docs/plans/2026-12-23-memory-relief.md` inserts
-  it 3rd → 10 items and 40 view captures. `tests/palette_tests.blood` pins names and key
-  bindings.
+- **Nav/palette (`curfew.model/palette.blood`)**: **10 items** in rail order (Overview,
+  Processes, **Memory**, Ports, Disk, Sessions, **Startup**, **MCP**, Apps, Sweep) with
+  `⌘1…⌘9`, `⌘0` and the same 10 `⌘K` entries (`⌘3` Memory, `⌘6` Startup, `⌘7` MCP).
+  `tests/palette_tests.blood` pins names and key bindings; `palette_type/backspace/fold/
+  match/filter` (the overlay text filter, `052e715`) are unit-tested there too.
 - **Startup view (`views3.blood`)**: metrics, 7 filter chips, local search
   (`curfew.model.startup_view_indices`), inventory table (`startup_state_cell`), inspector,
   actions gated by `curfew.app.startup_can_act`, header `Open Login Items settings` button (N5b) + BTM note in the inspector.
@@ -868,16 +1079,108 @@ No root, no network, no notarization.
   (`collect_mcp_fixture_home` + `mcp_configs_live_with_exists`), so captures never read the
   host `/Applications` or `$HOME`. Fixture mode never applies (`do_*_apply` is reachable only
   outside fixture mode).
-- **Capture matrix**: 9 views × {night, paper} × {1280×880, 1024×768} = 36 view captures, plus
-  11 modal captures = **47** files in `~/.hermes/profiles/builder/cache/scratch/n4/`;
-  `capture_n4.py` writes `provenance.json` (window id/bounds, env, corpus md5) per capture.
+- **Capture matrix**: the N4/N5a set is 9 views × {night, paper} × {1280×880, 1024×768} = 36
+  view captures, plus 11 modal captures = **47** files in
+  `~/.hermes/profiles/builder/cache/scratch/n4/`; `capture_n4.py` writes `provenance.json`
+  (window id/bounds, env, corpus md5) per capture. That set predates the 10-item shell: the
+  M2 set (`scratch/m2/`, 40 views + 8 Memory state controls), the M3 set (`scratch/m3/`, 13
+  captures incl. the restart modals) and the M4 set (`scratch/m4/`, 13 captures incl. the
+  advice card states) are recorded in `DESIGN.md` §10. The **final M5 40-view recapture**
+  (10 views × 2 themes × 2 sizes + state/modal controls, every cell vision-read) is produced
+  after these docs and recorded in `docs/plans/2026-12-23-memory-relief.md` under
+  `Evidence — M5`; no `scratch/m5/` files existed when this document was written.
+
+### 8.3 Memory view, restart modals, advisor card and QA (M2 / M3 / M4)
+
+- **Memory view (`views4.blood`)**: hero title + pressure state word with the rule reason,
+  4 metric cards (physical, summed app memory, swap used, free % + source), the memory atlas
+  bar + legend + independence note, the Memory history panel (headline + `Available · Ready ·
+  Samples · Span · LatestAge · Window` line + note), top apps (display cap 5, state chip +
+  `mem.growing` line, flags note, RSS caveat), the selected-app inspector (path/version,
+  protected notice, trend line, restart-path metadata, wrapped flags, `Inspect in Processes`,
+  restart affordance, the alternatives card, the app's top processes) and top processes
+  (display cap 5) with a `Restart` column (`Restart app…` / `Restart service…` /
+  `Inspect only` / the block word). Pure derivations live in `curfew.memory/view.blood`
+  (`tests/memory_view_tests.blood`); `views4` itself holds copy/layout only and a
+  source-safety test asserts it calls no exec planner/apply/FS/process (source-safety, because
+  the test workspace has no `curfew.app`/`ui` dependency — KI-18).
+- **Memory data load (`load.blood`, `main.blood`)**: `load_memory` in fixture mode uses
+  `collect_memory_fixture` + `read_memory_history_selection` (empty selection →
+  `<dir>/witness_samples.jsonl`, `none` → no history, whitelisted `[a-z0-9_]+` →
+  `<dir>/history/<case>.jsonl`, anything else → no history, no traversal); in live mode
+  `collect_memory` + `read_memory_history_dir(<store>/witness, captured_at)`. An absent
+  fixture dir yields an empty `MemoryCapture` with an explicit note (no invented numbers).
+  `want_memory_load` is set after each scan and in `drive`.
+- **Restart modal (`modals.blood`, `state.blood`, `load.blood`)**: `MsgKind.RestartAskApp /
+  RestartAskProc / RestartConfirm`; `open_restart_ask` computes the UI block first
+  (`restart_app_ui_block` / `restart_service_ui_block`) and opens the modal either with the
+  plan request or in its protected state (`Protected — <reason>`, single `Close`, no Confirm);
+  `do_restart_plan` builds the preview from the QA fixture snapshot (`restart_fixture_snap`)
+  or with `LiveRestartTools`; `do_restart_apply` is reachable only outside fixture mode.
+  The apply → outcome rendering in the modal is not exercised headlessly (KI-117), and the
+  exec `refused:…` branch has no fixture capture because the UI guard blocks those targets
+  first (KI-114).
+- **Advisor card (`views4.blood:advice_card`, `state.blood`, `load.blood`, `curfew.advise`)**:
+  the button sends `AdviceAsk` (idle) or `AdviceRegenerate` (after any state) — one explicit
+  request or cache read via `curfew.advise.advise_run`; the card renders `idle` /
+  `loading` (`Asking the configured model…`, no rows) / `result` / `cached` /
+  `unavailable` / `error` (`nothing was fabricated`), the provenance and model lines, the
+  `sees only:` / `never:` lines (`ADV_NOTE_SEES` / `ADV_NOTE_NEVER`, asserted by
+  `tests/advice_tests.blood`) and `advisory only — no install, no settings change, no
+  restart; rules stay authoritative`. There is no install control, no URL and no command in
+  the card, and it never replaces or gates the restart button. `CURFEW_QA_ADVICE` renders a
+  state without a click; `advise_fixture_doc` reads `<CURFEW_ADVICE_FIXTURES>/<case>.json`
+  when present and otherwise returns the built-in deterministic fixture document
+  (`advise_qa_doc`: `fixture`/`cached` = Safari System 55% + Orion + LibreWolf, `none` =
+  `unavailable:no-api-key`, `error` = `error:bad-shape`, `loading` = request in flight).
+  Cache: `<store>/advice/<64-hex>.json` (BLAKE3 of app + bundle + version + 256 MiB RSS
+  bucket + 4-process bucket + model), TTL 7 days (`ADV_TTL_SECS`), `--refresh`/`Regenerate`
+  bypasses the read and rewrites the entry, errors never write (KI-122).
+- **Transport (KI-121)**: the HTTP request runs in a bounded `/usr/bin/python3`
+  stdlib-`urllib` child (`ADV_STUB_PY`, 18 s of the 20 s budget); the key is passed only in
+  the child's environment and the payload only on its stdin, never printed, journalled or
+  cached. `CURFEW_ADVISOR_URL` can point at the localhost stub (`fixtures/advice/
+  stub_server.py`); there is no other HTTP client in the tree.
+- **Capture provenance**: every M2/M3/M4 capture run used `CURFEW_FIXTURES=<repo>/fixtures`,
+  `CURFEW_MEMORY_FIXTURES=<repo>/fixtures/memory`, `CURFEW_MEMORY_HISTORY=none|ready_growing|
+  two_samples|below_threshold`, `CURFEW_STORE=<TempDir>`, `CURFEW_QA_MCP_HOME=<TempDir>`,
+  `CURFEW_QA_MEM_APP=0`, `CURFEW_QA_ADVICE=fixture|cached|none|error|loading` and printed
+  `entries: 0` for the TempDir store plus `real_store_equal: True` (real
+  `~/Library/Application Support/Curfew/v2` unchanged). No apply flag, no witness loop, no
+  network, no real app restarted.
 
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **189 tests** (`picked=189 passed=189 failed=0 refused=0 skipped=0`)
-  at `b1dbb22` (N5a; 184 at N4, 176 at N3, 163 at N2, 152 at N1, 139 at N0, 111 after
-  burn-down A, 101 at `5b98265`). Startup/MCP additions by file: `startup_tests` (N0 fixture
+- `~/.blood/bin/blood test` → **242 tests** (`listed=0 picked=242 executed=172 passed=242
+  failed=0 skipped=0 refused=0 cached=70`, 2026-12-23 at `565b4e0`) — growth: 189 at
+  `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
+  memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9
+  `restart_tests`) → **238** (M4: +8 `advice_tests`) → **242** (M5a: +4 golden tests in
+  `action_golden_tests` for `restart_app_preview`, `restart_service_preview`, `restart_refused`
+  and `advice_contract`). Per-file `^test ` counts:
+  `memory_tests` 22, `restart_tests` 9, `advice_tests` 8, `memory_view_tests` 6,
+  `witness_tests` 9, `palette_tests` 8, `collector_tests` 23, `why_tests` 22, `all_tests` 14,
+  `exec_tests` 13, `mcp_exec_tests` 13, `startup_tests` 13, `startup_exec_tests` 13,
+  `mcp_tests` 12, `rules_tests` 9, `action_golden_tests` 9, `sanitize_tests` 8,
+  `startup_mcp_view_tests` 8, `disk_tests` 7, `apps_tests` 5, `property_tests` 4,
+  `exec_property_tests` 3, `golden_tests` 3, `lifecycle_tests` 1. Memory additions by file:
+  `memory_tests` (M0 fixture golden/round trip/structure, app+process+service rows, pressure
+  green/amber/red boundaries and reasons, `vm_stat` proxy fallback and both-unavailable
+  `FreePct: null`, flag thresholds by bytes and percent, `mem_growing` rule, app mapping,
+  top caps + totals, exit matrix, source safety; M1 history fixtures, loader, rules, record
+  bounds/sanitize, flag/exit, property), `memory_view_tests` (M2 fixture pressure/state line/
+  metrics/atlas/app state/restart path/history phases/process rows, ready vs
+  below_threshold vs missing_app growing, not-ready cases never Growing, history selection
+  whitelist, empty fixture error snapshot, source safety), `restart_tests` (M3
+  `SimRestartTools` file-backed simulator, guard matrix apps + services, fixture
+  snapshot/meta, dry-run no journal, graceful apply verified, still-running timeout, Apple
+  Events denial/quit-fail/open-fail/no-new-pid, service kickstart new-pid/idle/still-running/
+  denied/failed/guard-refusal-no-journal, PID-reuse + unreadable journal, source safety),
+  `advice_tests` (M4 stub-server only: payload redaction, strict reply parse, installed/system
+  tagging, cache hit/miss/refresh, unavailable/error states, exit code, source safety).
+  `tests/advice_cli_e2e.py` (28 checks, localhost stub + TempDir `--store`, `HOME` emptied
+  for the no-key case) is the CLI e2e script. Startup/MCP additions by file: `startup_tests` (N0 fixture
   golden/counts/verdict precedence/parsers/login items/redaction/filters/exit matrix/no
   sfltool/live read-only `--store`), `startup_exec_tests` (N1 guards, dry-run, apply/rollback,
   quarantine round trip, login-remove, exit matrix, no sfltool), `mcp_tests` (N2 fixture
@@ -885,8 +1188,10 @@ No root, no network, no notarization.
   exit matrix/no write/no network), `mcp_exec_tests` (N3 adapters, dry-run, apply, shared
   selection, guards, orphan, pid identity/SIGTERM, install boundary, restore, rollback,
   secrets/store isolation, exit matrix/source safety), `startup_mcp_view_tests` + `palette_tests`
-  (N4 view filters/search, fixture preview, QA-home capture, 9-item palette), `action_golden_tests`
-  (N5a S7: 5 JSON goldens for startup disable/refused and MCP uninstall/refused/restore action docs).
+  (N4 view filters/search, fixture preview, QA-home capture, 9-item palette at N4, updated to
+  10 items in M2), `action_golden_tests` (N5a S7: 5 JSON goldens for startup disable/refused
+  and MCP uninstall/refused/restore action docs; M5a: 4 more — `restart_app_preview`,
+  `restart_service_preview`, `restart_refused` and `advice_contract` → 9 total).
 - `~/.blood/bin/blood test` → **111 tests** (`picked=111 passed=111 failed=0`) after burn-down A
   (`275a7f0`); 101 at `5b98265`. Added since: +2 `why_tests` (KI-35 shared-file holders,
   KI-36 case-insensitive/`.appex` matching), +1 `witness_tests` (KI-47 temp-store witness dir +
@@ -906,21 +1211,35 @@ No root, no network, no notarization.
   `fixtures/why/` + `why_contract_*.golden`, `fixtures/all/corpus_hostile.json` +
   `all_contract_*.golden`, `fixtures/apps_contract.golden`, `fixtures/startup/` +
   `fixtures/startup_contract.golden` (41 fixture items), `fixtures/mcp/` (config fixtures with
-  synthetic `FAKE-*` secrets + `exists.txt`) + `fixtures/mcp_contract.golden`, and the five
-  action-doc goldens `fixtures/{startup,mcp}_action_*.golden`. `tests/golden_tests.blood`
+  synthetic `FAKE-*` secrets + `exists.txt`) + `fixtures/mcp_contract.golden`, the five
+  action-doc goldens `fixtures/{startup,mcp}_action_*.golden`, `fixtures/memory/` (collector
+  text corpus + `history/{ready_growing,below_threshold,missing_app,two_samples,three_short,
+  one_sample,old_ignored,duplicate_newest}.jsonl`) + `fixtures/memory_contract.golden` +
+  `fixtures/memory_history_contract.golden`, `fixtures/advice/` (`stub_server.py` +
+  `responses/*.json`) + `fixtures/advice_contract.golden`, and the restart goldens
+  `fixtures/restart_{app_preview,service_preview,refused}.golden`. `tests/golden_tests.blood`
   checks keys, evidence on every item, round-trip stability and the byte-identical golden scan.
 - Builds: `blood build curfew.main -o build/curfew` (CLI) and `blood build curfew.app.main
-  -o build/curfew-ui` (app).
+  -o build/curfew-ui` (app). The installed app was last repackaged in M5b2a; the M5 repackage
+  is still pending (the working tree at `565b4e0` is documented, not installed).
 - **Not run on the real machine:** a real (non-fixture) `curfew sweep --yes` / uninstall /
-  restore against the live Mac. All mutation evidence is fixtures or a TempDir store
-  (`--store`), with the real `~/Library/Application Support/Curfew/v2` confirmed absent
-  afterward (`KI-25`, `KI-27`, M4a/M4b Evidence). A real scan may write
-  `~/Library/Application Support/Curfew/scan-cache.json` (KI-13).
-- Known issues: `docs/known-issues.md` (rows through **KI-92** at N5a; the ledger keeps every
-  id, including fixed and accepted rows). No real startup item, login item, MCP config or MCP
-  process was changed by any test or evidence run: startup/MCP mutation evidence is the
+  restore against the live Mac, a real restart of a user app or user service, and a real call
+  to the owner's paid advisor provider. All mutation/restart/advisor evidence is fixtures, a
+  TempDir store (`--store`), injected simulators, one TempDir dummy Cocoa app (restart) and
+  the localhost stub (advisor), with the real `~/Library/Application Support/Curfew/v2`
+  confirmed untouched afterward (`KI-25`, `KI-27`, `KI-113`, `KI-121`, M4a/M4b/M3/M4
+  Evidence). A real scan may write `~/Library/Application Support/Curfew/scan-cache.json`
+  (KI-13).
+- Known issues: `docs/known-issues.md` (rows through **KI-122** after memory M4; the ledger
+  keeps every id, including fixed and accepted rows). No real startup item, login item, MCP
+  config or MCP process was changed by any test or evidence run: startup/MCP mutation evidence is the
   TempDir simulators (`SimStartupTools`, `SimMcpTools`) plus read-only live **dry-runs**
-  (N1/N3 Evidence) and one live read-only inventory run per collector (N0/N2). Open items include the cold-scan host
+  (N1/N3 Evidence) and one live read-only inventory run per collector (N0/N2); restart
+  evidence is `SimRestartTools`, the one TempDir Swift dummy app and read-only dry-runs (M3
+  Evidence). Memory/restart/advisor follow-ons KI-95..KI-122 are Low and accepted (the
+  `vm_stat` proxy KI-96, the metadata-less bundle KI-99, the dummy-app tool deviation KI-113,
+  the advice fold KI-118/KI-119, the `/usr/bin/python3` transport KI-121, the cache bucket
+  KI-122). Open items include the cold-scan host
   timing (KI-6/KI-12), TCC permission-denied leaves lowering totals (KI-7), whole-root
   live-held disk grouping + fallback (KI-9 resolved, KI-66 resolved), shallow rescan cache (KI-13), UI polling/tick
   (KI-16 resolved; KI-53 open for the app focus-ring gap), `why`/`all` CLI edge semantics and subset surface (KI-37/38/41/43), witness
@@ -936,10 +1255,18 @@ No root, no network, no notarization.
 ## 10. Deliberate boundaries
 
 - User-level only: no root, no privileged helper, no launchd daemon install, no system app
-  or package-manager uninstall, no running-app uninstall, no network, no model runtime, no
-  `--env` dump, no process actions beyond reaping a guard-approved orphan, and (N5a)
-  disable/enable/quarantine **user** LaunchAgents, remove login items via System Events, and
-  uninstall/restore MCP config entries with a SIGTERM of the selected harness's pids.
+  or package-manager uninstall, no running-app uninstall, no automatic or background network
+  path, no model verdicts, no `--env` dump, no process actions beyond reaping a
+  guard-approved orphan, and (N5a) disable/enable/quarantine **user** LaunchAgents, remove
+  login items via System Events, and uninstall/restore MCP config entries with a SIGTERM of
+  the selected harness's pids. (M1–M4) the witness may append a bounded memory record
+  (top 12 apps/procs, no path/command/env); `curfew memory` and the Memory view are
+  read-only; `curfew restart app|service` and the Memory restart button are graceful only —
+  no `SIGKILL`, no force-kill, no root, no `/Library/LaunchDaemons`, no service outside
+  `gui/<uid>`, Hermes/Curfew/ancestor/system/Apple/app-managed targets refused, no restore
+  entry for a restart (not reversible); `curfew advise` / the alternatives card is the only
+  network call, on explicit request, advisory only, and it cannot install, change settings
+  or authorize a restart.
 - Never touches `~/.hermes/**` (runtime, cache), the Curfew store (except its own
   journal/quarantine/`mcp-quarantine`/cache/witness files), `/System`, `/usr`, `.git`, app
   bundles other than an eligible uninstall, the current session cwd subtree, `~/.ssh`, or
@@ -952,11 +1279,15 @@ No root, no network, no notarization.
   refuse rather than guess — KI-80/KI-81); install-dir quarantine only for a user-local
   versioned dir and never for project source, `/Applications`, system paths or the Hermes
   runtime; project source (`~/Projects/**`, `~/Developer/**`) is never deleted.
-- Startup/MCP model fit: **rules-only** — no Jev, GLiDE, GLiNER, embeddings or LLM call in
-  inventory, verdicts, statuses, attribution, guards, uninstall, restore or safety checks, and
-  no runtime network. The recorded `wwjd` review (`docs/plans/2026-12-23-startup-mcp-visibility.md`)
+- Model fit: **rules-only for Startup/MCP and Memory** — no Jev, GLiDE, GLiNER, embeddings or
+  LLM call in inventory, verdicts, statuses, memory pressure/flags, attribution, guards,
+  uninstall, restore, restart or safety checks, and no runtime network in those paths. The
+  recorded `wwjd` review (`docs/plans/2026-12-23-startup-mcp-visibility.md`)
   found 6/6 + 6/6 head agreement and still 0.51 on a guard-approved MCP uninstall — model
-  output cannot authorize an action. The optional AI-alternatives advisor is Memory-plan
-  scope and is not built.
+  output cannot authorize an action. The single documented exception is the explicit,
+  on-demand, advisory-only AI-alternatives advisor (`curfew.advise`, `curfew advise`, the
+  Memory inspector card): one redacted payload, strict reply schema, local
+  installed/system re-tagging, 7-day cache, no install/settings/restart authority, and never
+  called by a scan, a witness tick or an action. The shadow Jev heads remain off.
 - Out of scope (plan): quiet-mode stopping, menubar item, notarization/distribution,
   model-driven actions, witr's multi-OS/container/root scope.
