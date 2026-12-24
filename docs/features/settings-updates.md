@@ -1,7 +1,7 @@
 # Settings, in-app updates, and configurable surfaces
 
 Feature page for the 2.0.1 release, updated for **2.0.2** (plan: `docs/plans/2026-12-24-settings-and-updates.md`,
-status active; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-updates/`).
+status completed; mockup + verdicts: `docs/plans/mockups/2026-12-24-settings-and-updates/`).
 
 ## What it is
 
