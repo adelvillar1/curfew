@@ -1,5 +1,7 @@
 # Curfew
 
+![Curfew — control your unruly mac](docs/images/social-preview.png)
+
 **Control your unruly mac.**
 
 Curfew is a native macOS (arm64, macOS 14+) system observatory and safe cleaner for what
@@ -509,6 +511,9 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
+- `docs/images/social-preview.png` — 1280×640 repo hero / social preview: new crescent
+  icon, current 11-view UI (2.0.4, sanitized studio host), updated copy; `docs/images/README.md`
+  records dimensions, hash and regeneration notes.
 - `docs/features/settings-updates.md` — Settings page (seven cards incl. Witness), config
   schema/precedence, Keychain key storage, GitHub-only updater flow, protection paths,
   release pipeline and privacy boundaries.
