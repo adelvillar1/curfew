@@ -794,8 +794,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PickApp => { s.selected_app = msg.a }
         .OpenUninstall => {
             let ai = app_indices(s.report, s.app_filter)
-            if s.selected_app < ai.len() {
-                let a = s.report.apps[ai[s.selected_app]]
+            // Use the clicked row (msg.a), not the previous selection: clicking Uninstall
+            // on another row must open that row's modal and move the selection with it (KI-132).
+            let row = msg.a
+            if row < ai.len() {
+                s.selected_app = row
+                let a = s.report.apps[ai[row]]
                 // Preview is computed from the model facts right now; the confirm button
                 // stays disabled when the planner refuses (running/system/package-
                 // manager/protected/unsafe residue) and the reason is shown.

@@ -47,7 +47,7 @@ are protected and never counted or swept. Curfew never runs as root.
   only.
 - **Tested and audited:** **259 tests**, 9 action goldens, property/lifecycle models, 66-capture
   visual matrix (40 views + 26 state/modal controls) vision-read clean, fresh reviewer SHIP
-  with C0–C12 PASS, KI ledger **131 rows (47 fixed, 5 verified, 62 accepted, 17 table-only,
+  with C0–C12 PASS, KI ledger **132 rows (48 fixed, 5 verified, 62 accepted, 17 table-only,
   0 open)**.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
@@ -408,7 +408,7 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
   AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5e: reviewer
   SHIP, 40/40 views + 26/26 controls audited, M5e owner fix + repackage, `~/Applications/Curfew.app` installed).
-- `docs/known-issues.md` — KI ledger (131 rows through KI-131; 47 fixed, 5 verified,
+- `docs/known-issues.md` — KI ledger (132 rows through KI-132; 48 fixed, 5 verified,
   62 accepted, 17 table-only, 0 open).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.

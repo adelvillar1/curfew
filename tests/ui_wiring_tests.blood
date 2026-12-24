@@ -54,6 +54,10 @@ test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wir
         assert st.contains("s.disk_inspect_open = true")
         assert st.contains(".OpenDiskRow => {")
         assert st.contains(".CloseOverlay => {") && st.contains("s.disk_inspect_open = false")
+        assert st.contains(".OpenUninstall => {") && st.contains("let row = msg.a")
+        assert st.contains("s.selected_app = row") && !st.contains("s.report.apps[ai[s.selected_app]]")
+        let v2u = uw_read("packages/curfew.app/views2.blood".clone())?
+        assert v2u.contains("msg(.OpenUninstall, i)") && v2u.contains("msg(.OpenUninstall, sel)")
         assert st.contains("pub fn auto_refresh_paused(s: State) -> bool")
         assert st.contains("!auto_refresh_paused(s)")
         assert st.contains("s.view is .Sweep || s.view is .Disk")
