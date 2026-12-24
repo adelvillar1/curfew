@@ -1,0 +1,48 @@
+/// Human rendering for `curfew advise` (plain lines; `--json` is the contract).
+/// Every value comes from the `curfew.advise` document — nothing is invented,
+/// no install link or command is printed, and the advisory label is always on.
+namespace curfew.cli
+
+fn adv_conf_txt(c: f64) -> str {
+    let t = curfew.advise.advise_view_conf(c)
+    if t.len() > 0u64 { " · ${t}" } else { "".clone() }
+}
+
+/// One-line description of what was sent: the app's own measured facts and the
+/// count of installed apps sent by name + bundle id (never a path or a command).
+pub fn advise_sent_line(payload: curfew.advise.AdvisePayload, installed_count: u64) -> str {
+    let flags = if payload.app_flags.len() > 0u64 { std.text.join(payload.app_flags.clone(), ",") } else { "no flag".clone() }
+    "sent: app ${payload.app} · ${payload.bundle_id} · v${payload.version} · ${payload.arch} · ${fmt_bytes(payload.app_total_rss)} summed RSS over ${payload.app_procs} procs · oldest ${payload.app_oldest_secs}s · flags ${flags} · ${payload.app_top_processes.len()} top process names · ${payload.total_ram_gb} GB RAM · macOS ${payload.macos_major} · ${installed_count} installed apps (names + bundle ids only)".clone()
+}
+
+pub fn render_advise(doc: curfew.advise.AdviseDoc, sent: str, store_root: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("advise: ${doc.app} · ${doc.bundle_id} · AI suggestion · advisory, not a benchmark".clone())
+    if sent.len() > 0u64 { out.push("  ${sent}".clone()) }
+    let prov = if doc.error != "" {
+        "model ${doc.model} · no answer stored".clone()
+    } else if doc.cached {
+        "generated ${doc.generated_at} · model ${doc.model} · cached (not a fresh call)".clone()
+    } else {
+        "generated ${doc.generated_at} · model ${doc.model} · fresh".clone()
+    }
+    out.push("  ${prov}".clone())
+    if doc.error != "" {
+        out.push("  state: ${curfew.advise.advise_view_state(doc.clone(), false)} · ${doc.error}".clone())
+        out.push("  reason: ${doc.note}".clone())
+        out.push("  nothing was fabricated; no alternative is shown for an error or an unavailable provider".clone())
+        return out
+    }
+    let n = doc.alternatives.len()
+    out.push("  alternatives: ${n} (the model's suggestion; the System/Installed chip comes from this Mac's installed apps, not from the model)".clone())
+    for i in 0..n {
+        let a = doc.alternatives[i].clone()
+        out.push("  ${i + 1u64}. ${a.name} · ${curfew.advise.advise_view_chip(a.kind.clone())}${adv_conf_txt(a.confidence)}".clone())
+        if a.why.len() > 0u64 { out.push("     why: ${a.why}".clone()) }
+        if a.tradeoff.len() > 0u64 { out.push("     tradeoff: ${a.tradeoff}".clone()) }
+    }
+    out.push("  no install action, no settings change, no restart: suggestions are narrative only and rules stay authoritative".clone())
+    if doc.note.len() > 0u64 { out.push("  note: ${doc.note}".clone()) }
+    if store_root.len() > 0u64 { out.push("  cache: ${store_root}/advice (7-day TTL, bypassed by --refresh)".clone()) }
+    out
+}

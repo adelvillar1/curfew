@@ -77,6 +77,8 @@ pub enum MsgKind {
     RestartAskApp
     RestartAskProc
     RestartConfirm
+    AdviceAsk
+    AdviceRegenerate
 }
 
 /// Last execution note for an app row ("Quarantined — restorable (qid …)" / "Refused — …").
@@ -319,6 +321,18 @@ pub struct State {
     qa_restart: str = ""
     qa_mem_app: str = ""
     qa_mem_proc: str = ""
+    // M4: AI alternatives advisor (explicit on-demand, advisory only). The
+    // document is filled only by an explicit AdviceAsk/AdviceRegenerate click
+    // (`advice_ask` is the single place that sets want_advice_load) or by a QA
+    // fixture document. No scan, memory load, timer or restart path touches it.
+    advice_doc: curfew.advise.AdviseDoc = curfew.advise.AdviseDoc {}
+    advice_loaded: bool = false
+    advice_loading: bool = false
+    advice_for: str = ""
+    advice_refresh: bool = false
+    want_advice_load: bool = false
+    qa_advice: str = ""
+    advice_fixture_dir: str = ""
 }
 
 /// Sweep selection: checked disk ids plus the current orphan reap candidates
@@ -527,6 +541,32 @@ pub fn restart_ask_app_row(mut s: State, i: u64) {
     let a = s.memory_doc.apps[i].clone()
     let block = curfew.exec.restart_app_ui_block(a.bundle_id.clone(), a.name.clone(), a.path.clone(), a.protected)
     open_restart_ask(mut s, "app".clone(), "app:${a.bundle_id}".clone(), a.name.clone(), "".clone(), block)
+}
+
+/// Key of the Memory app row the alternatives card answers for: the bundle id,
+/// or `name:<app>` when the bundle has no id.
+pub fn advice_app_key(a: curfew.memory.MemoryAppRow) -> str {
+    if a.bundle_id.len() > 0u64 { a.bundle_id.clone() } else { "name:${a.name}".clone() }
+}
+
+/// The Memory inspector card's `Suggest alternatives` / `↻ Regenerate` button:
+/// the only place that sets `want_advice_load`, so the AI advisor can run only
+/// after an explicit click. Never called from the view render, a scan, a memory
+/// load, a tick or a restart path. `refresh` bypasses a cached answer.
+fn advice_ask(mut s: State, refresh: bool) {
+    if !s.memory_loaded || s.memory_doc.apps.len() == 0u64 { return }
+    if s.advice_loading { return }
+    let sel = selected_index(s.selected_mem_app, s.memory_doc.apps.len())
+    let a = s.memory_doc.apps[sel].clone()
+    let k = advice_app_key(a.clone())
+    if s.advice_for != k {
+        s.advice_doc = curfew.advise.AdviseDoc {}
+        s.advice_loaded = false
+    }
+    s.advice_for = k
+    s.advice_loading = true
+    s.advice_refresh = refresh
+    s.want_advice_load = true
 }
 
 /// Open the restart modal for a Memory process row: Restart app when the process
@@ -1099,6 +1139,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.restart_planning = false
             }
         }
+        .AdviceAsk => { advice_ask(mut s, false) }
+        .AdviceRegenerate => { advice_ask(mut s, true) }
         .RevealMcpConfigs => {
             if s.mcp_loaded {
                 let filtered = mcp_filtered(s)

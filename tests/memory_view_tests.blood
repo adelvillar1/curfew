@@ -234,7 +234,7 @@ test "memory view: missing fixture dir yields the empty/error snapshot (no inven
     }
 }
 
-test "memory view: source safety — restart affordances are pure buttons; no mutation/network/AI in the Memory path" {
+test "memory view: source safety — restart affordances and the advice card are pure messages; no mutation/network/provider call in the Memory path" {
     provide { std.sys.Host } {
         let views = mv2_read("packages/curfew.app/views4.blood".clone())?
         // Must be the real Memory view module.
@@ -247,18 +247,31 @@ test "memory view: source safety — restart affordances are pure buttons; no mu
         assert views.contains("\"Restart app…\"") && views.contains("\"Restart service…\"")
         assert views.contains("curfew.exec.restart_app_ui_block") && views.contains("curfew.exec.restart_service_ui_block")
         assert views.contains("Inspect only")
-        // No advisor/AI, no subprocess, no FS write, no network, no planner/apply/journal in the view.
+        // M4: the `Better-citizen alternatives` card draws from the pure curfew.advise
+        // view helpers and its button is a message; the provider client (client.blood)
+        // and do_advice live in load.blood, and nothing here can reach them.
+        assert views.contains("advice_card")
+        assert views.contains("Better-citizen alternatives")
+        assert views.contains("AI suggestion · advisory, not a benchmark")
+        assert views.contains("msg0(.AdviceAsk)") && views.contains("msg0(.AdviceRegenerate)")
+        assert views.contains("curfew.advise.advise_view_state")
+        assert views.contains("Curfew never installs an app")
+        // No provider call, no subprocess, no FS write, no network, no planner/apply/journal in the view.
         let forbidden = [
-            "curfew.advise".clone(), "curfew.cli".clone(),
+            "curfew.cli".clone(),
             "std.sys.Process".clone(), "std.sys.Fs".clone(), "run_tool".clone(), "Process.run".clone(),
             "osascript".clone(), "kill -9".clone(),
             "SIGTERM".clone(), "SIGKILL".clone(), "/bin/kill".clone(), "pkill".clone(),
             "write_text".clone(), "write_atomic".clone(), "append_line".clone(), "Fs.write".clone(), "create_dir".clone(),
             "http://".clone(), "https://".clone(), "openai".clone(), "OPENCODE".clone(), "completions".clone(),
-            "ConfirmRestart".clone(), "Regenerate".clone(),
-            "AI suggestion".clone(), "Better-citizen".clone(), "restart_modal_overlay".clone(), "want_restart".clone(),
+            "ConfirmRestart".clone(),
+            "restart_modal_overlay".clone(), "want_restart".clone(),
             "restart_plan".clone(), "restart_apply".clone(), "RestartConfirm".clone(),
             "curfew.witness.".clone(), "quarantine".clone(),
+            // M4: no client, no key, no transport, no auto-request flag in the view
+            "advise_run".clone(), "advise_http_post".clone(), "advise_cfg_from_env".clone(),
+            "advise_installed_apps".clone(), "want_advice".clone(), "advice_fixture_doc".clone(),
+            "api_key".clone(), "adv_install".clone(), "Install app".clone(),
         ]
         for tok in forbidden {
             assert !views.contains(tok.clone())
@@ -267,6 +280,7 @@ test "memory view: source safety — restart affordances are pure buttons; no mu
         assert views.contains("btn(mut v, \"a_proc\", p, \"Inspect in Processes\"")
         assert views.contains("btn(mut v, \"p_inspect\", p, \"Inspect in Processes\"")
         assert views.contains("btn(mut v, \"a_restart\"")
+        assert views.contains("btn(mut v, \"adv_ask\"") && views.contains("btn(mut v, \"adv_reg\"")
         assert !views.contains("open_restart_ask") && !views.contains("do_restart")
 
         // Loader: read-only fixture/live path; no write, no journal, no witness run, no tool call.
@@ -274,7 +288,7 @@ test "memory view: source safety — restart affordances are pure buttons; no mu
         let at = std.text.find_sub_in(load.clone(), 0u64, load.len(), "pub fn load_memory".clone())
         assert at is .Some(_)
         let start = match at { .Some(x) => x, .None => 0u64 }
-        let end_at = std.text.find_sub_in(load.clone(), start, load.len(), "Reveal a plist".clone())
+        let end_at = std.text.find_sub_in(load.clone(), start, load.len(), "Fulfil a pending advisor request".clone())
         let end = match end_at { .Some(x) => x, .None => load.len() }
         let memload = load[start..end].clone()
         assert memload.contains("collect_memory_fixture")
@@ -284,8 +298,18 @@ test "memory view: source safety — restart affordances are pure buttons; no mu
         assert memload.contains("no memory fixture dir")
         let load_bad = ["write_text".clone(), "append_line".clone(), "write_atomic".clone(), "journal".clone(),
             "quarantine".clone(), "run_tool".clone(), "Process.run".clone(), "osascript".clone(),
-            "launchctl".clone(), "kickstart".clone(), "curfew.advise".clone(), "http".clone(), "witness --once".clone()]
+            "launchctl".clone(), "kickstart".clone(), "curfew.advise".clone(), "http".clone(), "witness --once".clone(),
+            "advise_run".clone(), "want_advice".clone()]
         for tok in load_bad { assert !memload.contains(tok.clone()) }
+        // M4: do_advice is the only app-side provider caller and its QA branch never calls it
+        let da_at = match end_at { .Some(x) => x, .None => 0u64 }
+        let da_end = match std.text.find_sub_in(load.clone(), da_at, load.len(), "Reveal a plist".clone()) { .Some(x) => x, .None => load.len() }
+        let doadv = load[da_at..da_end].clone()
+        assert doadv.contains("qa_advice")
+        assert doadv.contains("advise_fixture_doc")
+        assert doadv.contains("curfew.advise.advise_run(")
+        assert doadv.contains("memory_from_fixture")
+        assert !doadv.contains("osascript") && !doadv.contains("launchctl") && !doadv.contains("journal")
 
         // Env + shell wiring: 10-item nav, memory fixture overrides, no extra action.
         let main = mv2_read("packages/curfew.app/main.blood".clone())?

@@ -1,0 +1,704 @@
+/// Curfew M4: the AI alternatives advisor — pure model.
+///
+/// Advisory only, explicit on-demand. This file is pure: no I/O, no process, no
+/// network, no clock. It builds the redacted request payload, validates the
+/// model's reply strictly, sanitizes every string, derives the System /
+/// Installed / Not-installed chip from the owner's own installed-app list (the
+/// model's claim is never trusted), computes the cache key and reads a cached
+/// document, holds the QA fixture documents and the pure view strings.
+///
+/// The provider client (the only code in the project that can open a socket, via
+/// a bounded `/usr/bin/python3` child) lives in `client.blood` and is reachable
+/// only from `curfew advise` or an explicit click on the Memory inspector card.
+/// Rules stay authoritative: nothing here (or in the client) can authorize a
+/// restart, install an app, change a setting or alter a verdict.
+namespace curfew.advise
+
+// ---------------------------------------------------------------- constants
+
+pub const ADV_MODEL_DEFAULT: str = "deepseek-v4.1-flash"
+pub const ADV_URL_DEFAULT: str = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+pub const ADV_KEY_ENV: str = "OPENCODE_GO_API_KEY"
+pub const ADV_MODEL_ENV: str = "CURFEW_ADVISOR_MODEL"
+pub const ADV_URL_ENV: str = "CURFEW_ADVISOR_URL"
+pub const ADV_KEY_OVERRIDE_ENV: str = "CURFEW_ADVISOR_API_KEY"
+/// Hard budget for one advisory attempt (child is killed at this bound).
+pub const ADV_TIMEOUT_SECS: u64 = 20u64
+/// Provider HTTP timeout handed to the child (leaves 2 s of hard-kill slack).
+pub const ADV_HTTP_TIMEOUT_SECS: u64 = 18u64
+/// Response body cap: anything larger is rejected, never parsed.
+pub const ADV_MAX_RESPONSE_BYTES: u64 = 262144u64
+/// Cache TTL: 7 days.
+pub const ADV_TTL_SECS: u64 = 604800u64
+pub const ADV_MIN_ALTS: u64 = 1u64
+pub const ADV_MAX_ALTS: u64 = 4u64
+pub const ADV_MAX_NAME: u64 = 80u64
+pub const ADV_MAX_WHY: u64 = 240u64
+pub const ADV_MAX_TRADEOFF: u64 = 240u64
+pub const ADV_MAX_NOTE: u64 = 480u64
+pub const ADV_MAX_TOP_PROCS: u64 = 5u64
+pub const ADV_MAX_INSTALLED: u64 = 400u64
+pub const ADV_MAX_APP_NAME: u64 = 80u64
+pub const ADV_MAX_BUNDLE: u64 = 128u64
+pub const ADV_MAX_VERSION: u64 = 32u64
+pub const ADV_MAX_ARCH: u64 = 16u64
+pub const ADV_KIND_SYSTEM: str = "system"
+pub const ADV_KIND_INSTALLED: str = "installed"
+pub const ADV_KIND_THIRD: str = "third_party"
+pub const ADV_CACHE_DIR: str = "advice"
+pub const ADV_CACHE_VER: str = "v1"
+/// Metrics buckets in the cache key: 256 MiB of summed app RSS and 4 processes.
+pub const ADV_RSS_BUCKET_BYTES: u64 = 268435456u64
+pub const ADV_PROCS_BUCKET: u64 = 4u64
+pub const ADV_TITLE: str = "Better-citizen alternatives"
+pub const ADV_LABEL: str = "AI suggestion · advisory, not a benchmark"
+pub const ADV_CHIP_SYSTEM: str = "System"
+pub const ADV_CHIP_INSTALLED: str = "Installed"
+pub const ADV_CHIP_NOT_INSTALLED: str = "Not installed"
+pub const ADV_NOTE_ADVISORY: str = "generated on request · advisory, not a benchmark · rules stay authoritative; nothing is installed, changed or restarted"
+pub const ADV_NOTE_PAYLOAD: str = "the model sees only: app name, bundle id, version, architecture, macOS major version, total RAM GB, the app's summed RSS / process count / oldest age and memory flags, its top process names + RSS (no paths, no command lines), the machine's summed RSS and process count, and installed app names + bundle ids"
+pub const ADV_NOTE_FIXTURE: str = "QA fixture output — no model was called and no network request was made"
+pub const ADV_STUB_PY: str = "/usr/bin/python3"
+pub const ADV_NOTE_PYTHON: str = "provider transport: a bounded /usr/bin/python3 child (quote-free stdlib urllib), key passed only through the child's environment, payload only through its stdin; no key or header is ever logged"
+
+/// The system prompt. Strict JSON, installed/system preference, honest
+/// uncertainty, no install commands and no URLs, no measurement claims.
+pub const ADV_SYSTEM_PROMPT: str = r#"You suggest better-resource-citizen alternative apps for ONE app the owner is running on macOS. Use only the redacted facts in the user message. Prefer apps that are already installed or built into macOS when they fit; say so plainly when the best fit is third-party and not installed. Be honest about uncertainty: never cite benchmark numbers, never claim you measured anything, never promise performance. Never give install commands, download links, URLs, shell commands or settings changes. Reply with STRICT JSON ONLY: a JSON array of 1 to 4 objects, each with exactly these five keys and no others: "name" (app name, 1-80 characters), "kind" (one of "system", "installed", "third_party"), "why" (one sentence, at most 240 characters), "tradeoff" (one sentence, at most 240 characters), "confidence" (number from 0 to 1). No prose before or after the array and no markdown fences. Your reply is advisory: it never replaces the app's measured facts and never authorizes any action."#;
+
+// ---------------------------------------------------------------- documents (contract)
+
+/// One alternative. `Installed` is true for `system` and `installed` kinds;
+/// `Kind` is derived from the owner's installed-app list, never from the
+/// model's claim.
+@derive(Eq, std.Json)
+pub struct AdviseAlt {
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "Kind")
+    kind: str = "third_party"
+    @std.Json(rename: "Installed")
+    installed: bool = false
+    @std.Json(rename: "Why")
+    why: str = ""
+    @std.Json(rename: "Tradeoff")
+    tradeoff: str = ""
+    @std.Json(rename: "Confidence")
+    confidence: f64 = 0.0
+}
+
+/// `curfew advise --json` document and the cache document.
+/// `Error` is `""` on success, else `unavailable:<what>` (no key, offline, HTTP
+/// status, timeout) or `error:<what>` (reply/schema/cache problems).
+@derive(Eq, std.Json)
+pub struct AdviseDoc {
+    @std.Json(rename: "App")
+    app: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "GeneratedAt")
+    generated_at: u64 = 0
+    @std.Json(rename: "Model")
+    model: str = ""
+    @std.Json(rename: "Cached")
+    cached: bool = false
+    @std.Json(rename: "Alternatives")
+    alternatives: Vec<AdviseAlt> = []
+    @std.Json(rename: "Note")
+    note: str = ""
+    @std.Json(rename: "Error")
+    error: str = ""
+}
+
+// ---------------------------------------------------------------- payload (redacted)
+
+/// An installed app as the model may see it: name + bundle id + system flag.
+/// No path, no version, no last-used date.
+@derive(Eq, std.Json)
+pub struct AdviseInstalled {
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "System")
+    system: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct AdviseTopProc {
+    @std.Json(rename: "Name")
+    name: str = ""
+    @std.Json(rename: "Rss")
+    rss: u64 = 0
+}
+
+/// The redacted request payload. Every field is listed here: app name, bundle
+/// id, version, architecture, the app's measured memory facts and flags, its
+/// top process names + RSS, the machine's RAM/process totals and macOS major
+/// version, and installed app names + bundle ids. No path, username, hostname,
+/// command line, environment, file content, config or secret can be expressed.
+@derive(Eq, std.Json)
+pub struct AdvisePayload {
+    @std.Json(rename: "App")
+    app: str = ""
+    @std.Json(rename: "BundleID")
+    bundle_id: str = ""
+    @std.Json(rename: "Version")
+    version: str = ""
+    @std.Json(rename: "Arch")
+    arch: str = ""
+    @std.Json(rename: "MacOSMajor")
+    macos_major: u64 = 0
+    @std.Json(rename: "TotalRamGB")
+    total_ram_gb: u64 = 0
+    @std.Json(rename: "AppTotalRss")
+    app_total_rss: u64 = 0
+    @std.Json(rename: "AppProcs")
+    app_procs: u64 = 0
+    @std.Json(rename: "AppOldestSecs")
+    app_oldest_secs: u64 = 0
+    @std.Json(rename: "AppFlags")
+    app_flags: Vec<str> = []
+    @std.Json(rename: "AppTopProcesses")
+    app_top_processes: Vec<AdviseTopProc> = []
+    @std.Json(rename: "SystemSummedRss")
+    system_summed_rss: u64 = 0
+    @std.Json(rename: "SystemProcessCount")
+    system_process_count: u64 = 0
+    @std.Json(rename: "InstalledApps")
+    installed_apps: Vec<AdviseInstalled> = []
+}
+
+// ---------------------------------------------------------------- reply shapes
+
+/// Raw reply member: every field optional so a missing/null key is detected
+/// instead of defaulted.
+@derive(std.Json)
+struct AdvAltRaw {
+    name: Option<str> = std.Option<str>.None
+    kind: Option<str> = std.Option<str>.None
+    why: Option<str> = std.Option<str>.None
+    tradeoff: Option<str> = std.Option<str>.None
+    confidence: Option<f64> = std.Option<f64>.None
+}
+
+@derive(std.Json)
+struct AdvChatMsg {
+    content: Option<str> = std.Option<str>.None
+}
+
+@derive(std.Json)
+struct AdvChatChoice {
+    message: Option<AdvChatMsg> = std.Option<AdvChatMsg>.None
+}
+
+/// The chat-completions envelope: only `choices[0].message.content` is read.
+@derive(std.Json)
+struct AdvChatBody {
+    choices: Option<Vec<AdvChatChoice>> = std.Option<Vec<AdvChatChoice>>.None
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn adv_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+fn adv_key_bit(key: str) -> u8 {
+    if key == "name" { return 1u8 }
+    if key == "kind" { return 2u8 }
+    if key == "why" { return 4u8 }
+    if key == "tradeoff" { return 8u8 }
+    if key == "confidence" { return 16u8 }
+    0u8
+}
+
+/// ASCII-lowercase copy (names only; short strings).
+pub fn adv_lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out = "${out}${std.text.from_scalar(c + 32u32)}"
+        } else {
+            out = "${out}${std.text.from_scalar(c)}"
+        }
+    }
+    out
+}
+
+/// Normalized app name for installed matching: lowercase, trimmed, a trailing
+/// `.app` removed.
+pub fn adv_norm_app_name(s: str) -> str {
+    let t = adv_lower(s.trim())
+    if t.len() > 4u64 && t.ends_with(".app") {
+        return t[0u64..t.len() - 4u64].trim().clone()
+    }
+    t
+}
+
+/// Clamp a confidence into 0..1 (NaN-safe: a non-finite value becomes 0.0).
+pub fn adv_clamp_conf(c: f64) -> f64 {
+    if c != c { return 0.0f64 }
+    if c < 0.0f64 { return 0.0f64 }
+    if c > 1.0f64 { return 1.0f64 }
+    c
+}
+
+// ---------------------------------------------------------------- strict shape check
+
+/// Strict structural check on the reply text: a JSON array of objects, each
+/// object holding exactly `name`, `kind`, `why`, `tradeoff`, `confidence` once
+/// each, and no other key, no nested object or array. Linear scan (no
+/// recursion); syntax and JSON types are checked by `std.json.decode` after
+/// this passes.
+pub fn adv_json_strict(text: str) -> bool {
+    let n = text.len()
+    let i = 0u64
+    while i < n && adv_ws_byte(text.byte(i)) { i += 1u64 }
+    if i >= n { return false }
+    if text.byte(i) != 91u8 { return false }
+    i += 1u64
+    let depth = 1u64
+    let mask = 0u8
+    let ok = true
+    while i < n && ok {
+        let b = text.byte(i)
+        if b == 34u8 {
+            let j = i + 1u64
+            let closed = false
+            let skip = false
+            while j < n && !closed {
+                let c = text.byte(j)
+                if skip {
+                    skip = false
+                } else if c == 92u8 {
+                    skip = true
+                } else if c == 34u8 {
+                    closed = true
+                }
+                j += 1u64
+            }
+            if !closed {
+                ok = false
+            } else {
+                let close_at = j - 1u64
+                let k = j
+                while k < n && adv_ws_byte(text.byte(k)) { k += 1u64 }
+                if k < n && text.byte(k) == 58u8 && depth == 2u64 {
+                    let key = text[i + 1u64..close_at].clone()
+                    let bit = adv_key_bit(key.clone())
+                    if bit == 0u8 || (mask & bit) != 0u8 { ok = false } else { mask = mask | bit }
+                }
+                i = j
+            }
+        } else if b == 123u8 {
+            if depth != 1u64 { ok = false } else { depth = 2u64; mask = 0u8; i += 1u64 }
+        } else if b == 125u8 {
+            if depth != 2u64 || mask != 31u8 { ok = false } else { depth = 1u64; i += 1u64 }
+        } else if b == 93u8 {
+            if depth != 1u64 { ok = false } else { depth = 0u64; i += 1u64 }
+        } else if b == 91u8 {
+            ok = false
+        } else {
+            i += 1u64
+        }
+    }
+    if depth != 0u64 { ok = false }
+    ok
+}
+
+// ---------------------------------------------------------------- installed tagging
+
+/// `(system, installed)` for an alternative name from the owner's installed
+/// list. `/System/Applications` entries carry `system: true`.
+pub fn adv_installed_lookup(name: str, installed: Vec<AdviseInstalled>) -> (bool, bool) {
+    let want = adv_norm_app_name(name.clone())
+    if want.len() == 0u64 { return (false, false) }
+    for a in installed.clone() {
+        if adv_norm_app_name(a.name.clone()) == want {
+            if a.system { return (true, true) }
+            return (false, true)
+        }
+    }
+    (false, false)
+}
+
+/// Kind is derived from the owner's installed list:
+/// system → `system`, installed → `installed`, absent → `third_party`.
+/// Returns `(kind, installed, model_claimed_but_absent)`.
+pub fn adv_resolve_kind(model_kind: str, name: str, installed: Vec<AdviseInstalled>) -> (str, bool, bool) {
+    let (sys, inst) = adv_installed_lookup(name, installed)
+    if sys { return (ADV_KIND_SYSTEM.clone(), true, false) }
+    if inst { return (ADV_KIND_INSTALLED.clone(), true, false) }
+    let claimed = model_kind == "system" || model_kind == "installed"
+    (ADV_KIND_THIRD.clone(), false, claimed)
+}
+
+// ---------------------------------------------------------------- payload build
+
+/// Redacted payload for one app row of a memory document. Pure: only the
+/// fields of `AdvisePayload` are read from the memory doc, so no path,
+/// hostname, command line, environment or secret can leak into it.
+pub fn advise_payload(doc: curfew.memory.MemoryDoc, app: curfew.memory.MemoryAppRow, installed: Vec<AdviseInstalled>, arch: str, macos_major: u64) -> AdvisePayload {
+    let tops = Vec.new<AdviseTopProc>()
+    for p in doc.processes.clone() {
+        if tops.len() >= ADV_MAX_TOP_PROCS { break }
+        let same = if app.bundle_id.len() > 0u64 {
+            p.app_bundle_id == app.bundle_id
+        } else {
+            p.app.len() > 0u64 && p.app == app.name
+        }
+        if !same { continue }
+        tops.push(AdviseTopProc {
+            name: curfew.model.sanitize_max(p.name.clone(), ADV_MAX_NAME),
+            rss: p.rss,
+        })
+    }
+    let flags = Vec.new<str>()
+    for f in app.flags.clone() { flags.push(curfew.model.sanitize_max(f.clone(), 48u64)) }
+    let inst = Vec.new<AdviseInstalled>()
+    for a in installed.clone() {
+        if inst.len() >= ADV_MAX_INSTALLED { break }
+        let nm = curfew.model.sanitize_max(a.name.clone(), ADV_MAX_APP_NAME)
+        if nm.trim().len() == 0u64 { continue }
+        inst.push(AdviseInstalled {
+            name: nm,
+            bundle_id: curfew.model.sanitize_max(a.bundle_id.clone(), ADV_MAX_BUNDLE),
+            system: a.system,
+        })
+    }
+    let arch_s = curfew.model.sanitize_max(arch.trim().clone(), ADV_MAX_ARCH)
+    AdvisePayload {
+        app: curfew.model.sanitize_max(app.name.clone(), ADV_MAX_APP_NAME),
+        bundle_id: curfew.model.sanitize_max(app.bundle_id.clone(), ADV_MAX_BUNDLE),
+        version: curfew.model.sanitize_max(app.version.clone(), ADV_MAX_VERSION),
+        arch: if arch_s.len() > 0u64 { arch_s } else { "unknown".clone() },
+        macos_major,
+        total_ram_gb: doc.total_ram / 1073741824u64,
+        app_total_rss: app.rss,
+        app_procs: app.procs,
+        app_oldest_secs: app.oldest_secs,
+        app_flags: flags,
+        app_top_processes: tops,
+        system_summed_rss: doc.totals.rss,
+        system_process_count: doc.totals.processes,
+        installed_apps: inst,
+    }
+}
+
+/// The user message: the payload JSON and the reply instruction. Nothing else
+/// from the host is included.
+pub fn advise_user_content(payload: AdvisePayload) -> str {
+    "Redacted facts about one app on the owner's Mac (JSON):\n${std.json.encode(payload)}\n\nSuggest 1 to 4 alternative apps that are better resource citizens. Reply with the strict JSON array only."
+}
+
+/// Chat-completions request body (system prompt + redacted user message).
+pub fn advise_chat_body(payload: AdvisePayload, model: str) -> str {
+    "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(ADV_SYSTEM_PROMPT.clone())}},{\"role\":\"user\",\"content\":${std.json.encode(advise_user_content(payload))}}],\"temperature\":0.2,\"max_tokens\":700,\"stream\":false}"
+}
+
+// ---------------------------------------------------------------- reply parse
+
+pub struct AdviseParsed {
+    ok: bool = false
+    alts: Vec<AdviseAlt> = []
+    error: str = ""
+    note: str = ""
+}
+
+fn adv_err(code: str, note: str) -> AdviseParsed {
+    AdviseParsed { ok: false, alts: Vec.new<AdviseAlt>(), error: code.clone(), note: note.clone() }
+}
+
+/// Parse and validate the model's reply content. Strict: 1..4 alternatives, a
+/// JSON array of objects with exactly the five expected keys, name non-empty,
+/// strings sanitized and capped, confidence clamped to 0..1, kind derived from
+/// the installed list. Any deviation rejects the whole reply — nothing is
+/// repaired and nothing is fabricated.
+pub fn advise_parse_reply(content: str, installed: Vec<AdviseInstalled>) -> AdviseParsed {
+    let text = content.trim()
+    if text.len() == 0u64 {
+        return adv_err("error:empty-reply".clone(), "the model returned an empty reply; nothing was fabricated".clone())
+    }
+    if text.starts_with("```".clone()) || text.contains("```".clone()) {
+        return adv_err("error:not-strict-json".clone(), "the reply was wrapped in markdown fences, not strict JSON; nothing was used".clone())
+    }
+    if !adv_json_strict(text.clone()) {
+        return adv_err("error:bad-shape".clone(), "the reply was not a strict JSON array of objects with exactly the five expected keys (name, kind, why, tradeoff, confidence); nothing was used".clone())
+    }
+    let raws: Vec<AdvAltRaw> = try { std.json.decode<Vec<AdvAltRaw>>(text.clone())? } catch {
+        std.json.Bad { .. } => {
+            return adv_err("error:bad-json".clone(), "the reply could not be decoded as the expected JSON types; nothing was used".clone())
+        }
+    }
+    if raws.len() < ADV_MIN_ALTS {
+        return adv_err("error:no-alternatives".clone(), "the reply contained no alternatives; nothing was fabricated".clone())
+    }
+    if raws.len() > ADV_MAX_ALTS {
+        return adv_err("error:too-many-alternatives".clone(), "the reply contained ${raws.len()} alternatives (the cap is ${ADV_MAX_ALTS}); the whole reply was rejected".clone())
+    }
+    let alts = Vec.new<AdviseAlt>()
+    let claimed = 0u64
+    for r in raws.clone() {
+        let nm_raw = match r.name.clone() { .Some(v) => curfew.model.sanitize_max(v, ADV_MAX_NAME), .None => "".clone() }
+        let nm = nm_raw.trim().clone()
+        if nm.len() == 0u64 {
+            return adv_err("error:empty-name".clone(), "an alternative had an empty name; the whole reply was rejected".clone())
+        }
+        let kind_raw = match r.kind.clone() { .Some(v) => v.trim().clone(), .None => "".clone() }
+        let why = match r.why.clone() { .Some(v) => curfew.model.sanitize_max(v.trim().clone(), ADV_MAX_WHY), .None => "".clone() }
+        let trade = match r.tradeoff.clone() { .Some(v) => curfew.model.sanitize_max(v.trim().clone(), ADV_MAX_TRADEOFF), .None => "".clone() }
+        let conf_raw = match r.confidence.clone() {
+            .Some(v) => v,
+            .None => {
+                return adv_err("error:missing-field".clone(), "an alternative was missing the confidence number; the whole reply was rejected".clone())
+            }
+        }
+        let (kind, inst, overclaimed) = adv_resolve_kind(kind_raw.clone(), nm.clone(), installed.clone())
+        if overclaimed { claimed = claimed + 1u64 }
+        alts.push(AdviseAlt {
+            name: nm,
+            kind,
+            installed: inst,
+            why,
+            tradeoff: trade,
+            confidence: adv_clamp_conf(conf_raw),
+        })
+    }
+    let note = if claimed > 0u64 {
+        "${claimed} suggestion(s) the model called system/installed did not match the owner's installed apps — marked Not installed".clone()
+    } else { "".clone() }
+    AdviseParsed { ok: true, alts, error: "".clone(), note }
+}
+
+// ---------------------------------------------------------------- cache key + selection
+
+/// Cache key parts: app, bundle id, version, summed-RSS bucket (256 MiB),
+/// process-count bucket (4 processes), and the model id. Documented in the
+/// plan's M4 evidence; the file name is the BLAKE3 hex digest of this string.
+pub fn advise_cache_key(payload: AdvisePayload, model: str) -> str {
+    let rss_b = payload.app_total_rss / ADV_RSS_BUCKET_BYTES
+    let proc_b = (payload.app_procs + ADV_PROCS_BUCKET - 1u64) / ADV_PROCS_BUCKET
+    "${ADV_CACHE_VER}|${payload.app}|${payload.bundle_id}|${payload.version}|${rss_b}|${proc_b}|${model}".clone()
+}
+
+/// Lowercase hex of a 32-byte digest.
+pub fn adv_hex32(b: [u8; 32]) -> str {
+    let out = ""
+    for i in 0..32u64 {
+        let byte = b[i]
+        let hi = std.enc.hex_digit_lower((byte / 16u8).to_u64())
+        let lo = std.enc.hex_digit_lower((byte % 16u8).to_u64())
+        out = "${out}${std.text.from_scalar(hi.to_u32())}${std.text.from_scalar(lo.to_u32())}"
+    }
+    out
+}
+
+/// Cache file name for a key: `<blake3 hex>.json`. (std 0.0.19 ships BLAKE3,
+/// not SHA-256; the plan's `<sha256>.json` is satisfied by this content digest
+/// — recorded as a deviation, see KI.)
+pub fn advise_cache_file_name(key: str) -> str {
+    "${adv_hex32(std.hash.blake3(std.bytes.of_str(key.clone())))}.json".clone()
+}
+
+pub fn advise_cache_path(store_root: str, key: str) -> str {
+    "${store_root}/${ADV_CACHE_DIR}/${advise_cache_file_name(key.clone())}".clone()
+}
+
+pub struct AdvCacheSel {
+    /// `hit` | `expired` | `corrupt`
+    state: str = "corrupt"
+    doc: AdviseDoc = AdviseDoc {}
+}
+
+fn adv_cache_invalid(state: str) -> AdvCacheSel {
+    AdvCacheSel { state: state.clone(), doc: AdviseDoc {} }
+}
+
+/// Evaluate cached document text: it must decode, name the same app/bundle and
+/// model, and carry a valid alternative list; then its age decides hit/expired.
+pub fn advise_cache_eval(text: str, now: u64, payload: AdvisePayload, model: str) -> AdvCacheSel {
+    if text.trim().len() == 0u64 { return adv_cache_invalid("corrupt".clone()) }
+    let doc: AdviseDoc = try { std.json.decode<AdviseDoc>(text.clone())? } catch {
+        std.json.Bad { .. } => { return adv_cache_invalid("corrupt".clone()) }
+    }
+    if doc.error != "" || doc.alternatives.len() < ADV_MIN_ALTS || doc.alternatives.len() > ADV_MAX_ALTS {
+        return adv_cache_invalid("corrupt".clone())
+    }
+    if doc.app != payload.app || doc.bundle_id != payload.bundle_id || doc.model != model {
+        return adv_cache_invalid("corrupt".clone())
+    }
+    if doc.generated_at == 0u64 || now < doc.generated_at { return adv_cache_invalid("corrupt".clone()) }
+    for a in doc.alternatives.clone() {
+        if a.name.trim().len() == 0u64 { return adv_cache_invalid("corrupt".clone()) }
+        let k_ok = a.kind == ADV_KIND_SYSTEM || a.kind == ADV_KIND_INSTALLED || a.kind == ADV_KIND_THIRD
+        if !k_ok { return adv_cache_invalid("corrupt".clone()) }
+        if a.confidence < 0.0f64 || a.confidence > 1.0f64 { return adv_cache_invalid("corrupt".clone()) }
+    }
+    let age = now - doc.generated_at
+    if age > ADV_TTL_SECS { return AdvCacheSel { state: "expired".clone(), doc } }
+    AdvCacheSel { state: "hit".clone(), doc }
+}
+
+// ---------------------------------------------------------------- QA fixtures
+
+fn adv_fixture_alt(name: str, kind: str, why: str, tradeoff: str, conf: f64) -> AdviseAlt {
+    AdviseAlt {
+        name: name.clone(), kind: kind.clone(), installed: kind != ADV_KIND_THIRD,
+        why: why.clone(), tradeoff: tradeoff.clone(), confidence: conf,
+    }
+}
+
+/// Deterministic QA fixture document for the Memory inspector card. `case` is
+/// `fixture` (fresh result), `cached` (same alternatives, `Cached: true` and an
+/// older GeneratedAt), `none` (unavailable: no API key) or `error` (a rejected
+/// reply). `loading` is a UI-only state and returns an empty document.
+pub fn advise_qa_doc(case: str, app_name: str, bundle_id: str, now: u64) -> AdviseDoc {
+    let app = curfew.model.sanitize_max(app_name.clone(), ADV_MAX_APP_NAME)
+    let bid = curfew.model.sanitize_max(bundle_id.clone(), ADV_MAX_BUNDLE)
+    if case == "fixture" || case == "cached" {
+        let alts = Vec.new<AdviseAlt>()
+        alts.push(adv_fixture_alt("Safari".clone(), ADV_KIND_SYSTEM.clone(), "Built into macOS; one browser process plus fewer long-lived helpers than a multi-process browser.".clone(), "Fewer extensions and a smaller developer-tool set; WebKit-only rendering.".clone(), 0.55f64))
+        alts.push(adv_fixture_alt("Orion".clone(), ADV_KIND_THIRD.clone(), "WebKit-based browser that is likely to idle with a smaller helper footprint.".clone(), "Not installed here, and WebKit compatibility gaps in some sites.".clone(), 0.35f64))
+        alts.push(adv_fixture_alt("LibreWolf".clone(), ADV_KIND_THIRD.clone(), "Firefox fork with bundled services removed, so less background work per window.".clone(), "Not installed here; you would lose some integrated services and sync.".clone(), 0.3f64))
+        let cached = case == "cached"
+        let gen = if cached { if now > 18000u64 { now - 18000u64 } else { now } } else { now }
+        let note = if cached {
+            "${ADV_NOTE_ADVISORY} · ${ADV_NOTE_FIXTURE} · cached entry: no call was made for this view".clone()
+        } else {
+            "${ADV_NOTE_ADVISORY} · ${ADV_NOTE_FIXTURE}".clone()
+        }
+        return AdviseDoc {
+            app: app, bundle_id: bid, generated_at: gen, model: ADV_MODEL_DEFAULT.clone(),
+            cached, alternatives: alts, note, error: "".clone(),
+        }
+    }
+    if case == "none" {
+        return AdviseDoc {
+            app: app, bundle_id: bid, generated_at: 0u64, model: ADV_MODEL_DEFAULT.clone(),
+            cached: false, alternatives: Vec.new<AdviseAlt>(),
+            note: "unavailable: no API key — set ${ADV_KEY_ENV} in the environment or ~/.hermes/.env, then press Regenerate. Nothing was sent and no alternative was fabricated.".clone(),
+            error: "unavailable:no-api-key".clone(),
+        }
+    }
+    if case == "error" {
+        return AdviseDoc {
+            app: app, bundle_id: bid, generated_at: 0u64, model: ADV_MODEL_DEFAULT.clone(),
+            cached: false, alternatives: Vec.new<AdviseAlt>(),
+            note: "the model reply was not strict JSON of the expected shape, so the whole reply was rejected; nothing was fabricated".clone(),
+            error: "error:bad-shape".clone(),
+        }
+    }
+    AdviseDoc { app: app, bundle_id: bid, model: ADV_MODEL_DEFAULT.clone() }
+}
+
+// ---------------------------------------------------------------- view helpers (pure)
+
+/// Card state: `loading` | `result` | `cached` | `unavailable` | `error` | `idle`.
+pub fn advise_view_state(doc: AdviseDoc, loading: bool) -> str {
+    if loading { return "loading".clone() }
+    if doc.error != "" {
+        if doc.error.starts_with("unavailable:".clone()) { return "unavailable".clone() }
+        return "error".clone()
+    }
+    if doc.alternatives.len() > 0u64 {
+        if doc.cached { return "cached".clone() }
+        return "result".clone()
+    }
+    "idle".clone()
+}
+
+pub fn advise_view_chip(kind: str) -> str {
+    if kind == ADV_KIND_SYSTEM { return ADV_CHIP_SYSTEM.clone() }
+    if kind == ADV_KIND_INSTALLED { return ADV_CHIP_INSTALLED.clone() }
+    ADV_CHIP_NOT_INSTALLED.clone()
+}
+
+/// `"confidence 55%"` when the model was meaningfully confident; empty for a
+/// confidence below 0.05 (not useful to show).
+pub fn advise_view_conf(c: f64) -> str {
+    let cc = adv_clamp_conf(c)
+    if cc < 0.05f64 { return "".clone() }
+    let pct = (cc * 100.0f64 + 0.5f64).to_u64()
+    "confidence ${pct}%".clone()
+}
+
+/// One-line state headline for the card.
+pub fn advise_view_headline(doc: AdviseDoc, loading: bool) -> str {
+    let st = advise_view_state(doc.clone(), loading)
+    if st == "loading" { return "Asking the configured model…".clone() }
+    if st == "unavailable" { return "Advisor unavailable".clone() }
+    if st == "error" { return "Advisor reply rejected".clone() }
+    if st == "cached" { return "Cached answer — not a fresh call".clone() }
+    if st == "result" { return "Generated on request".clone() }
+    "No answer yet — ask on request".clone()
+}
+
+/// Where the answer came from: `generated <time> · fresh` or `· cached`.
+/// Empty while loading/idle and for a failed document (no answer was stored).
+pub fn advise_view_provenance(doc: AdviseDoc, loading: bool, when_txt: str) -> str {
+    let st = advise_view_state(doc.clone(), loading)
+    if st == "loading" || st == "idle" || st == "unavailable" || st == "error" { return "".clone() }
+    if doc.cached { return "generated ${when_txt} · cached".clone() }
+    "generated ${when_txt} · fresh".clone()
+}
+
+/// The model line for the card (`model <id>`), empty when unknown — kept on its
+/// own line so the model id is never ellipsised away in the narrow inspector.
+pub fn advise_view_model(doc: AdviseDoc) -> str {
+    if doc.model.trim().len() == 0u64 { return "".clone() }
+    "model ${doc.model}".clone()
+}
+
+/// The button label: `Suggest alternatives` before any answer, else `↻ Regenerate`.
+pub fn advise_view_button(doc: AdviseDoc, loading: bool) -> str {
+    if loading { return "Asking…".clone() }
+    if doc.alternatives.len() > 0u64 || doc.error != "" { return "↻ Regenerate".clone() }
+    "Suggest alternatives".clone()
+}
+
+/// Installed-app sentence for the card's data note (counts only: no names).
+pub fn advise_view_data_note(installed_count: u64) -> str {
+    "${ADV_NOTE_PAYLOAD} (${installed_count} installed apps sent by name + bundle id)".clone()
+}
+
+/// Sanitized reason for an error/unavailable state: the document's note when
+/// present, else a sentence built from the error code. Never empty for a
+/// failed document, never a raw provider body.
+pub fn advise_view_reason(doc: AdviseDoc) -> str {
+    if doc.note.trim().len() > 0u64 { return curfew.model.sanitize_max(doc.note.clone(), ADV_MAX_NOTE) }
+    if doc.error.len() > 0u64 { return curfew.model.sanitize_max("no answer: ${doc.error}".clone(), ADV_MAX_NOTE) }
+    "".clone()
+}
+
+/// CLI exit code: 0 with alternatives and no error, 5 for any provider or
+/// internal failure. (2 app not found and 4 usage are decided by the caller.)
+pub fn advise_exit_code(doc: AdviseDoc) -> u8 {
+    if doc.error != "" { return 5u8 }
+    if doc.alternatives.len() == 0u64 { return 5u8 }
+    0u8
+}
+
+/// Selection of the app row for `curfew advise <app>`: exact bundle id, exact
+/// bundle path, or case-insensitive name. Returns `(state, index)` with state
+/// `ok` | `none` | `ambiguous`.
+pub fn advise_find_app(apps: Vec<curfew.memory.MemoryAppRow>, target: str) -> (str, u64) {
+    let t = target.trim().clone()
+    let tl = adv_lower(t.clone())
+    let hits = Vec.new<u64>()
+    for i in 0..apps.len() {
+        let a = apps[i].clone()
+        let hit = false
+        if a.bundle_id.len() > 0u64 && adv_lower(a.bundle_id.clone()) == tl { hit = true }
+        if a.path.len() > 0u64 && adv_lower(a.path.trim().clone()) == tl { hit = true }
+        if adv_lower(a.name.clone()) == tl { hit = true }
+        if tl.starts_with("app:".clone()) && a.bundle_id.len() > 0u64 && adv_lower(a.bundle_id.clone()) == tl[4u64..tl.len()].clone() { hit = true }
+        if hit {
+            let seen = false
+            for h in hits.clone() { if h == i { seen = true } }
+            if !seen { hits.push(i) }
+        }
+    }
+    if hits.len() == 0u64 { return ("none".clone(), 0u64) }
+    if hits.len() > 1u64 { return ("ambiguous".clone(), 0u64) }
+    ("ok".clone(), hits[0])
+}

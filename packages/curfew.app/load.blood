@@ -382,6 +382,59 @@ pub fn load_memory(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     if s.selected_mem_proc >= s.memory_doc.processes.len() { s.selected_mem_proc = 0u64 }
 }
 
+/// Fulfil a pending advisor request (M4). Only the card's explicit
+/// `AdviceAsk`/`AdviceRegenerate` click sets `want_advice_load`, so this never
+/// runs from a scan, a memory load, a timer or a restart. QA/fixture mode
+/// (`CURFEW_QA_ADVICE` / a fixture corpus) uses the deterministic fixture
+/// document and makes no provider call. Live mode asks the configured provider
+/// once through `curfew.advise.advise_run` — the only networked call in the app —
+/// with the cache under the store root. Advisory only: it cannot install,
+/// change a setting or restart anything, and rules stay authoritative.
+pub fn do_advice(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    s.want_advice_load = false
+    let refresh = s.advice_refresh
+    s.advice_refresh = false
+    if !s.memory_loaded || s.memory_doc.apps.len() == 0u64 {
+        s.advice_loading = false
+        return
+    }
+    let sel = selected_index(s.selected_mem_app, s.memory_doc.apps.len())
+    let a = s.memory_doc.apps[sel].clone()
+    let now = if s.now > 0u64 { s.now } else { curfew.scan.now_secs() }
+    let k = advice_app_key(a.clone())
+    if s.qa_mode && s.qa_advice != "" {
+        if s.qa_advice == "loading" {
+            // Capture-only state: stay in `loading` with no answer; no call is made.
+            s.advice_doc = curfew.advise.AdviseDoc {}
+            s.advice_for = k.clone()
+            s.advice_loaded = false
+            s.advice_loading = true
+            return
+        }
+        s.advice_doc = curfew.advise.advise_fixture_doc(s.advice_fixture_dir.clone(), s.qa_advice.clone(), a.name.clone(), a.bundle_id.clone(), now)
+        s.advice_for = k.clone()
+        s.advice_loaded = true
+        s.advice_loading = false
+        return
+    }
+    if s.memory_from_fixture {
+        // Fixture corpus without a QA advice case: deterministic fixture, no network.
+        s.advice_doc = curfew.advise.advise_fixture_doc(s.advice_fixture_dir.clone(), "fixture".clone(), a.name.clone(), a.bundle_id.clone(), now)
+        s.advice_for = k.clone()
+        s.advice_loaded = true
+        s.advice_loading = false
+        return
+    }
+    let installed = curfew.advise.advise_installed_apps(s.ctx.home.clone())
+    let payload = curfew.advise.advise_payload(s.memory_doc.clone(), a.clone(), installed.clone(), curfew.advise.advise_host_arch(), curfew.advise.advise_macos_major())
+    let cfg = curfew.advise.advise_cfg_from_env()
+    let root = if s.store_override.len() > 0u64 { s.store_override.clone() } else { s.store.root.clone() }
+    s.advice_doc = curfew.advise.advise_run(payload, cfg, installed, root, refresh, now)
+    s.advice_for = k.clone()
+    s.advice_loaded = true
+    s.advice_loading = false
+}
+
 /// Reveal a plist / config in Finder or open the Login Items settings deep link with
 /// `/usr/bin/open` (bounded 3 s). Never runs in fixture/QA mode: the note says so and
 /// no Finder/Settings window opens during captures.

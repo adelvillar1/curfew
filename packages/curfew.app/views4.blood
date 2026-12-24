@@ -1,12 +1,13 @@
-/// M2/M3 Memory view: memory pressure, metrics, memory atlas, top apps,
+/// M2/M3/M4 Memory view: memory pressure, metrics, memory atlas, top apps,
 /// selected-app inspector, top processes and witness history state, matching the
 /// approved memory mockup (night/paper tokens). Fixture or live `curfew memory`
 /// model only. M3 adds restart affordances: a `Restart <App>…` button in the
 /// inspector and per-row `Restart app…` / `Restart service…` buttons in Top
 /// processes, each opening the preview modal. Every action is a message; the
 /// guards are `curfew.exec.restart_*_ui_block` (pure) and the modal/apply live in
-/// modals.blood + load.blood. This file never runs a process, never signals,
-/// never writes and never calls a model/network.
+/// modals.blood + load.blood. M4 adds the `Better-citizen alternatives` card
+/// (advisory only, explicit click, no install button). This file never runs a
+/// process, never signals, never writes and never calls a model/network.
 namespace curfew.app
 
 // ---------------------------------------------------------------- helpers
@@ -199,7 +200,7 @@ pub fn view_memory(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, cw: f32, wi
         v.spacer("g6", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
         v.text("capnote", ellip(note, mem_chars(cw, 40.0)), sk.tiny_muted)
     }
-    foot_note(mut v, sk, "Summed RSS counts shared pages per process — app totals are not physical memory. Restart opens a preview: apply runs only after Confirm, journals intent and outcome, quits an app gracefully and reopens it (never a force-kill) or runs `launchctl kickstart -k gui/<uid>/<label>` for a running user service. Hermes stays protected; standalone processes are inspect-only; no AI call exists in this build.")
+    foot_note(mut v, sk, "Summed RSS counts shared pages per process — app totals are not physical memory. Restart opens a preview: apply runs only after Confirm, journals intent and outcome, quits an app gracefully and reopens it (never a force-kill) or runs `launchctl kickstart -k gui/<uid>/<label>` for a running user service. Hermes stays protected; standalone processes are inspect-only. The alternatives card asks the configured model only when you press its button: the reply is advisory, cached for 7 days, and can never install an app, change a setting or authorize a restart.")
 }
 
 // ---------------------------------------------------------------- memory atlas
@@ -434,6 +435,7 @@ fn mem_inspector(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew.m
             } else {
                 v.text("rnote2", "Restart opens a preview (graceful quit → reopen, or a named refusal); nothing runs until Confirm.", sk.tiny_muted)
             }
+            advice_card(mut v, s, p, sk, a.clone(), iw)
             sec_label(mut v, sk, p, "Processes")
             let idxs = curfew.memory.mem_view_app_proc_indices(doc.clone(), a.clone())
             v.row("ph", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -567,6 +569,103 @@ fn mem_procs_table(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, doc: curfew
         v.col("pnote", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
             let lines = wrap_lines(note.clone(), note_chars)
             for j in 0..lines.len() { v.text("l${j}", lines[j].clone(), sk.tiny_muted) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- alternatives card (M4)
+
+fn adv_chip_col(p: Pal, kind: str) -> ui.Color {
+    if kind == "system" { return p.sage }
+    if kind == "installed" { return p.accent }
+    p.slate
+}
+
+/// M4 `Better-citizen alternatives` — the AI alternatives advisor card in the
+/// selected-app inspector, below the actions. Advisory only: the `Suggest
+/// alternatives` / `↻ Regenerate` button sends a message (`AdviceAsk` /
+/// `AdviceRegenerate`) and nothing else; this view never asks the provider,
+/// never installs anything and never changes the restart action. The System /
+/// Installed / Not installed chip comes from the owner's installed apps (derived
+/// in curfew.advise), not from the model's claim. Copy states the redacted
+/// fields the model sees. Every state (idle, loading, result, cached,
+/// unavailable, error) is drawn from the document and pure view helpers.
+fn advice_card(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, a: curfew.memory.MemoryAppRow, iw: f32) {
+    let chars = if ((iw - 56.0) / 6.2).to_u64() < 18u64 { 18u64 } else { ((iw - 56.0) / 6.2).to_u64() }
+    let key_here = advice_app_key(a.clone())
+    let mine = s.advice_for == key_here
+    let d = if mine { s.advice_doc.clone() } else { curfew.advise.AdviseDoc {} }
+    let loading = s.advice_loading
+    let state = curfew.advise.advise_view_state(d.clone(), loading)
+    let box = v.style(ui.Style { border_w: 1.0, border: .Some(p.line_soft), radius: 8.0, pad: ui.Insets.zero() })
+    v.col("adv", ui.Box { style: box, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.col("advb", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 9.0 } }) { mut v =>
+            v.row("advh", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("t", "Better-citizen alternatives", st(mut v, 11.5, ui.FACE_SEMIBOLD, p.ink))
+                v.space()
+                if state == "idle" {
+                    btn(mut v, "adv_ask", p, curfew.advise.advise_view_button(d.clone(), loading), false, !loading, msg0(.AdviceAsk))
+                } else {
+                    btn(mut v, "adv_reg", p, curfew.advise.advise_view_button(d.clone(), loading), false, !loading, msg0(.AdviceRegenerate))
+                }
+            }
+            v.text("lbl", "AI suggestion · advisory, not a benchmark", sk.tiny_muted)
+            if state == "loading" {
+                v.row("ld", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, "d", p.accent, 6.0)
+                    v.text("t", curfew.advise.advise_view_headline(d.clone(), true), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                }
+                v.text("ldn", "one bounded request to your configured provider (20 s cap); nothing else in Curfew talks to the network", sk.tiny_muted)
+            } else if state == "idle" {
+                v.text("idl", "Generated on request: press Suggest alternatives. Nothing is sent until you ask.", sk.tiny_muted)
+            } else if state == "result" || state == "cached" {
+                let hcol: ui.Color = if state == "cached" { p.amber } else { p.sage }
+                v.row("pv", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, "d", hcol, 6.0)
+                    v.text("t", curfew.advise.advise_view_headline(d.clone(), false), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                }
+                v.text("prov", ellip(curfew.advise.advise_view_provenance(d.clone(), false, mem_clock_hms(d.generated_at)), chars), sk.mono_tiny)
+                let mdl = curfew.advise.advise_view_model(d.clone())
+                if mdl.len() > 0u64 { v.text("model", ellip(mdl, chars), sk.mono_tiny) }
+                for i in 0..d.alternatives.len() {
+                    let alt = d.alternatives[i].clone()
+                    v.col("alt${i}", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.row("ah${i}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.text("n", ellip(alt.name.clone(), chars), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                            v.space()
+                            chip(mut v, "tag", 10.0, p, curfew.advise.advise_view_chip(alt.kind.clone()), adv_chip_col(p, alt.kind.clone()))
+                        }
+                        if alt.why.len() > 0u64 {
+                            let wl = wrap_lines(alt.why.clone(), chars)
+                            let wn = if wl.len() > 3u64 { 3u64 } else { wl.len() }
+                            for j in 0..wn { v.text("w${j}", wl[j].clone(), sk.tiny_muted) }
+                        }
+                        if alt.tradeoff.len() > 0u64 {
+                            let tl = wrap_lines("tradeoff: ${alt.tradeoff}".clone(), chars)
+                            let tn = if tl.len() > 2u64 { 2u64 } else { tl.len() }
+                            for j in 0..tn { v.text("t${j}", tl[j].clone(), sk.tiny_muted) }
+                        }
+                        let cf = curfew.advise.advise_view_conf(alt.confidence)
+                        if cf.len() > 0u64 { v.text("c", cf, sk.mono_tiny) }
+                    }
+                }
+            } else {
+                v.row("er", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, "d", p.rust, 6.0)
+                    v.text("t", curfew.advise.advise_view_headline(d.clone(), false), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                }
+                v.text("prov", ellip(curfew.advise.advise_view_provenance(d.clone(), false, "—".clone()), chars), sk.mono_tiny)
+                let mdl = curfew.advise.advise_view_model(d.clone())
+                if mdl.len() > 0u64 { v.text("model", ellip(mdl, chars), sk.mono_tiny) }
+                let rl = wrap_lines(curfew.advise.advise_view_reason(d.clone()), chars)
+                let rn = if rl.len() > 4u64 { 4u64 } else { rl.len() }
+                for j in 0..rn { v.text("r${j}", rl[j].clone(), sk.tiny_muted) }
+                v.text("nf", "Nothing was fabricated: no alternative is shown when the provider is unavailable or when its reply is rejected.", sk.tiny_muted)
+            }
+            let dl = wrap_lines(curfew.advise.ADV_NOTE_PAYLOAD.clone(), chars)
+            let dn = if dl.len() > 3u64 { 3u64 } else { dl.len() }
+            for j in 0..dn { v.text("dn${j}", dl[j].clone(), sk.tiny_muted) }
+            v.text("nof", "Curfew never installs an app, changes a setting or restarts anything because of a suggestion: the card is narrative advice only and rules stay authoritative.", sk.tiny_muted)
         }
     }
 }

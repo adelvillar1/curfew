@@ -1,0 +1,4 @@
+{
+  "status": 200,
+  "content": "[{\"name\":\"A\",\"kind\":\"system\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.1},{\"name\":\"B\",\"kind\":\"third_party\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.1},{\"name\":\"C\",\"kind\":\"third_party\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.1},{\"name\":\"D\",\"kind\":\"third_party\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.1},{\"name\":\"E\",\"kind\":\"third_party\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.1}]"
+}

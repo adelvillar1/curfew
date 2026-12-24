@@ -1,0 +1,398 @@
+/// Curfew M4: the AI alternatives advisor — provider client (the only
+/// networked path in the project).
+///
+/// Explicit on-demand only: `curfew advise <app>` or an explicit click on the
+/// Memory inspector card. Nothing in scan, memory load, witness, startup/MCP,
+/// restart or the UI render path can reach this file.
+///
+/// Transport: `/usr/bin/python3 -I -c <stdlib urllib client>` spawned with a
+/// *replaced* environment that holds only the API key and a minimal PATH; the
+/// redacted payload goes over the child's stdin; the key is never in argv,
+/// never in the payload, never printed, logged, journaled or cached. One
+/// attempt, no retries: 18 s provider timeout, hard child kill at 20 s,
+/// response capped at 256 KiB. Missing key, offline, HTTP error, timeout and
+/// malformed replies become explicit `unavailable:` / `error:` states — no
+/// alternative is ever fabricated.
+namespace curfew.advise
+
+/// Resolved provider configuration. Deliberately not `std.Json`: the API key
+/// has no encoder, so it cannot be serialized into a document by accident.
+pub struct AdviseCfg {
+    url: str = ""
+    model: str = ""
+    api_key: str = ""
+    timeout_secs: u64 = ADV_HTTP_TIMEOUT_SECS
+}
+
+@derive(Eq, std.Json)
+pub struct AdvHttpRes {
+    ok: bool = false
+    status: u64 = 0
+    body: str = ""
+    error: str = ""
+    elapsed_ms: u64 = 0
+}
+
+/// What the child is allowed to see: url, request body, timeouts, size cap.
+/// The key travels only in the child's environment.
+@derive(std.Json)
+struct AdvChildReq {
+    url: str = ""
+    body: str = ""
+    timeout_s: u64 = 0
+    max_bytes: u64 = 0
+}
+
+@derive(std.Json)
+struct AdvChildRes {
+    ok: Option<bool> = std.Option<bool>.None
+    status: Option<u64> = std.Option<u64>.None
+    body: Option<str> = std.Option<str>.None
+    error: Option<str> = std.Option<str>.None
+}
+
+/// Stdlib-only HTTP POST child (Python 3.9 compatible). Reads
+/// `{url, body, timeout_s, max_bytes}` from stdin, reads the bearer token from
+/// `OPENCODE_GO_API_KEY` in its own environment, POSTs the body, and prints
+/// `{ok, status, body, error}`. It never prints the key, the headers or the
+/// URL, and it caps the response itself.
+const ADV_CLIENT_PY: str = r#"import json, os, sys, socket, urllib.request, urllib.error
+try:
+    req = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    url = req.get('url', '')
+    body = req.get('body', '').encode('utf-8')
+    tmo = float(req.get('timeout_s', 18))
+    maxb = int(req.get('max_bytes', 262144))
+    key = os.environ.get('OPENCODE_GO_API_KEY', '')
+    out = {'ok': False, 'status': 0, 'body': '', 'error': ''}
+    try:
+        r = urllib.request.Request(url, data=body, method='POST')
+        r.add_header('Content-Type', 'application/json')
+        r.add_header('Accept', 'application/json')
+        r.add_header('User-Agent', 'curfew-advisor/2.0')
+        r.add_header('Authorization', 'Bearer ' + key)
+        with urllib.request.urlopen(r, timeout=tmo) as resp:
+            st = int(getattr(resp, 'status', 0))
+            raw = resp.read(maxb + 1)
+            out['status'] = st
+            if len(raw) > maxb:
+                out['error'] = 'response-too-large'
+            else:
+                out['ok'] = 200 <= st < 300
+                out['body'] = raw.decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        try:
+            out['status'] = int(e.code)
+        except Exception:
+            out['status'] = 0
+        try:
+            raw = e.read(maxb + 1)
+            out['body'] = raw[:maxb].decode('utf-8', 'replace')
+        except Exception:
+            out['body'] = ''
+        out['error'] = 'http-%d' % out['status']
+    except (socket.timeout, TimeoutError):
+        out['error'] = 'timeout'
+    except urllib.error.URLError as e:
+        why = getattr(e, 'reason', None)
+        if isinstance(why, (socket.timeout, TimeoutError)):
+            out['error'] = 'timeout'
+        else:
+            out['error'] = 'offline'
+    except Exception:
+        out['error'] = 'client-error'
+    sys.stdout.write(json.dumps(out))
+except Exception:
+    sys.stdout.write(json.dumps({'ok': False, 'status': 0, 'body': '', 'error': 'client-error'}))
+"#;
+
+fn adv_env_non_empty(name: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name.clone()) {
+        .Some(v) => v.trim().clone(),
+        .None => "".clone(),
+    }
+}
+
+/// Extract one key from a `.env` text (first match; `export ` prefixes and
+/// single/double quotes tolerated). The value is never logged or returned in
+/// any document.
+pub fn advise_dotenv_value(text: str, name: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.len() == 0u64 || t.starts_with("#".clone()) { continue }
+        let body = if t.starts_with("export ".clone()) { t[7u64..t.len()].trim().clone() } else { t.clone() }
+        let eq = try { std.text.find(body.clone(), "=".clone())? } catch { NotFound { .. } => 0u64 }
+        if eq == 0u64 { continue }
+        let k = body[0u64..eq].trim().clone()
+        if k != name { continue }
+        let val = body[eq + 1u64..body.len()].trim().clone()
+        if val.len() >= 2u64 {
+            let first = val.byte(0u64)
+            let last = val.byte(val.len() - 1u64)
+            if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+                return val[1u64..val.len() - 1u64].trim().clone()
+            }
+        }
+        return val
+    }
+    "".clone()
+}
+
+/// Key from `~/.hermes/.env` when the environment does not carry one. Only the
+/// named key is read; the file text goes nowhere else.
+pub fn advise_dotenv_key(home: str, name: str) -> str needs { std.sys.Fs } {
+    if home.len() == 0u64 { return "".clone() }
+    let path = "${home}/.hermes/.env".clone()
+    let exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !exists { return "".clone() }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+    advise_dotenv_value(text, name)
+}
+
+/// Resolve the provider configuration: `CURFEW_ADVISOR_URL`,
+/// `CURFEW_ADVISOR_MODEL`, then `CURFEW_ADVISOR_API_KEY` (local stub fixture)
+/// or `OPENCODE_GO_API_KEY` (environment, then `~/.hermes/.env`).
+pub fn advise_cfg_from_env() -> AdviseCfg needs { std.sys.Env, std.sys.Fs } {
+    let url = adv_env_non_empty(curfew.advise.ADV_URL_ENV.clone())
+    let model = adv_env_non_empty(curfew.advise.ADV_MODEL_ENV.clone())
+    let key = adv_env_non_empty(curfew.advise.ADV_KEY_OVERRIDE_ENV.clone())
+    let key2 = if key.len() > 0u64 { key } else { adv_env_non_empty(curfew.advise.ADV_KEY_ENV.clone()) }
+    let key3 = if key2.len() > 0u64 {
+        key2
+    } else {
+        let home = std.sys.Env.var("HOME") ?? "".clone()
+        advise_dotenv_key(home.clone(), curfew.advise.ADV_KEY_ENV.clone())
+    }
+    AdviseCfg {
+        url: if url.len() > 0u64 { url } else { curfew.advise.ADV_URL_DEFAULT.clone() },
+        model: if model.len() > 0u64 { model } else { curfew.advise.ADV_MODEL_DEFAULT.clone() },
+        api_key: key3,
+        timeout_secs: curfew.advise.ADV_HTTP_TIMEOUT_SECS,
+    }
+}
+
+/// One bounded POST through the stdlib child. `cfg.api_key` goes to the child
+/// only as an environment variable; the request body goes over stdin.
+pub fn advise_http_post(cfg: AdviseCfg, body: str) -> AdvHttpRes needs { std.sys.Process } {
+    let req = AdvChildReq {
+        url: cfg.url.clone(),
+        body: body.clone(),
+        timeout_s: cfg.timeout_secs,
+        max_bytes: curfew.advise.ADV_MAX_RESPONSE_BYTES,
+    }
+    let cmd = std.sys.command(curfew.advise.ADV_STUB_PY.clone())
+    std.sys.arg(mut cmd, "-I".clone())
+    std.sys.arg(mut cmd, "-c".clone())
+    std.sys.arg(mut cmd, ADV_CLIENT_PY.clone())
+    let envs = Vec.new<str>()
+    envs.push("${curfew.advise.ADV_KEY_ENV}=${cfg.api_key}".clone())
+    envs.push("PATH=/usr/bin:/bin".clone())
+    cmd.env = std.Option.Some { value: envs }
+    let cap_s = cfg.timeout_secs + 2u64
+    std.sys.timeout(mut cmd, cap_s * 1000000000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch {
+        std.sys.IoError { .. } => {
+            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "spawn-failed".clone(), elapsed_ms: 0u64 }
+        }
+    }
+    let wrote = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(std.json.encode(req)))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    let out = try { std.sys.PipeChild.close(move child)? } catch {
+        std.sys.IoError { .. } => {
+            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: 0u64 }
+        }
+    }
+    let ms = out.elapsed_ms
+    if out.timed_out {
+        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "timeout".clone(), elapsed_ms: ms }
+    }
+    if !wrote {
+        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: ms }
+    }
+    let exit_ok = match out.status {
+        std.sys.Exit.Code { code: c } => c == 0u8,
+        std.sys.Exit.Signal { number: _ } => false,
+        std.sys.Exit.Unknown => false,
+    }
+    if !exit_ok {
+        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-exit".clone(), elapsed_ms: ms }
+    }
+    let pres: AdvChildRes = try { std.json.decode<AdvChildRes>(out.stdout.clone())? } catch {
+        std.json.Bad { .. } => {
+            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: ms }
+        }
+    }
+    AdvHttpRes {
+        ok: pres.ok ?? false,
+        status: pres.status ?? 0u64,
+        body: pres.body ?? "".clone(),
+        error: pres.error ?? "".clone(),
+        elapsed_ms: ms,
+    }
+}
+
+fn adv_error_doc(payload: AdvisePayload, model: str, code: str, note: str) -> AdviseDoc {
+    AdviseDoc {
+        app: payload.app.clone(), bundle_id: payload.bundle_id.clone(), generated_at: 0u64, model: model.clone(),
+        cached: false, alternatives: Vec.new<AdviseAlt>(), note: curfew.model.sanitize_max(note.clone(), curfew.advise.ADV_MAX_NOTE), error: code.clone(),
+    }
+}
+
+/// Cache write (success only; never called on an error or unavailable result).
+fn adv_cache_write(path: str, doc: AdviseDoc) -> bool needs { std.sys.Fs } {
+    let dir = try { std.path.parent(path.clone())? } catch { std.NotFound { .. } => "".clone() }
+    if dir.len() > 0u64 && dir != "." {
+        let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+    try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(std.json.encode(doc.clone())))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Run the advisor for one payload: cache (TTL 7 days, bypassed by `refresh`)
+/// or one bounded provider attempt, then a strict parse. Writes the cache only
+/// on a valid reply; `store_root` empty disables the cache entirely. Never
+/// fabricates alternatives: every failure is an explicit `unavailable:` or
+/// `error:` state with a sanitized reason.
+pub fn advise_run(payload: AdvisePayload, cfg: AdviseCfg, installed: Vec<AdviseInstalled>, store_root: str, refresh: bool, now: u64) -> AdviseDoc needs {
+    std.sys.Process, std.sys.Fs
+} {
+    let key = advise_cache_key(payload.clone(), cfg.model.clone())
+    let path = if store_root.len() > 0u64 { advise_cache_path(store_root.clone(), key.clone()) } else { "".clone() }
+    let mut_note = "".clone()
+
+    if !refresh && path.len() > 0u64 {
+        let exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+                std.sys.IoError { .. } => "".clone()
+                std.Malformed { .. } => "".clone()
+            }
+            let sel = advise_cache_eval(text, now, payload.clone(), cfg.model.clone())
+            if sel.state == "hit" {
+                let note_core = if sel.doc.note.len() > 0u64 { sel.doc.note.clone() } else { curfew.advise.ADV_NOTE_ADVISORY.clone() }
+                return AdviseDoc {
+                    app: sel.doc.app.clone(),
+                    bundle_id: sel.doc.bundle_id.clone(),
+                    generated_at: sel.doc.generated_at,
+                    model: sel.doc.model.clone(),
+                    cached: true,
+                    alternatives: sel.doc.alternatives.clone(),
+                    note: curfew.model.sanitize_max("${note_core} · cached answer: no call was made for this request".clone(), curfew.advise.ADV_MAX_NOTE),
+                    error: "".clone(),
+                }
+            }
+            if sel.state == "expired" {
+                mut_note = "a cached answer older than 7 days was ignored".clone()
+            } else {
+                mut_note = "the cache entry was unreadable and was ignored".clone()
+            }
+        }
+    }
+
+    // ---- one bounded provider attempt (no retry) ----
+    if cfg.api_key.trim().len() == 0u64 {
+        let d = adv_error_doc(payload.clone(), cfg.model.clone(), "unavailable:no-api-key".clone(), "unavailable: no API key — set ${curfew.advise.ADV_KEY_ENV} in the environment or ~/.hermes/.env, then ask again; nothing was sent and nothing was fabricated".clone())
+        return d
+    }
+    let body = advise_chat_body(payload.clone(), cfg.model.clone())
+    let res = advise_http_post(cfg.clone(), body)
+    if res.error == "timeout" {
+        let extra = if mut_note.len() > 0u64 { " · ${mut_note}" } else { "".clone() }
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "unavailable:timeout".clone(), "unavailable: the provider did not answer within ${curfew.advise.ADV_TIMEOUT_SECS} s; nothing was stored${extra}".clone())
+    }
+    if res.error == "offline" {
+        let extra = if mut_note.len() > 0u64 { " · ${mut_note}" } else { "".clone() }
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "unavailable:offline".clone(), "unavailable: the provider could not be reached (offline or connection refused); nothing was stored${extra}".clone())
+    }
+    if res.error == "response-too-large" {
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "error:reply-too-large".clone(), "the reply exceeded ${curfew.advise.ADV_MAX_RESPONSE_BYTES} bytes and was discarded; nothing was fabricated".clone())
+    }
+    if res.error == "spawn-failed" || res.error == "client-exit" || res.error == "client-error" {
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "error:transport".clone(), "the local transport child failed (${res.error}); nothing was sent or stored".clone())
+    }
+    if res.error.starts_with("http-".clone()) {
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "unavailable:${res.error}".clone(), "unavailable: the provider answered HTTP ${res.status} (${res.error}); the response was not used and nothing was stored".clone())
+    }
+    if !res.ok {
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "error:provider".clone(), "the provider did not return a successful reply; nothing was stored".clone())
+    }
+    let envb: AdvChatBody = try { std.json.decode<AdvChatBody>(res.body.clone())? } catch {
+        std.json.Bad { .. } => AdvChatBody {}
+    }
+    let content = match envb.choices {
+        .Some(list) => {
+            if list.len() == 0u64 { "".clone() } else {
+                match list[0].message.clone() {
+                    .Some(m) => m.content ?? "".clone(),
+                    .None => "".clone(),
+                }
+            }
+        }
+        .None => "".clone(),
+    }
+    if content.trim().len() == 0u64 {
+        return adv_error_doc(payload.clone(), cfg.model.clone(), "error:bad-envelope".clone(), "the provider reply was not a chat-completions envelope with message content; nothing was used or stored".clone())
+    }
+    let parsed = advise_parse_reply(content, installed.clone())
+    if !parsed.ok {
+        let extra = if mut_note.len() > 0u64 { " · ${mut_note}" } else { "".clone() }
+        return adv_error_doc(payload.clone(), cfg.model.clone(), parsed.error.clone(), "${parsed.note}${extra}".clone())
+    }
+    let claimed_note = parsed.note.clone()
+    let note_full = if claimed_note.len() > 0u64 {
+        "${curfew.advise.ADV_NOTE_ADVISORY} · ${claimed_note}".clone()
+    } else { curfew.advise.ADV_NOTE_ADVISORY.clone() }
+    let stored = AdviseDoc {
+        app: payload.app.clone(),
+        bundle_id: payload.bundle_id.clone(),
+        generated_at: now,
+        model: cfg.model.clone(),
+        cached: false,
+        alternatives: parsed.alts.clone(),
+        note: nu_extra(note_full.clone(), mut_note.clone()),
+        error: "".clone(),
+    }
+    let wrote = if path.len() > 0u64 { adv_cache_write(path.clone(), stored.clone()) } else { true }
+    let note_out = if !wrote { "${note_full} · cache write failed (the answer is still shown)" } else { stored.note.clone() }
+    AdviseDoc {
+        app: stored.app.clone(), bundle_id: stored.bundle_id.clone(), generated_at: stored.generated_at,
+        model: stored.model.clone(), cached: false, alternatives: stored.alternatives.clone(),
+        note: curfew.model.sanitize_max(note_out.clone(), curfew.advise.ADV_MAX_NOTE), error: "".clone(),
+    }
+}
+
+fn nu_extra(base: str, extra: str) -> str {
+    if extra.len() > 0u64 { "${base} · ${extra}" } else { base.clone() }
+}
+
+/// QA fixture document: `<dir>/<case>.json` when that file exists and decodes,
+/// else the built-in deterministic fixture for the case. Never networked.
+pub fn advise_fixture_doc(dir: str, case: str, app_name: str, bundle_id: str, now: u64) -> AdviseDoc needs { std.sys.Fs } {
+    if dir.len() > 0u64 && case.len() > 0u64 {
+        let path = "${dir}/${case}.json".clone()
+        let exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            let text = try { std.sys.Fs.read_text(path.clone())? } catch {
+                std.sys.IoError { .. } => "".clone()
+                std.Malformed { .. } => "".clone()
+            }
+            if text.len() > 0u64 {
+                let d: AdviseDoc = try { std.json.decode<AdviseDoc>(text.clone())? } catch { std.json.Bad { .. } => AdviseDoc {} }
+                if d.alternatives.len() > 0u64 || d.error != "" {
+                    let app = if d.app.len() > 0u64 { d.app.clone() } else { curfew.model.sanitize_max(app_name.clone(), curfew.advise.ADV_MAX_APP_NAME) }
+                    let bid = if d.bundle_id.len() > 0u64 { d.bundle_id.clone() } else { curfew.model.sanitize_max(bundle_id.clone(), curfew.advise.ADV_MAX_BUNDLE) }
+                    return AdviseDoc {
+                        app, bundle_id: bid, generated_at: d.generated_at, model: d.model.clone(), cached: d.cached,
+                        alternatives: d.alternatives.clone(), note: d.note.clone(), error: d.error.clone(),
+                    }
+                }
+            }
+        }
+    }
+    advise_qa_doc(case.clone(), app_name.clone(), bundle_id.clone(), now)
+}

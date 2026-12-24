@@ -1,0 +1,4 @@
+{
+  "status": 200,
+  "content": "[{\"name\":\"Safari\",\"kind\":\"system\",\"why\":\"Built into macOS.\",\"tradeoff\":\"WebKit only.\",\"confidence\":0.6},{\"name\":\"Orion\",\"kind\":\"installed\",\"why\":\"Model claims this is installed.\",\"tradeoff\":\"Model may be wrong.\",\"confidence\":0.4},{\"name\":\"LibreWolf\",\"kind\":\"system\",\"why\":\"Model claims this is a system app.\",\"tradeoff\":\"Model may be wrong.\",\"confidence\":0.2}]"
+}

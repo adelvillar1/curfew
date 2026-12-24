@@ -30,6 +30,7 @@ fn usage() needs { std.sys.Stdio } {
     err("       curfew mcp restore <journal-id> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew restart app <bundle|name|path> [--dry-run|--yes] [--json] [--store DIR]\n")
     err("       curfew restart service <label> [--dry-run|--yes] [--json] [--store DIR]\n")
+    err("       curfew advise <app> [--json] [--refresh] [--store DIR]\n")
     err("       curfew all [--listening] [--source launchd|shell|ssh|cron|supervisor|init|unknown]...\n")
     err("                  [--since 1h|30m|2d|EPOCH] [--parent PID]... [--warnings]\n")
     err("                  [--summary] [--short|--tree] [--json] [--fixtures DIR] [--store DIR]\n")
@@ -67,6 +68,8 @@ struct Args {
     startup_filter: str = ""
     // `memory` row cap (1..200; default curfew.memory.DEFAULT_TOP)
     top: str = ""
+    // `advise --refresh`: bypass the cached answer (still rewrites the cache)
+    refresh: bool = false
     // `mcp uninstall` selectors (N3)
     froms: Vec<str> = []
     all: bool = false
@@ -87,6 +90,8 @@ fn parse_args() -> Args needs { std.sys.Env } {
                     a.json = true
                 } else if v == "--fresh" {
                     a.fresh = true
+                } else if v == "--refresh" {
+                    a.refresh = true
                 } else if v == "--dry-run" {
                     a.dry_run = true
                 } else if v == "--yes" {
@@ -1224,6 +1229,77 @@ fn run_mcp(args: Args) -> u8 needs {
     curfew.model.mcp_exit_code(doc)
 }
 
+/// `curfew advise <app> [--json] [--refresh] [--store DIR]` (Memory M4): the
+/// only networked verb in Curfew. Resolves one running app in the memory
+/// inventory by name, bundle id (`app:<bundle>` accepted) or bundle path, builds
+/// the redacted payload and asks the configured provider once (OpenAI-compatible
+/// chat completions via a bounded `/usr/bin/python3` child; 20 s hard budget).
+/// Advisory only: nothing is installed, changed or restarted, no verdict moves,
+/// and no alternative is fabricated — a missing key, offline provider, HTTP
+/// error, timeout or malformed reply is an explicit `unavailable:`/`error:`
+/// document. The cache lives under `<store>/advice` (BLAKE3 of
+/// app+bundle+version+RSS bucket+procs bucket+model; 7-day TTL; `--refresh`
+/// bypasses the read and rewrites it; errors never write). Exit codes: 0 answer
+/// (fresh or cached), 2 app not found/not running, 4 usage, 5 provider/internal.
+fn run_advise(args: Args) -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    if args.rest.len() != 1u64 {
+        err("curfew advise: usage is curfew advise <app> [--json] [--refresh] [--store DIR]\n")
+        usage()
+        return 4u8
+    }
+    if args.use_fixtures || args.fresh || args.dry_run || args.yes || args.pids.len() > 0u64
+        || args.ports.len() > 0u64 || args.files.len() > 0u64 || args.apps.len() > 0u64
+        || args.ids.len() > 0u64 || args.exact || args.short || args.tree || args.warnings
+        || args.listening || args.summary || args.sources.len() > 0u64 || args.since != ""
+        || args.parents.len() > 0u64 || args.once || args.interval != "" || args.startup_filter != ""
+        || args.top != "" || args.all || args.stop || args.quarantine_install || args.froms.len() > 0u64 {
+        err("curfew advise: inventory flags do not apply (usage: curfew advise <app> [--json] [--refresh] [--store DIR])\n")
+        return 4u8
+    }
+    let target = args.rest[0].clone()
+    if target.trim().len() == 0u64 {
+        err("curfew advise: app must not be empty\n")
+        return 4u8
+    }
+    let home = curfew.scan.home_dir()
+    let store = if args.store.len() > 0u64 {
+        curfew.exec.store_at(args.store.clone(), home.clone())
+    } else {
+        curfew.exec.store_of_home(home.clone())
+    }
+    // Read-only inventory: the same memory collector the Memory view uses. The
+    // advisor never runs during a scan; here the user asked for this app.
+    let cap = curfew.scan.collect_memory(args.store.clone())
+    let wdir = curfew.witness.witness_dir(store.root.clone())
+    let records = curfew.scan.read_memory_history_dir(wdir, cap.captured_at)
+    let mdoc = curfew.memory.memory_doc_with_history(cap.clone(), curfew.memory.MAX_TOP, records)
+    let (state, idx) = curfew.advise.advise_find_app(mdoc.apps.clone(), target.clone())
+    if state == "none" {
+        err("curfew advise: '${target}' is not a running app on this Mac (absent from the memory inventory); nothing was sent\n")
+        return 2u8
+    }
+    if state == "ambiguous" {
+        err("curfew advise: '${target}' matches more than one running app; use the bundle id or the bundle path\n")
+        return 4u8
+    }
+    let app = mdoc.apps[idx].clone()
+    let installed = curfew.advise.advise_installed_apps(home.clone())
+    let payload = curfew.advise.advise_payload(mdoc.clone(), app.clone(), installed.clone(), curfew.advise.advise_host_arch(), curfew.advise.advise_macos_major())
+    let cfg = curfew.advise.advise_cfg_from_env()
+    let now = curfew.scan.now_secs()
+    let out = curfew.advise.advise_run(payload.clone(), cfg, installed.clone(), store.root.clone(), args.refresh, now)
+    if args.json {
+        say("${std.json.encode(out.clone())}\n")
+    } else {
+        for l in curfew.cli.render_advise(out.clone(), curfew.cli.advise_sent_line(payload.clone(), installed.len()), store.root.clone()) {
+            say("${l}\n")
+        }
+    }
+    curfew.advise.advise_exit_code(out)
+}
+
 /// Hidden worker verb for the process-pool walker (read-only, never spawns):
 /// `curfew __walk d:<path> | s:<path> ...` walks each path (d = deep, s = shallow)
 /// and prints one WalkMsg JSON line per task. Roots may contain any character
@@ -1278,6 +1354,14 @@ pub fn main() -> u8 needs {
         err("curfew ${args.verb}: --top applies to `curfew memory` only\n")
         usage()
         return 4u8
+    }
+    if args.verb != "advise" && args.refresh {
+        err("curfew ${args.verb}: --refresh applies to `curfew advise` only\n")
+        usage()
+        return 4u8
+    }
+    if args.verb == "advise" {
+        return run_advise(args)
     }
     if args.verb == "memory" {
         return run_memory(args)

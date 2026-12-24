@@ -1,0 +1,8 @@
+Package {
+    name: "curfew.advise"
+    version: "0.0.1"
+    deps: [
+        Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
+        Dep { name: "curfew.memory", source: .Path { path: "../curfew.memory" } }
+    ]
+}

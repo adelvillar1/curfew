@@ -1,0 +1,4 @@
+{
+  "status": 200,
+  "content": "[{\"name\":\"\\u001b[31mEvil\\u001b[0m App\",\"kind\":\"third_party\",\"why\":\"why with \\u0007 bell and \\u001b[2J clear and a very long sentence that keeps going well past the two hundred and forty character cap so the sanitizer has to cut it at a character boundary without breaking the document shape at all, truly long\",\"tradeoff\":\"trade\\n\\twith controls\",\"confidence\":3.5}]"
+}

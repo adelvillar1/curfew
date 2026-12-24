@@ -1,0 +1,823 @@
+/// M4 AI alternatives advisor tests: redacted payload, strict reply validation,
+/// installed/system tagging from our own list, provider client against a
+/// localhost stub (no external request), auth via the child environment only,
+/// cache hit/TTL/refresh/corruption, unavailable/error states, QA fixtures,
+/// view strings, exit codes and source-safety assertions that no scan / memory /
+/// witness / startup / MCP / restart / UI-render path can reach the network.
+namespace curfew.tests
+
+// ---------------------------------------------------------------- helpers
+
+@derive(std.Json)
+struct AdvStubReq {
+    method: str = ""
+    path: str = ""
+    auth_present: bool = false
+    auth_ok: bool = false
+    auth_len: u64 = 0
+    auth_scheme: str = ""
+    header_names: Vec<str> = []
+    key_in_body: bool = false
+    body_len: u64 = 0
+    body: str = ""
+}
+
+fn adv_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+fn adv_count(hay: str, needle: str) -> u64 {
+    let n = 0u64
+    let from = 0u64
+    while from < hay.len() {
+        match std.text.find_sub_in(hay.clone(), from, hay.len(), needle.clone()) {
+            .Some(i) => { n += 1u64; from = i + 1u64 }
+            .None => break,
+        }
+    }
+    n
+}
+
+fn adv_mdoc() -> curfew.memory.MemoryDoc needs { std.sys.Fs } {
+    let cap = curfew.scan.collect_memory_fixture("fixtures/memory".clone())
+    curfew.memory.memory_doc_with_history(cap, curfew.memory.DEFAULT_TOP, Vec.new<curfew.memory.MemoryRecord>())
+}
+
+fn adv_app_named(doc: curfew.memory.MemoryDoc, name: str) -> curfew.memory.MemoryAppRow fails { MissingItem } {
+    for a in doc.apps.clone() {
+        if a.name == name { return a.clone() }
+    }
+    fail MissingItem {}
+}
+
+fn adv_installed_fixture() -> Vec<curfew.advise.AdviseInstalled> {
+    let v = Vec.new<curfew.advise.AdviseInstalled>()
+    v.push(curfew.advise.AdviseInstalled { name: "Safari".clone(), bundle_id: "com.apple.Safari".clone(), system: true })
+    v.push(curfew.advise.AdviseInstalled { name: "Firefox".clone(), bundle_id: "org.mozilla.firefox".clone(), system: false })
+    v.push(curfew.advise.AdviseInstalled { name: "Stocks".clone(), bundle_id: "com.apple.stocks".clone(), system: true })
+    v
+}
+
+fn adv_payload_fixture() -> curfew.advise.AdvisePayload needs { std.sys.Fs } fails { MissingItem } {
+    let doc = adv_mdoc()
+    let app = adv_app_named(doc.clone(), "Aurora".clone())?
+    curfew.advise.advise_payload(doc, app, adv_installed_fixture(), "arm64".clone(), 15u64)
+}
+
+fn adv_cfg(url: str, key: str, timeout_secs: u64) -> curfew.advise.AdviseCfg {
+    curfew.advise.AdviseCfg {
+        url: url.clone(), model: curfew.advise.ADV_MODEL_DEFAULT.clone(),
+        api_key: key.clone(), timeout_secs,
+    }
+}
+
+fn adv_stub_start(scenario: str, capture: str, expect_key: str, tag: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3".clone())
+    std.sys.arg(mut cmd, "-I".clone())
+    std.sys.arg(mut cmd, "fixtures/advice/stub_server.py".clone())
+    std.sys.arg(mut cmd, "--scenario".clone())
+    std.sys.arg(mut cmd, scenario.clone())
+    std.sys.arg(mut cmd, "--capture".clone())
+    std.sys.arg(mut cmd, capture.clone())
+    std.sys.arg(mut cmd, "--tag".clone())
+    std.sys.arg(mut cmd, tag.clone())
+    std.sys.arg(mut cmd, "--max-requests".clone())
+    std.sys.arg(mut cmd, "16".clone())
+    let envs = Vec.new<str>()
+    envs.push("STUB_EXPECT_KEY=${expect_key}".clone())
+    envs.push("PATH=/usr/bin:/bin".clone())
+    cmd.env = std.Option.Some { value: envs }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+fn adv_stub_url(mut c: std.sys.IoChild) -> str needs { std.sys.Process } {
+    let buf = std.bytes.Bytes.new()
+    let url = "".clone()
+    let got = false
+    let tries = 0u64
+    while !got && tries < 60u64 {
+        let _n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 100000000u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let txt = try { std.bytes.to_str(buf.view_of())? } catch { std.Malformed { .. } => "".clone() }
+        if txt.contains("PORT ") {
+            let parts = std.text.split(txt.clone(), "\n")
+            for line in parts.clone() {
+                if line.starts_with("PORT ") {
+                    let digits = "".clone()
+                    for ch in line.chars() {
+                        if ch >= 48u32 && ch <= 57u32 { digits = "${digits}${std.text.from_scalar(ch)}" }
+                    }
+                    if digits.len() > 0u64 {
+                        url = "http://127.0.0.1:${digits}/v1/chat/completions".clone()
+                        got = true
+                    }
+                }
+            }
+        }
+        tries += 1u64
+    }
+    url
+}
+
+fn adv_stub_req(capture: str, tag: str, n: u64) -> AdvStubReq needs { std.sys.Fs } {
+    let text = adv_read("${capture}/request_${tag}_${n}.json".clone())
+    try { std.json.decode<AdvStubReq>(text.clone())? } catch { std.json.Bad { .. } => AdvStubReq {} }
+}
+
+// ---------------------------------------------------------------- 1. redacted payload
+
+test "advice: redacted payload carries only app/system facts and installed app names + bundle ids" {
+    provide { std.sys.Host } {
+        let doc = adv_mdoc()
+        let app = adv_app_named(doc.clone(), "Aurora".clone())?
+        let inst = adv_installed_fixture()
+        let payload = curfew.advise.advise_payload(doc.clone(), app.clone(), inst.clone(), "arm64".clone(), 15u64)
+        let pj = std.json.encode(payload.clone())
+        // allowed fields, and only those
+        assert pj.contains("\"App\":\"Aurora\"")
+        assert pj.contains("\"BundleID\":\"com.example.aurora\"")
+        assert pj.contains("\"Version\":\"4.2.1\"")
+        assert pj.contains("\"Arch\":\"arm64\"")
+        assert pj.contains("\"MacOSMajor\":15")
+        assert pj.contains("\"TotalRamGB\":16")
+        assert pj.contains("\"AppTotalRss\":1174405120")
+        assert pj.contains("\"AppProcs\":2")
+        assert pj.contains("\"AppOldestSecs\":94200")
+        assert pj.contains("\"AppFlags\":[\"mem.app_restart_candidate\"]")
+        assert pj.contains("\"SystemSummedRss\":")
+        assert pj.contains("\"SystemProcessCount\":13")
+        assert pj.contains("\"InstalledApps\":[{\"Name\":\"Safari\",\"BundleID\":\"com.apple.Safari\",\"System\":true}")
+        let keys = ["App", "BundleID", "Version", "Arch", "MacOSMajor", "TotalRamGB", "AppTotalRss", "AppProcs",
+            "AppOldestSecs", "AppFlags", "AppTopProcesses", "SystemSummedRss", "SystemProcessCount", "InstalledApps"]
+        for k in keys { assert pj.contains("\"${k}\":") }
+        // redaction: no path, username, hostname, command line, env, file, config, secret
+        assert !pj.contains("/Users")
+        assert !pj.contains("/Applications")
+        assert !pj.contains("Library")
+        assert !pj.contains("Contents/MacOS")
+        assert !pj.contains("curfew-fixture-mac")
+        assert !pj.contains("HOME") && !pj.contains("PATH") && !pj.contains("PWD")
+        assert !pj.contains("OPENCODE") && !pj.contains("sk-") && !pj.contains("Bearer")
+        assert !pj.contains("--no-first-run") && !pj.contains("--type=renderer")
+        assert !pj.contains("\"Path\"") && !pj.contains("\"Command\"") && !pj.contains("\"Cwd\"")
+        // top process names only (no pids, no arguments)
+        assert payload.app_top_processes.len() == 2u64
+        assert payload.app_top_processes[0].name == "aurora" && payload.app_top_processes[0].rss == 671088640u64
+        assert payload.app_top_processes[1].name == "Aurora"
+        // installed apps: names, bundle ids and the system flag only
+        assert payload.installed_apps.len() == 3u64
+        assert payload.installed_apps[0].system && payload.installed_apps[1].bundle_id == "org.mozilla.firefox"
+        // chat body: model, system prompt, the redacted payload as the user message
+        let body = curfew.advise.advise_chat_body(payload.clone(), curfew.advise.ADV_MODEL_DEFAULT.clone())
+        assert body.contains("\"model\":\"deepseek-v4.1-flash\"")
+        assert body.contains("\"role\":\"system\"") && body.contains("\"role\":\"user\"")
+        assert body.contains("STRICT JSON ONLY")
+        assert body.contains("Never give install commands")
+        assert body.contains("\\\"App\\\":\\\"Aurora\\\"")
+        assert !body.contains("/Users") && !body.contains("/Applications") && !body.contains("curfew-fixture-mac")
+        assert !body.contains("Authorization") && !body.contains("OPENCODE_GO_API_KEY")
+        // the cap on the installed list holds
+        let many = Vec.new<curfew.advise.AdviseInstalled>()
+        for i in 0..(curfew.advise.ADV_MAX_INSTALLED + 50u64) {
+            many.push(curfew.advise.AdviseInstalled { name: "App${i}".clone(), bundle_id: "com.example.a${i}".clone(), system: false })
+        }
+        let big = curfew.advise.advise_payload(doc.clone(), app.clone(), many, "".clone(), 15u64)
+        assert big.installed_apps.len() == curfew.advise.ADV_MAX_INSTALLED
+        assert big.arch == "unknown"
+    }
+}
+
+// ---------------------------------------------------------------- 2. strict reply validation
+
+test "advice: reply validation — strict schema, caps, control chars, installed tagging, no fabrication" {
+    let inst = adv_installed_fixture()
+    let good = r#"[{"name":"Safari","kind":"system","why":"Built in.","tradeoff":"WebKit only.","confidence":0.55},{"name":"Firefox","kind":"installed","why":"Present.","tradeoff":"Heavier.","confidence":0.4},{"name":"Orion","kind":"third_party","why":"Light.","tradeoff":"Not installed.","confidence":0.3}]"#.clone()
+    let p = curfew.advise.advise_parse_reply(good.clone(), inst.clone())
+    assert p.ok && p.error == "" && p.alts.len() == 3u64 && p.note == ""
+    assert p.alts[0].name == "Safari" && p.alts[0].kind == "system" && p.alts[0].installed
+    assert p.alts[1].name == "Firefox" && p.alts[1].kind == "installed" && p.alts[1].installed
+    assert p.alts[2].name == "Orion" && p.alts[2].kind == "third_party" && !p.alts[2].installed
+    assert p.alts[0].confidence == 0.55f64
+
+    // the model's own install claim is never trusted: Orion is absent from our list
+    let claim = r#"[{"name":"Safari","kind":"system","why":"w","tradeoff":"t","confidence":0.5},{"name":"Orion","kind":"installed","why":"w","tradeoff":"t","confidence":0.4},{"name":"LibreWolf","kind":"system","why":"w","tradeoff":"t","confidence":0.2}]"#.clone()
+    let pc = curfew.advise.advise_parse_reply(claim.clone(), inst.clone())
+    assert pc.ok && pc.alts[1].kind == "third_party" && !pc.alts[1].installed
+    assert pc.alts[2].kind == "third_party" && !pc.alts[2].installed
+    assert pc.note.contains("2 suggestion(s)")
+
+    // suffix / case / .app forms still match the installed name
+    let (l1s, l1i) = curfew.advise.adv_installed_lookup("safari.app".clone(), inst.clone())
+    assert l1s && l1i
+    let (l2s, l2i) = curfew.advise.adv_installed_lookup("  FIREFOX ".clone(), inst.clone())
+    assert !l2s && l2i
+    let (l3s, l3i) = curfew.advise.adv_installed_lookup("Orion".clone(), inst.clone())
+    assert !l3s && !l3i
+
+    // unknown key, nested object, missing field, duplicate key: rejected whole
+    let unknown = r#"[{"name":"Safari","kind":"system","why":"w","tradeoff":"t","confidence":0.5,"install":"brew install x"}]"#.clone()
+    let pu = curfew.advise.advise_parse_reply(unknown.clone(), inst.clone())
+    assert !pu.ok && pu.error == "error:bad-shape" && pu.alts.len() == 0u64
+    let nested = r#"[{"name":"Safari","kind":"system","why":"w","tradeoff":"t","confidence":0.5,"x":{"a":1}}]"#.clone()
+    assert !curfew.advise.advise_parse_reply(nested.clone(), inst.clone()).ok
+    let missing = r#"[{"name":"Safari","kind":"system","why":"w","confidence":0.5}]"#.clone()
+    assert curfew.advise.advise_parse_reply(missing.clone(), inst.clone()).error == "error:bad-shape"
+    let dup = r#"[{"name":"Safari","name":"Orion","kind":"system","why":"w","tradeoff":"t","confidence":0.5}]"#.clone()
+    assert curfew.advise.advise_parse_reply(dup.clone(), inst.clone()).error == "error:bad-shape"
+    let noconf = r#"[{"name":"Safari","kind":"system","why":"w","tradeoff":"t"}]"#.clone()
+    assert curfew.advise.advise_parse_reply(noconf.clone(), inst.clone()).error == "error:bad-shape"
+    let wrongtype = r#"[{"name":"Safari","kind":"system","why":"w","tradeoff":"t","confidence":"high"}]"#.clone()
+    assert curfew.advise.advise_parse_reply(wrongtype.clone(), inst.clone()).error == "error:bad-json"
+
+    // prose, markdown fences, empty, object instead of array, no alternatives, too many
+    let prose = "Sure! Here are some alternatives: Safari and Orion.".clone()
+    assert curfew.advise.advise_parse_reply(prose.clone(), inst.clone()).error == "error:bad-shape"
+    let fenced = "```json\n[{\"name\":\"Safari\",\"kind\":\"system\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.5}]\n```".clone()
+    assert curfew.advise.advise_parse_reply(fenced.clone(), inst.clone()).error == "error:not-strict-json"
+    assert curfew.advise.advise_parse_reply("   ".clone(), inst.clone()).error == "error:empty-reply"
+    let objform = "{\"alternatives\":[{\"name\":\"Safari\",\"kind\":\"system\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.5}]}".clone()
+    assert curfew.advise.advise_parse_reply(objform.clone(), inst.clone()).error == "error:bad-shape"
+    assert curfew.advise.advise_parse_reply("[]".clone(), inst.clone()).error == "error:no-alternatives"
+    let five = r#"[{"name":"A","kind":"third_party","why":"w","tradeoff":"t","confidence":0.1},{"name":"B","kind":"third_party","why":"w","tradeoff":"t","confidence":0.1},{"name":"C","kind":"third_party","why":"w","tradeoff":"t","confidence":0.1},{"name":"D","kind":"third_party","why":"w","tradeoff":"t","confidence":0.1},{"name":"E","kind":"third_party","why":"w","tradeoff":"t","confidence":0.1}]"#.clone()
+    assert curfew.advise.advise_parse_reply(five.clone(), inst.clone()).error == "error:too-many-alternatives"
+    let empty = r#"[{"name":"   ","kind":"system","why":"w","tradeoff":"t","confidence":0.5}]"#.clone()
+    assert curfew.advise.advise_parse_reply(empty.clone(), inst.clone()).error == "error:empty-name"
+
+    // control chars escaped, lengths capped, confidence clamped (the reply carries
+    // the JSON escapes, so the decoded strings hold the raw control characters)
+    let esc = std.text.from_scalar(27u32)
+    let bell = std.text.from_scalar(7u32)
+    let long_why = "a".repeat(400u64)
+    let head = r#"[{"name":"\u001b[31mEvil\u0007 App","kind":"system","why":""#.clone()
+    let dirty = "${head}VERYLONGWHY ${long_why}\",\"tradeoff\":\"line\\nbreak\\ttab\",\"confidence\":3.5}]".clone()
+    let pd = curfew.advise.advise_parse_reply(dirty.clone(), inst.clone())
+    assert pd.ok && pd.alts.len() == 1u64
+    assert !pd.alts[0].name.contains(esc.clone()) && !pd.alts[0].name.contains(bell.clone())
+    assert pd.alts[0].name.contains("Evil")
+    assert !pd.alts[0].why.contains(esc.clone())
+    assert pd.alts[0].why.contains("VERYLONGWHY")
+    assert pd.alts[0].name.len() <= curfew.advise.ADV_MAX_NAME
+    assert pd.alts[0].why.len() <= curfew.advise.ADV_MAX_WHY
+    assert pd.alts[0].tradeoff.len() <= curfew.advise.ADV_MAX_TRADEOFF
+    assert pd.alts[0].confidence == 1.0f64
+    assert curfew.advise.adv_clamp_conf(-2.0f64) == 0.0f64
+    assert curfew.advise.adv_clamp_conf(0.42f64) == 0.42f64
+    // a huge name is capped, not dropped
+    let longname = "n".repeat(400u64)
+    let pn = curfew.advise.advise_parse_reply("[{\"name\":\"${longname}\",\"kind\":\"system\",\"why\":\"w\",\"tradeoff\":\"t\",\"confidence\":0.5}]".clone(), inst.clone())
+    assert pn.ok && pn.alts[0].name.len() <= curfew.advise.ADV_MAX_NAME
+}
+
+// ---------------------------------------------------------------- 3. cache, key, config, exit codes, view
+
+test "advice: cache key/TTL selection, dotenv key parse, exit codes, app lookup and view strings" {
+    provide { std.sys.Host } {
+        let payload = adv_payload_fixture()?
+        let model = curfew.advise.ADV_MODEL_DEFAULT.clone()
+        let key = curfew.advise.advise_cache_key(payload.clone(), model.clone())
+        assert key.contains("|Aurora|com.example.aurora|4.2.1|") && key.ends_with("|${model}".clone())
+        // the key is bucketed: 256 MiB RSS bucket, 4-process bucket
+        let mut_p = payload.clone()
+        mut_p.app_total_rss = payload.app_total_rss + 1000u64
+        assert curfew.advise.advise_cache_key(mut_p.clone(), model.clone()) == key
+        mut_p.app_total_rss = payload.app_total_rss + curfew.advise.ADV_RSS_BUCKET_BYTES * 2u64
+        assert curfew.advise.advise_cache_key(mut_p.clone(), model.clone()) != key
+        mut_p.app_total_rss = payload.app_total_rss
+        mut_p.app_procs = payload.app_procs + 1u64
+        assert curfew.advise.advise_cache_key(mut_p.clone(), model.clone()) == key
+        mut_p.app_procs = payload.app_procs + 4u64
+        assert curfew.advise.advise_cache_key(mut_p.clone(), model.clone()) != key
+        assert curfew.advise.advise_cache_key(payload.clone(), "other-model".clone()) != key
+        // file name: BLAKE3 hex + .json, under <store>/advice
+        let fname = curfew.advise.advise_cache_file_name(key.clone())
+        assert fname.len() == 69u64 && fname.ends_with(".json")
+        assert curfew.advise.advise_cache_path("/tmp/store".clone(), key.clone()).starts_with("/tmp/store/advice/")
+        assert curfew.advise.advise_cache_file_name(key.clone()) == fname
+        assert curfew.advise.advise_cache_file_name("other".clone()) != fname
+
+        // cache evaluation: hit, expired, corrupt, wrong app
+        let now = 1798100000u64
+        let doc = curfew.advise.AdviseDoc {
+            app: "Aurora".clone(), bundle_id: "com.example.aurora".clone(), generated_at: now - 100u64,
+            model: model.clone(), cached: false,
+            alternatives: [curfew.advise.AdviseAlt { name: "Safari".clone(), kind: "system".clone(), installed: true, why: "w".clone(), tradeoff: "t".clone(), confidence: 0.5f64 }],
+            note: curfew.advise.ADV_NOTE_ADVISORY.clone(), error: "".clone(),
+        }
+        let text = std.json.encode(doc.clone())
+        let hit = curfew.advise.advise_cache_eval(text.clone(), now, payload.clone(), model.clone())
+        assert hit.state == "hit" && hit.doc.alternatives.len() == 1u64
+        assert curfew.advise.advise_cache_eval(text.clone(), now + curfew.advise.ADV_TTL_SECS + 1u64, payload.clone(), model.clone()).state == "expired"
+        // exactly at the TTL from the generation time is still a hit
+        assert curfew.advise.advise_cache_eval(text.clone(), now - 100u64 + curfew.advise.ADV_TTL_SECS, payload.clone(), model.clone()).state == "hit"
+        assert curfew.advise.advise_cache_eval(text.clone(), now - 100u64 + curfew.advise.ADV_TTL_SECS + 1u64, payload.clone(), model.clone()).state == "expired"
+        assert curfew.advise.advise_cache_eval(text.clone(), now - 500u64, payload.clone(), model.clone()).state == "corrupt"
+        assert curfew.advise.advise_cache_eval("{not json".clone(), now, payload.clone(), model.clone()).state == "corrupt"
+        assert curfew.advise.advise_cache_eval("".clone(), now, payload.clone(), model.clone()).state == "corrupt"
+        assert curfew.advise.advise_cache_eval(text.clone(), now, payload.clone(), "other-model".clone()).state == "corrupt"
+        let mut_d = doc.clone()
+        mut_d.app = "Beacon".clone()
+        assert curfew.advise.advise_cache_eval(std.json.encode(mut_d.clone()), now, payload.clone(), model.clone()).state == "corrupt"
+        mut_d = doc.clone()
+        mut_d.error = "unavailable:offline".clone()
+        assert curfew.advise.advise_cache_eval(std.json.encode(mut_d.clone()), now, payload.clone(), model.clone()).state == "corrupt"
+        mut_d = doc.clone()
+        mut_d.alternatives[0].kind = "weird".clone()
+        assert curfew.advise.advise_cache_eval(std.json.encode(mut_d.clone()), now, payload.clone(), model.clone()).state == "corrupt"
+
+        // dotenv parse: export prefix, quotes, comments, other keys; only the named key is returned
+        let hash = std.text.from_scalar(35u32)
+        let envt = "${hash} comment\nFOO=1\nexport OPENCODE_GO_API_KEY=\"abc-123\"\nOTHER=x\n"
+        assert curfew.advise.advise_dotenv_value(envt.clone(), "OPENCODE_GO_API_KEY".clone()) == "abc-123"
+        assert curfew.advise.advise_dotenv_value("OPENCODE_GO_API_KEY='q-k'\n".clone(), "OPENCODE_GO_API_KEY".clone()) == "q-k"
+        assert curfew.advise.advise_dotenv_value("OPENCODE_GO_API_KEY=plain\n".clone(), "OPENCODE_GO_API_KEY".clone()) == "plain"
+        assert curfew.advise.advise_dotenv_value("FOO=1\n".clone(), "OPENCODE_GO_API_KEY".clone()) == ""
+        assert curfew.advise.advise_dotenv_value("".clone(), "OPENCODE_GO_API_KEY".clone()) == ""
+
+        // app lookup by name, bundle id, app: form and path; missing stays none
+        let mdoc = adv_mdoc()
+        let (st1, ix1) = curfew.advise.advise_find_app(mdoc.apps.clone(), "Aurora".clone())
+        assert st1 == "ok" && ix1 == 0u64
+        let (st2, ix2) = curfew.advise.advise_find_app(mdoc.apps.clone(), "aurora".clone())
+        assert st2 == "ok" && ix2 == 0u64
+        let (st3, _ix3) = curfew.advise.advise_find_app(mdoc.apps.clone(), "com.example.aurora".clone())
+        assert st3 == "ok"
+        let (st4, _ix4) = curfew.advise.advise_find_app(mdoc.apps.clone(), "app:com.example.aurora".clone())
+        assert st4 == "ok"
+        let (st5, _ix5) = curfew.advise.advise_find_app(mdoc.apps.clone(), "/Applications/Aurora.app".clone())
+        assert st5 == "ok"
+        let (st6, _ix6) = curfew.advise.advise_find_app(mdoc.apps.clone(), "Not A Real App".clone())
+        assert st6 == "none"
+        // ambiguous: two rows with the same name; the bundle id still resolves uniquely
+        let dup_apps = mdoc.apps.clone()
+        dup_apps.push(mdoc.apps[0].clone())
+        let (st7, _ix7) = curfew.advise.advise_find_app(dup_apps.clone(), "Aurora".clone())
+        assert st7 == "ambiguous"
+        let (st8, _ix8) = curfew.advise.advise_find_app(dup_apps.clone(), "com.example.aurora".clone())
+        assert st8 == "ambiguous"
+
+        // exit codes: 0 with alternatives and no error, 5 for every failure
+        assert curfew.advise.advise_exit_code(doc.clone()) == 0u8
+        let bad = curfew.advise.AdviseDoc { app: "Aurora".clone(), error: "unavailable:offline".clone() }
+        assert curfew.advise.advise_exit_code(bad.clone()) == 5u8
+        assert curfew.advise.advise_exit_code(curfew.advise.AdviseDoc { app: "Aurora".clone() }) == 5u8
+
+        // view strings: chips, state, headline, provenance, button, confidence
+        assert curfew.advise.advise_view_chip("system".clone()) == "System"
+        assert curfew.advise.advise_view_chip("installed".clone()) == "Installed"
+        assert curfew.advise.advise_view_chip("third_party".clone()) == "Not installed"
+        assert curfew.advise.advise_view_state(doc.clone(), true) == "loading"
+        assert curfew.advise.advise_view_state(doc.clone(), false) == "result"
+        let mut_c = doc.clone()
+        mut_c.cached = true
+        assert curfew.advise.advise_view_state(mut_c.clone(), false) == "cached"
+        assert curfew.advise.advise_view_state(bad.clone(), false) == "unavailable"
+        assert curfew.advise.advise_view_state(curfew.advise.AdviseDoc { error: "error:bad-shape".clone() }, false) == "error"
+        assert curfew.advise.advise_view_state(curfew.advise.AdviseDoc {}, false) == "idle"
+        assert curfew.advise.advise_view_headline(doc.clone(), true) == "Asking the configured model…"
+        assert curfew.advise.advise_view_headline(bad.clone(), false) == "Advisor unavailable"
+        assert curfew.advise.advise_view_headline(mut_c.clone(), false) == "Cached answer — not a fresh call"
+        assert curfew.advise.advise_view_provenance(doc.clone(), false, "21:58:03".clone()) == "generated 21:58:03 · fresh"
+        assert curfew.advise.advise_view_provenance(mut_c.clone(), false, "20:00:00".clone()) == "generated 20:00:00 · cached"
+        assert curfew.advise.advise_view_provenance(bad.clone(), false, "—".clone()) == ""
+        assert curfew.advise.advise_view_model(doc.clone()) == "model deepseek-v4.1-flash"
+        assert curfew.advise.advise_view_model(curfew.advise.AdviseDoc {}) == ""
+        assert curfew.advise.advise_view_button(curfew.advise.AdviseDoc {}, false) == "Suggest alternatives"
+        assert curfew.advise.advise_view_button(doc.clone(), false) == "↻ Regenerate"
+        assert curfew.advise.advise_view_button(doc.clone(), true) == "Asking…"
+        assert curfew.advise.advise_view_conf(0.55f64) == "confidence 55%"
+        assert curfew.advise.advise_view_conf(0.01f64) == ""
+        assert curfew.advise.advise_view_conf(7.0f64) == "confidence 100%"
+        assert curfew.advise.advise_view_data_note(41u64).contains("41 installed apps sent by name + bundle id")
+        assert curfew.advise.advise_view_data_note(41u64).starts_with("the model sees only:")
+        assert curfew.advise.advise_view_reason(bad.clone()).contains("unavailable")
+    }
+}
+
+// ---------------------------------------------------------------- 4. QA fixtures
+
+test "advice: QA fixture documents drive every card state without a network call" {
+    let now = 1798100000u64
+    let fresh = curfew.advise.advise_qa_doc("fixture".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert fresh.error == "" && fresh.alternatives.len() == 3u64 && !fresh.cached && fresh.generated_at == now
+    assert fresh.alternatives[0].kind == "system" && fresh.alternatives[1].kind == "third_party"
+    assert fresh.note.contains("QA fixture output")
+    assert curfew.advise.advise_view_state(fresh.clone(), false) == "result"
+    let cached = curfew.advise.advise_qa_doc("cached".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert cached.cached && cached.generated_at == now - 18000u64 && cached.alternatives.len() == 3u64
+    assert cached.note.contains("cached entry")
+    assert curfew.advise.advise_view_state(cached.clone(), false) == "cached"
+    let none = curfew.advise.advise_qa_doc("none".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert none.error == "unavailable:no-api-key" && none.alternatives.len() == 0u64
+    assert none.note.contains("no API key") && none.note.contains("OPENCODE_GO_API_KEY")
+    assert curfew.advise.advise_view_state(none.clone(), false) == "unavailable"
+    let err = curfew.advise.advise_qa_doc("error".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert err.error == "error:bad-shape" && err.alternatives.len() == 0u64
+    assert curfew.advise.advise_view_state(err.clone(), false) == "error"
+    let loading = curfew.advise.advise_qa_doc("loading".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert loading.alternatives.len() == 0u64 && loading.error == ""
+    assert curfew.advise.advise_view_state(loading.clone(), true) == "loading"
+    // unknown case falls back to an idle empty document (never invents alternatives)
+    let unk = curfew.advise.advise_qa_doc("whatever".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
+    assert unk.alternatives.len() == 0u64 && unk.error == ""
+    assert curfew.advise.advise_view_state(unk.clone(), false) == "idle"
+    // the card title and label are the approved copy
+    assert curfew.advise.ADV_TITLE == "Better-citizen alternatives"
+    assert curfew.advise.ADV_LABEL == "AI suggestion · advisory, not a benchmark"
+}
+
+// ---------------------------------------------------------------- 5. provider client end to end (localhost stub)
+
+test "advice: client against the localhost stub — auth via env, redacted request, parse, cache hit/TTL/refresh/corrupt" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4-adv-ok")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let capture = "${base}/cap".clone()
+        let store = "${base}/store".clone()
+        let payload = adv_payload_fixture()?
+        let installed = adv_installed_fixture()
+        let key = "fixture-key-abc123".clone()
+        let now = 1798100000u64
+
+        let stub = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "a".clone())?
+        let url = adv_stub_url(mut stub)
+        assert url.starts_with("http://127.0.0.1:")
+        assert url.ends_with("/v1/chat/completions")
+        let cfg = adv_cfg(url.clone(), key.clone(), 6u64)
+        let doc = curfew.advise.advise_run(payload.clone(), cfg.clone(), installed.clone(), store.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+
+        assert doc.error == "" && doc.alternatives.len() == 3u64 && !doc.cached
+        assert doc.generated_at == now && doc.model == "deepseek-v4.1-flash"
+        assert doc.app == "Aurora" && doc.bundle_id == "com.example.aurora"
+        assert doc.note.contains("advisory, not a benchmark")
+        assert doc.alternatives[0].name == "Safari" && doc.alternatives[0].kind == "system" && doc.alternatives[0].installed
+        assert doc.alternatives[2].name == "LibreWolf" && doc.alternatives[2].kind == "third_party" && !doc.alternatives[2].installed
+        // nothing is actionable: no command, no URL, no install wording in the alternative text
+        for a in doc.alternatives.clone() {
+            assert !a.why.contains("http") && !a.tradeoff.contains("http")
+            assert !a.why.contains("brew") && !a.tradeoff.contains("brew")
+        }
+
+        // the stub received the key in the Authorization header (from the child env), not in the body
+        let rec = adv_stub_req(capture.clone(), "a".clone(), 1u64)
+        assert rec.method == "POST" && rec.path == "/v1/chat/completions"
+        assert rec.auth_present && rec.auth_ok && rec.auth_scheme == "Bearer" && rec.auth_len == 7u64 + key.len()
+        assert !rec.key_in_body
+        assert rec.header_names.contains("authorization".clone())
+        assert rec.header_names.contains("content-type".clone())
+        assert rec.body.contains("\"model\":\"deepseek-v4.1-flash\"")
+        assert rec.body.contains("Redacted facts about one app")
+        assert rec.body.contains("\\\"App\\\":\\\"Aurora\\\"")
+        assert !rec.body.contains("/Users") && !rec.body.contains("/Applications") && !rec.body.contains("curfew-fixture-mac")
+        assert !rec.body.contains(key.clone()) && !rec.body.contains("OPENCODE") && !rec.body.contains("PATH=")
+        assert !rec.body.contains("--no-first-run")
+
+        // the document and the cache file carry no key or header
+        let dj = std.json.encode(doc.clone())
+        assert !dj.contains(key.clone()) && !dj.contains("Bearer") && !dj.contains("Authorization")
+        let ckey = curfew.advise.advise_cache_key(payload.clone(), curfew.advise.ADV_MODEL_DEFAULT.clone())
+        let cpath = curfew.advise.advise_cache_path(store.clone(), ckey.clone())
+        assert std.sys.Fs.exists(cpath.clone())?
+        let ctext = adv_read(cpath.clone())
+        assert ctext.len() > 0u64 && !ctext.contains(key.clone()) && !ctext.contains("Bearer")
+        let cached_doc: curfew.advise.AdviseDoc = std.json.decode<curfew.advise.AdviseDoc>(ctext.clone())?
+        assert cached_doc.alternatives.len() == 3u64 && !cached_doc.cached && cached_doc.generated_at == now
+
+        // cache hit: no second request is made (the stub is gone and the doc is Cached:true)
+        let hit = curfew.advise.advise_run(payload.clone(), cfg.clone(), installed.clone(), store.clone(), false, now + 60u64)
+        assert hit.alternatives.len() == 3u64 && hit.cached && hit.generated_at == now && hit.error == ""
+        assert hit.note.contains("cached answer: no call was made")
+        assert !std.sys.Fs.exists("${capture}/request_b_1.json".clone())?
+
+        // --refresh bypasses the read and rewrites the cache (a second request)
+        let stub2 = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "b".clone())?
+        let url2 = adv_stub_url(mut stub2)
+        let cfg2 = adv_cfg(url2.clone(), key.clone(), 6u64)
+        let ref = curfew.advise.advise_run(payload.clone(), cfg2.clone(), installed.clone(), store.clone(), true, now + 120u64)
+        std.sys.IoChild.abort(move stub2)
+        assert !ref.cached && ref.generated_at == now + 120u64 && ref.alternatives.len() == 3u64
+        assert std.sys.Fs.exists("${capture}/request_b_1.json".clone())?
+        let reread: curfew.advise.AdviseDoc = std.json.decode<curfew.advise.AdviseDoc>(adv_read(cpath.clone()))?
+        assert reread.generated_at == now + 120u64
+
+        // TTL expiry: 7 days + 1 s after generation is a miss again
+        let stub3 = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "c".clone())?
+        let url3 = adv_stub_url(mut stub3)
+        let cfg3 = adv_cfg(url3.clone(), key.clone(), 6u64)
+        let exp = curfew.advise.advise_run(payload.clone(), cfg3.clone(), installed.clone(), store.clone(), false, now + 120u64 + curfew.advise.ADV_TTL_SECS + 1u64)
+        std.sys.IoChild.abort(move stub3)
+        assert !exp.cached && exp.generated_at == now + 120u64 + curfew.advise.ADV_TTL_SECS + 1u64
+        assert std.sys.Fs.exists("${capture}/request_c_1.json".clone())?
+
+        // corrupted cache: treated as a miss with a note, then rewritten cleanly
+        let _ = std.sys.Fs.write_atomic(cpath.clone(), std.bytes.of_str("{ this is not json".clone()))?
+        let stub4 = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "d".clone())?
+        let url4 = adv_stub_url(mut stub4)
+        let cfg4 = adv_cfg(url4.clone(), key.clone(), 6u64)
+        let cor = curfew.advise.advise_run(payload.clone(), cfg4.clone(), installed.clone(), store.clone(), false, now + 200u64)
+        std.sys.IoChild.abort(move stub4)
+        assert cor.error == "" && cor.alternatives.len() == 3u64 && !cor.cached
+        assert cor.note.contains("unreadable and was ignored")
+        assert std.sys.Fs.exists("${capture}/request_d_1.json".clone())?
+        let clean: curfew.advise.AdviseDoc = std.json.decode<curfew.advise.AdviseDoc>(adv_read(cpath.clone()))?
+        assert clean.alternatives.len() == 3u64
+
+        // a store root that does not exist yet is created for the cache only
+        let store2 = "${base}/fresh-store".clone()
+        assert !std.sys.Fs.exists(store2.clone())?
+        let stub5 = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "e".clone())?
+        let url5 = adv_stub_url(mut stub5)
+        let cfg5 = adv_cfg(url5, key.clone(), 6u64)
+        let d5 = curfew.advise.advise_run(payload.clone(), cfg5, installed.clone(), store2.clone(), false, now)
+        std.sys.IoChild.abort(move stub5)
+        assert d5.error == "" && std.sys.Fs.exists("${store2}/advice".clone())?
+    }
+}
+
+// ---------------------------------------------------------------- 6. provider failures (no fabrication, no cache write)
+
+test "advice: provider failures are explicit unavailable/error states with no cache write and no fabrication" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m4-adv-fail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let capture = "${base}/cap".clone()
+        let payload = adv_payload_fixture()?
+        let installed = adv_installed_fixture()
+        let key = "fixture-key-xyz".clone()
+        let now = 1798100000u64
+        let ckey = curfew.advise.advise_cache_key(payload.clone(), curfew.advise.ADV_MODEL_DEFAULT.clone())
+
+        // HTTP 500 -> unavailable:http-500, nothing stored
+        let store1 = "${base}/s1".clone()
+        let stub = adv_stub_start("http500".clone(), capture.clone(), key.clone(), "s1".clone())?
+        let url = adv_stub_url(mut stub)
+        let d1 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store1.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d1.error == "unavailable:http-500" && d1.alternatives.len() == 0u64 && d1.cached == false
+        assert d1.note.contains("HTTP 500")
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store1.clone(), ckey.clone()))?
+        assert curfew.advise.advise_exit_code(d1.clone()) == 5u8
+        assert curfew.advise.advise_view_state(d1.clone(), false) == "unavailable"
+
+        // malformed prose -> error:bad-shape
+        let store2 = "${base}/s2".clone()
+        let stub = adv_stub_start("malformed".clone(), capture.clone(), key.clone(), "s2".clone())?
+        let url = adv_stub_url(mut stub)
+        let d2 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store2.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d2.error == "error:bad-shape" && d2.alternatives.len() == 0u64
+        assert d2.note.contains("nothing was used")
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store2.clone(), ckey.clone()))?
+        assert curfew.advise.advise_view_state(d2.clone(), false) == "error"
+
+        // five alternatives -> error:too-many-alternatives
+        let store3 = "${base}/s3".clone()
+        let stub = adv_stub_start("too_many".clone(), capture.clone(), key.clone(), "s3".clone())?
+        let url = adv_stub_url(mut stub)
+        let d3 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store3.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d3.error == "error:too-many-alternatives" && d3.alternatives.len() == 0u64
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store3.clone(), ckey.clone()))?
+
+        // empty name -> error:empty-name
+        let store4 = "${base}/s4".clone()
+        let stub = adv_stub_start("empty_name".clone(), capture.clone(), key.clone(), "s4".clone())?
+        let url = adv_stub_url(mut stub)
+        let d4 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store4.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d4.error == "error:empty-name" && d4.alternatives.len() == 0u64
+
+        // reply larger than the 256 KiB cap -> error:reply-too-large
+        let store5 = "${base}/s5".clone()
+        let stub = adv_stub_start("huge".clone(), capture.clone(), key.clone(), "s5".clone())?
+        let url = adv_stub_url(mut stub)
+        let d5 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 8u64), installed.clone(), store5.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d5.error == "error:reply-too-large" && d5.alternatives.len() == 0u64
+        assert curfew.advise.ADV_MAX_RESPONSE_BYTES == 262144u64
+
+        // the model's install/system claim is overruled by our own installed list
+        let store6 = "${base}/s6".clone()
+        let stub = adv_stub_start("claimed_installed".clone(), capture.clone(), key.clone(), "s6".clone())?
+        let url = adv_stub_url(mut stub)
+        let d6 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store6.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d6.error == "" && d6.alternatives.len() == 3u64
+        assert d6.alternatives[0].kind == "system"
+        assert d6.alternatives[1].kind == "third_party" && !d6.alternatives[1].installed
+        assert d6.alternatives[2].kind == "third_party"
+        assert d6.note.contains("2 suggestion(s)")
+
+        // control characters are escaped and lengths capped in the stored answer
+        let store7 = "${base}/s7".clone()
+        let stub = adv_stub_start("control_chars".clone(), capture.clone(), key.clone(), "s7".clone())?
+        let url = adv_stub_url(mut stub)
+        let d7 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store7.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert d7.error == "" && d7.alternatives.len() == 1u64
+        assert !d7.alternatives[0].name.contains(std.text.from_scalar(27u32))
+        assert d7.alternatives[0].name.len() <= curfew.advise.ADV_MAX_NAME
+        assert d7.alternatives[0].why.len() <= curfew.advise.ADV_MAX_WHY
+        assert d7.alternatives[0].tradeoff.len() <= curfew.advise.ADV_MAX_TRADEOFF
+        assert d7.alternatives[0].confidence == 1.0f64
+
+        // timeout: the stub waits 4 s, the budget is 1 s -> unavailable:timeout, fast
+        let store8 = "${base}/s8".clone()
+        let stub = adv_stub_start("slow".clone(), capture.clone(), key.clone(), "s8".clone())?
+        let url = adv_stub_url(mut stub)
+        let timer = std.time.Timer.start()
+        let d8 = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 1u64), installed.clone(), store8.clone(), false, now)
+        let ms = timer.elapsed_ms()
+        std.sys.IoChild.abort(move stub)
+        assert d8.error == "unavailable:timeout" && d8.alternatives.len() == 0u64
+        assert d8.note.contains("did not answer within 20 s")
+        assert ms < 4000u64
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store8.clone(), ckey.clone()))?
+        assert curfew.advise.ADV_TIMEOUT_SECS == 20u64 && curfew.advise.ADV_HTTP_TIMEOUT_SECS == 18u64
+
+        // offline / refused connection (localhost port 1, nothing listens): no fabrication
+        let store9 = "${base}/s9".clone()
+        let d9 = curfew.advise.advise_run(payload.clone(), adv_cfg("http://127.0.0.1:1/v1/chat/completions".clone(), key.clone(), 3u64), installed.clone(), store9.clone(), false, now)
+        assert d9.error == "unavailable:offline" && d9.alternatives.len() == 0u64 && d9.note.contains("could not be reached")
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store9.clone(), ckey.clone()))?
+
+        // missing API key: no request at all (no capture file is created)
+        let store10 = "${base}/s10".clone()
+        let d10 = curfew.advise.advise_run(payload.clone(), adv_cfg("http://127.0.0.1:1/v1/chat/completions".clone(), "".clone(), 3u64), installed.clone(), store10.clone(), false, now)
+        assert d10.error == "unavailable:no-api-key" && d10.alternatives.len() == 0u64
+        assert d10.note.contains("OPENCODE_GO_API_KEY") && d10.note.contains("nothing was sent")
+        assert !std.sys.Fs.exists(curfew.advise.advise_cache_path(store10.clone(), ckey.clone()))?
+        // the failure documents never carry a key or a header
+        for d in [d1.clone(), d2.clone(), d8.clone(), d9.clone(), d10.clone()] {
+            let j = std.json.encode(d.clone())
+            assert !j.contains(key.clone()) && !j.contains("Bearer") && !j.contains("Authorization")
+            assert d.alternatives.len() == 0u64
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 7. installed apps + host facts (local, read-only)
+
+test "advice: installed-app scan and host facts are local, bounded and path-free" {
+    provide { std.sys.Host } {
+        let home = curfew.scan.home_dir()
+        let timer = std.time.Timer.start()
+        let apps = curfew.advise.advise_installed_apps(home.clone())
+        let ms = timer.elapsed_ms()
+        assert apps.len() > 0u64 && apps.len() <= curfew.advise.ADV_MAX_INSTALLED
+        assert ms < 30000u64
+        let mut_with_bundle = 0u64
+        let mut_system = 0u64
+        for a in apps.clone() {
+            assert !a.name.contains("/") && !a.name.contains("Users")
+            assert !a.bundle_id.contains("/")
+            if a.bundle_id.len() > 0u64 { mut_with_bundle += 1u64 }
+            if a.system { mut_system += 1u64 }
+        }
+        assert mut_with_bundle > 0u64
+        // system apps are sorted first and carry System: true
+        assert apps[0].system
+        let arch = curfew.advise.advise_host_arch()
+        assert arch.len() > 0u64 && arch.len() <= 16u64 && !arch.contains("/")
+        let major = curfew.advise.advise_macos_major()
+        assert major >= 10u64 && major <= 40u64
+        // the installed list round-trips through the lookup (a system app is found as system)
+        let sysname = apps[0].name.clone()
+        let (sys_f, inst_f) = curfew.advise.adv_installed_lookup(sysname.clone(), apps.clone())
+        assert sys_f && inst_f
+    }
+}
+
+// ---------------------------------------------------------------- 8. source safety
+
+test "advice: source safety — no network/model/install in scan/memory/witness/exec; only advise + an explicit click can call it" {
+    provide { std.sys.Host } {
+        // --- the advisor package: the only networked code; no mutation, no restart, no install
+        let adv = "${adv_read("packages/curfew.advise/advisor.blood".clone())}${adv_read("packages/curfew.advise/client.blood".clone())}${adv_read("packages/curfew.advise/host.blood".clone())}".clone()
+        assert adv.contains("advise_run") && adv.contains("advise_http_post") && adv.contains("spawn_stdin")
+        assert adv.contains("ADV_SYSTEM_PROMPT") && adv.contains("STRICT JSON")
+        assert adv.contains("std.sys.timeout") && adv.contains("ADV_TIMEOUT_SECS") && adv.contains("262144")
+        let adv_forbidden = ["osascript".clone(), "launchctl".clone(), "/usr/bin/open".clone(), "/bin/kill".clone(),
+            "SIGKILL".clone(), "kickstart".clone(), "curfew.exec".clone(), "restart_plan".clone(), "restart_apply".clone(),
+            "journal.jsonl".clone(), "append_line".clone(), "quarantine".clone(), "write_text".clone(), "sudo".clone(),
+            "curfew.cli".clone(), "curfew.app".clone(), "auto-install".clone(), "brew".clone()]
+        for tok in adv_forbidden { assert !adv.contains(tok.clone()) }
+        // the only programs the advisor spawns are the python child and bounded system reads
+        assert adv.contains("/usr/bin/python3".clone())
+        assert adv.contains("/usr/bin/plutil".clone()) && adv.contains("/usr/bin/uname".clone()) && adv.contains("/usr/bin/sw_vers".clone())
+        // the key goes to the child environment only, and is never logged or encoded into a document
+        assert adv.contains("envs.push(\"".clone()) && adv.contains("ADV_KEY_ENV".clone())
+        assert adv_count(adv.clone(), "pub struct AdviseCfg".clone()) == 1u64
+        // no @derive(std.Json) on the config struct: the key has no encoder
+        assert !adv.contains("@derive(Eq, std.Json)\npub struct AdviseCfg".clone())
+
+        // --- read-only collectors and the restart executor never mention the advisor
+        let collectors = [
+            "${adv_read("packages/curfew.scan/exec.blood".clone())}${adv_read("packages/curfew.scan/memory.blood".clone())}${adv_read("packages/curfew.scan/mem_history.blood".clone())}".clone(),
+            "${adv_read("packages/curfew.memory/memory.blood".clone())}${adv_read("packages/curfew.memory/view.blood".clone())}${adv_read("packages/curfew.memory/parse.blood".clone())}".clone(),
+            "${adv_read("packages/curfew.witness/sampler.blood".clone())}${adv_read("packages/curfew.witness/mem.blood".clone())}".clone(),
+            "${adv_read("packages/curfew.exec/restart.blood".clone())}${adv_read("packages/curfew.exec/util.blood".clone())}${adv_read("packages/curfew.exec/journal.blood".clone())}".clone(),
+        ]
+        for src in collectors.clone() {
+            assert src.len() > 100u64
+            assert !src.contains("curfew.advise".clone())
+            assert !src.contains("chat/completions".clone())
+            assert !src.contains("OPENCODE".clone())
+            assert !src.contains("/usr/bin/python3".clone())
+            assert !src.contains("advise_run".clone()) && !src.contains("advise_http_post".clone())
+        }
+        // scan/memory/witness/exec/restart have no network token of their own
+        assert !collectors[0].contains("https://".clone())
+        assert !collectors[1].contains("https://".clone())
+        assert !collectors[3].contains("https://".clone())
+
+        // --- CLI: the network is reachable only through run_advise; memory/restart/scan bodies stay clean
+        let cli = adv_read("packages/curfew.cli/main.blood".clone())
+        let at = std.text.find_sub_in(cli.clone(), 0u64, cli.len(), "fn run_advise(".clone())
+        assert at is .Some(_)
+        let start = match at { .Some(x) => x, .None => 0u64 }
+        let before = cli[0u64..start].clone()
+        let after = cli[start..cli.len()].clone()
+        assert !before.contains("curfew.advise".clone())
+        assert adv_count(before.clone(), "curfew.advise.".clone()) == 0u64
+        assert after.contains("curfew.advise.advise_run".clone())
+        assert before.contains("curfew advise <app> [--json] [--refresh] [--store DIR]".clone())
+        // run_memory / run_restart / run_scan bodies carry no advise call
+        let rm = std.text.find_sub_in(cli.clone(), 0u64, cli.len(), "fn run_memory(".clone())
+        assert rm is .Some(_)
+        let rm_at = match rm { .Some(x) => x, .None => 0u64 }
+        let rm_end = match std.text.find_sub_in(cli.clone(), rm_at, cli.len(), "fn mcp_action_flags_bad".clone()) { .Some(x) => x, .None => cli.len() }
+        let mem_body = cli[rm_at..rm_end].clone()
+        assert !mem_body.contains("advise".clone())
+        let rr = std.text.find_sub_in(cli.clone(), 0u64, cli.len(), "fn run_restart(".clone())
+        let rr_at = match rr { .Some(x) => x, .None => 0u64 }
+        let rr_end = match std.text.find_sub_in(cli.clone(), rr_at, cli.len(), "fn run_mcp(".clone()) { .Some(x) => x, .None => cli.len() }
+        let rst_body = cli[rr_at..rr_end].clone()
+        assert !rst_body.contains("curfew.advise".clone()) && !rst_body.contains("advise_run".clone())
+        // --refresh is refused on every other verb
+        assert cli.contains("--refresh applies to `curfew advise` only".clone())
+        let cli_adv = adv_read("packages/curfew.cli/advise.blood".clone())
+        assert cli_adv.contains("advisory, not a benchmark".clone())
+        assert cli_adv.contains("no install action, no settings change, no restart".clone())
+        assert !cli_adv.contains("https://".clone()) && !cli_adv.contains("http://".clone())
+
+        // --- app: the Memory view draws the card from pure helpers and only sends a message
+        let views4 = adv_read("packages/curfew.app/views4.blood".clone())
+        assert views4.contains("Better-citizen alternatives".clone())
+        assert views4.contains("AI suggestion · advisory, not a benchmark".clone())
+        assert views4.contains("advice_card".clone())
+        assert views4.contains("AdviceAsk".clone())
+        assert views4.contains("curfew.advise.advise_view_state".clone())
+        let views_bad = ["advise_run".clone(), "advise_http_post".clone(), "advise_cfg_from_env".clone(),
+            "advise_installed_apps".clone(), "std.sys.Process".clone(), "std.sys.Fs".clone(), "https://".clone(),
+            "http://".clone(), "OPENCODE".clone(), "api_key".clone(), "python".clone(), "/usr/bin/".clone(),
+            "curl".clone(), "spawn".clone(), "advice_fixture_doc".clone(), "Install app".clone(), "brew".clone()]
+        for tok in views_bad { assert !views4.contains(tok.clone()) }
+        // the card has no install affordance and no restart change
+        assert views4.contains("Curfew never installs an app".clone())
+        assert !views4.contains("adv_install".clone())
+
+        // --- app loader: do_advice is the only app-side caller; nothing auto-runs it
+        let load = adv_read("packages/curfew.app/load.blood".clone())
+        assert load.contains("pub fn do_advice".clone())
+        assert adv_count(load.clone(), "curfew.advise.advise_run(".clone()) == 1u64
+        assert !load.contains("want_advice_load = true".clone())
+        let state = adv_read("packages/curfew.app/state.blood".clone())
+        assert adv_count(state.clone(), "want_advice_load = true".clone()) == 1u64
+        assert state.contains("AdviceAsk".clone()) && state.contains("AdviceRegenerate".clone())
+        assert !state.contains("curfew.advise.advise_run".clone())
+        // the only trigger is the click handler: no Go/Tick/load path sets it
+        assert !state.contains("advice_ask(mut s, false)\n        }\n        .Tick".clone())
+        let main_app = adv_read("packages/curfew.app/main.blood".clone())
+        assert main_app.contains("CURFEW_QA_ADVICE".clone()) && main_app.contains("CURFEW_ADVICE_FIXTURES".clone())
+        assert !main_app.contains("advise_run".clone()) && !main_app.contains("want_advice_load = true".clone())
+        assert !main_app.contains("advise_http_post".clone())
+        // the QA/capture path never reaches the provider (fixture docs only)
+        assert main_app.contains("qa_advice".clone())
+        let qa_idx = std.text.find_sub_in(main_app.clone(), 0u64, main_app.len(), "fn qa_load_advice".clone())
+        assert qa_idx is .Some(_)
+        let qa_at = match qa_idx { .Some(x) => x, .None => 0u64 }
+        let qa_tail = main_app[qa_at..main_app.len()].clone()
+        assert qa_tail.contains("do_advice".clone())
+        assert !qa_tail.contains("advise_run".clone())
+        // do_advice never runs in fixture/QA mode: the live branch is guarded
+        let da_idx = std.text.find_sub_in(load.clone(), 0u64, load.len(), "pub fn do_advice".clone())
+        let da_at = match da_idx { .Some(x) => x, .None => 0u64 }
+        let da_end = match std.text.find_sub_in(load.clone(), da_at, load.len(), "Reveal a plist".clone()) { .Some(x) => x, .None => load.len() }
+        let da_body = load[da_at..da_end].clone()
+        assert da_body.contains("qa_advice".clone())
+        assert da_body.contains("advise_run".clone())
+        // no other app file can reach the provider
+        for f in ["draw.blood".clone(), "modals.blood".clone(), "tokens.blood".clone(), "views.blood".clone(),
+            "views2.blood".clone(), "views3.blood".clone(), "widgets.blood".clone(), "prep.blood".clone()] {
+            let src = adv_read("packages/curfew.app/${f}")
+            assert !src.contains("curfew.advise".clone())
+            assert !src.contains("advise_run".clone()) && !src.contains("advise_http_post".clone())
+            assert !src.contains("python".clone())
+        }
+    }
+}

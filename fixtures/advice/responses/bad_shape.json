@@ -1,0 +1,4 @@
+{
+  "status": 200,
+  "content": "[{\"name\":\"Safari\",\"kind\":\"system\",\"why\":\"ok\",\"tradeoff\":\"ok\",\"confidence\":0.5,\"install\":\"brew install safari\"}]"
+}

@@ -401,6 +401,19 @@ fn qa_open_restart(mut s: State) {
     }
 }
 
+/// QA/capture helper: fill the `Better-citizen alternatives` card for
+/// `CURFEW_QA_ADVICE` (`fixture` | `cached` | `none` | `error` | `loading`)
+/// without a click. QA fixtures only: `do_advice` takes its QA branch here, so
+/// no provider call is ever made in a capture or test.
+fn qa_load_advice(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    if s.qa_advice == "loading" {
+        s.advice_loading = true
+        s.advice_loaded = false
+        return
+    }
+    do_advice(mut s)
+}
+
 /// Fulfil every pending request (scan, store read, preview, apply, restore, QA script)
 /// until none is left, so no request depends on a later event turn (KI-16).
 fn drive(mut s: State) -> bool needs {
@@ -424,6 +437,11 @@ fn drive(mut s: State) -> bool needs {
         if s.want_mcp_apply { did = true; do_mcp_apply(mut s) }
         if s.want_restart_plan { did = true; do_restart_plan(mut s) }
         if s.want_restart_apply { did = true; do_restart_apply(mut s) }
+        if s.want_advice_load { did = true; do_advice(mut s) }
+        if s.qa_mode && s.qa_advice != "" && s.memory_loaded && !s.advice_loaded && !s.advice_loading {
+            did = true
+            qa_load_advice(mut s)
+        }
         if s.qa_mode && s.qa_restart != "" && s.memory_loaded && !s.restart_modal_open
             && !s.restart_planning && !s.restart_busy && !s.want_restart_plan {
             did = true
@@ -527,6 +545,14 @@ pub fn main() -> u8 needs {
     if std.sys.Env.var_non_empty("CURFEW_MEMORY_HISTORY") is .Some(h) {
         state.memory_history = h.clone()
     }
+    // M4 advisor fixtures: an explicit dir for `<case>.json` documents (QA only;
+    // the built-in deterministic fixture is used when the file is absent).
+    if std.sys.Env.var_non_empty("CURFEW_ADVICE_FIXTURES") is .Some(d) {
+        state.advice_fixture_dir = d.clone()
+    } else if state.fixtures_dir != "" {
+        let cand = "${state.fixtures_dir}/advice".clone()
+        if fs_exists(cand.clone()) { state.advice_fixture_dir = cand.clone() }
+    }
     if state.fixture && state.store_override != "" {
         state.qa_mode = true
         if std.sys.Env.var_non_empty("CURFEW_QA_SELECT") is .Some(sel) {
@@ -562,6 +588,11 @@ pub fn main() -> u8 needs {
         }
         if std.sys.Env.var_non_empty("CURFEW_QA_MEM_PROC") is .Some(n) {
             if curfew.scan.is_digits(n.clone()) { state.qa_mem_proc = n.clone() }
+        }
+        // M4 QA/capture: the alternatives card state without a click
+        // (`fixture` | `cached` | `none` | `error` | `loading`). Fixture data only.
+        if std.sys.Env.var_non_empty("CURFEW_QA_ADVICE") is .Some(v) {
+            state.qa_advice = v.clone()
         }
     }
     provide { ui.WindowHost } {

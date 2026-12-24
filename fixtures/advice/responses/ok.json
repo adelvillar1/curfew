@@ -1,0 +1,5 @@
+{
+  "status": 200,
+  "delay": 0.0,
+  "content": "[{\"name\":\"Safari\",\"kind\":\"system\",\"why\":\"Built into macOS and usually idles with fewer long-lived helper processes than a multi-process browser.\",\"tradeoff\":\"Fewer extensions and a smaller developer-tool set; WebKit-only rendering.\",\"confidence\":0.55},{\"name\":\"Orion\",\"kind\":\"third_party\",\"why\":\"WebKit-based browser that is likely to idle with a smaller helper footprint.\",\"tradeoff\":\"Not installed here, and some sites need Chromium or a newer WebKit.\",\"confidence\":0.35},{\"name\":\"LibreWolf\",\"kind\":\"third_party\",\"why\":\"Firefox fork with bundled background services removed.\",\"tradeoff\":\"Not installed here; you would lose integrated services and sync.\",\"confidence\":0.3}]"
+}

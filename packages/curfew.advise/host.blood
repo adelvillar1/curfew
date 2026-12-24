@@ -1,0 +1,113 @@
+/// Curfew M4: read-only host facts for the advisor payload — the owner's
+/// installed apps (name + bundle id + system flag only), the machine
+/// architecture and the macOS major version.
+///
+/// This is the only place the advisor reads the machine. Nothing here writes,
+/// signals, installs or reads a user file; `plutil` reads each bundle's
+/// `Contents/Info.plist` in one bounded batch. No paths leave this file: the
+/// payload carries names, bundle ids and a boolean `system` flag.
+namespace curfew.advise
+
+fn adv_tool_ok(program: str, args: Vec<str>, timeout_ns: u64) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return (false, "".clone())
+    }
+    if out.timed_out { return (false, "".clone()) }
+    let ok = match out.status {
+        std.sys.Exit.Code { code: c } => c == 0u8,
+        std.sys.Exit.Signal { number: _ } => false,
+        std.sys.Exit.Unknown => false,
+    }
+    (ok, out.stdout.trim().clone())
+}
+
+/// Machine architecture (`uname -m`), bounded 2 s; `"unknown"` when unreadable.
+pub fn advise_host_arch() -> str needs { std.sys.Process } {
+    let (ok, s) = adv_tool_ok("/usr/bin/uname".clone(), ["-m".clone()], 2000000000u64)
+    if ok && s.len() > 0u64 && s.len() <= 16u64 { s } else { "unknown".clone() }
+}
+
+/// macOS major version (`sw_vers -productVersion`, leading number), bounded 2 s;
+/// 0 when unreadable.
+pub fn advise_macos_major() -> u64 needs { std.sys.Process } {
+    let (ok, s) = adv_tool_ok("/usr/bin/sw_vers".clone(), ["-productVersion".clone()], 2000000000u64)
+    if !ok { return 0u64 }
+    let head = "".clone()
+    for c in s.chars() {
+        if c >= 48u32 && c <= 57u32 {
+            head = "${head}${std.text.from_scalar(c)}"
+        } else {
+            break
+        }
+    }
+    if head.len() == 0u64 { return 0u64 }
+    try { std.num.parse_u64(head.clone())? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+fn adv_bundle_fields(text: str) -> str {
+    let c = std.json.Cursor.new(std.bytes.of_str(text.clone()))
+    let id: std.Option<str> = try { c.opt_str("CFBundleIdentifier")? } catch { std.json.Bad { .. } => std.Option<str>.None }
+    match id { .Some(v) => v.trim().clone(), .None => "".clone() }
+}
+
+/// Installed app bundles from `/Applications`, `~/Applications`,
+/// `/Applications/Utilities`, `/System/Applications` and
+/// `/System/Applications/Utilities`: name (bundle name without `.app`), bundle
+/// id (one bounded `plutil` batch) and whether it lives under `/System/`.
+/// Capped at `ADV_MAX_INSTALLED` apps; sorted by system flag then name so the
+/// payload is deterministic.
+pub fn advise_installed_apps(home: str) -> Vec<AdviseInstalled> needs { std.sys.Fs, std.sys.Process } {
+    let dirs = Vec.new<str>()
+    dirs.push("/Applications".clone())
+    if home.len() > 0u64 { dirs.push("${home}/Applications".clone()) }
+    dirs.push("/Applications/Utilities".clone())
+    dirs.push("/System/Applications".clone())
+    dirs.push("/System/Applications/Utilities".clone())
+    let names = Vec.new<str>()
+    let ids = Vec.new<str>()
+    let sysf = Vec.new<bool>()
+    for d in dirs.clone() {
+        if names.len() >= ADV_MAX_INSTALLED { break }
+        let entries = try { std.sys.Fs.list(d.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+        for e in entries {
+            if names.len() >= ADV_MAX_INSTALLED { break }
+            if !e.name.ends_with(".app") { continue }
+            names.push(e.name[0u64..e.name.len() - 4u64].clone())
+            ids.push("${d}/${e.name}".clone())
+            sysf.push(d.starts_with("/System/".clone()))
+        }
+    }
+    let cmds = Vec.new<std.sys.Command>()
+    for i in 0..ids.len() {
+        let cmd = std.sys.command("/usr/bin/plutil".clone())
+        std.sys.arg(mut cmd, "-convert".clone())
+        std.sys.arg(mut cmd, "json".clone())
+        std.sys.arg(mut cmd, "-o".clone())
+        std.sys.arg(mut cmd, "-".clone())
+        std.sys.arg(mut cmd, "${ids[i]}/Contents/Info.plist".clone())
+        cmds.push(cmd.clone())
+    }
+    let outs = try { std.sys.run_capture_batch(cmds, 8u64)? } catch { std.sys.IoError { .. } => Vec.new<std.sys.BytesOutput>() }
+    let out = Vec.new<AdviseInstalled>()
+    for i in 0..names.len() {
+        let bid = if i < outs.len() {
+            let txt = try { std.bytes.to_str(outs[i].stdout.clone())? } catch { std.Malformed { .. } => "".clone() }
+            adv_bundle_fields(txt.clone())
+        } else { "".clone() }
+        out.push(AdviseInstalled {
+            name: curfew.model.sanitize_max(names[i].clone(), ADV_MAX_APP_NAME),
+            bundle_id: curfew.model.sanitize_max(bid.clone(), ADV_MAX_BUNDLE),
+            system: sysf[i],
+        })
+    }
+    out.sort_by(|a: AdviseInstalled, b: AdviseInstalled| -> std.Ordering {
+        b.system.cmp(a.system).then(std.text.cmp(adv_norm_app_name(a.name.clone()), adv_norm_app_name(b.name.clone())))
+    })
+    out
+}
