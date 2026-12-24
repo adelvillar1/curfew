@@ -396,3 +396,19 @@ test "app copy: no (s)/(es)/(ies) plural placeholders left in packages/curfew.ap
         assert v3.contains("a_li_hdr".clone())
     }
 }
+
+// ---- M5e: brand subtitle copy (owner fix 2026-12-24) ----
+
+test "app brand: subtitle reads control your unruly mac and residue watch is gone" {
+    provide { std.sys.Host } {
+        let files = ["draw".clone(), "load".clone(), "main".clone(), "modals".clone(), "prep".clone(), "state".clone(), "tokens".clone(), "views".clone(), "views2".clone(), "views3".clone(), "views4".clone(), "widgets".clone()]
+        for f in files.clone() {
+            let src = sv4_read("packages/curfew.app/${f}.blood".clone())?
+            assert !src.contains("residue watch".clone())
+        }
+        // Exact lowercase copy under the CURFEW wordmark, pinned in the rail's brand row (KI-125 fix).
+        let draw = sv4_read("packages/curfew.app/draw.blood".clone())?
+        assert draw.contains("v.text(\"sub\", \"control your unruly mac\", sk.brand_sub)".clone())
+        assert draw.contains("v.text(\"word\", \"CURFEW\", sk.brand)".clone())
+    }
+}

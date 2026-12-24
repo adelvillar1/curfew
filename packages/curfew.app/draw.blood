@@ -140,8 +140,11 @@ fn nav_row(mut v: ui.View<Msg>, p: Pal, sk: Skins, key: str, label: str, count: 
 }
 
 fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
+    // KI-125: the rail starts under the stock macOS traffic lights (dots occupy y 9–22.5 pt in
+    // the 2× captures), so the 32 pt top padding puts the brand row (logo + CURFEW) cleanly
+    // below them — measured 12.5 pt clear gap at 1024×768 and 1280×880, both themes.
     let rail_st = v.style(ui.Style {
-        bg: .Some(p.bg2), pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 14.0 },
+        bg: .Some(p.bg2), pad: ui.Insets { left: 12.0, top: 32.0, right: 12.0, bottom: 14.0 },
     })
     let n_proc = s.report.totals.processes
     let n_ports = s.report.totals.ports
@@ -155,7 +158,7 @@ fn draw_rail(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, dg: Digest) {
             }
             v.col("bt", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
                 v.text("word", "CURFEW", sk.brand)
-                v.text("sub", "residue watch", sk.brand_sub)
+                v.text("sub", "control your unruly mac", sk.brand_sub)
             }
         }
         v.spacer("gap1", .Fixed { pt: 0.0 }, .Fixed { pt: 20.0 })
