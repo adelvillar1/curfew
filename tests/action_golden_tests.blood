@@ -179,6 +179,84 @@ test "action golden: mcp uninstall refusal shape (shared server with no selector
     }
 }
 
+// ================================================================ Memory M5a: restart + advise goldens
+
+/// Restart dry-run plan from the pure fixture snapshot (`RST_PS_BASE`/`RST_PS_APPS`
+/// text + `RST_APPS_META` bundle metadata). No tool runs, no journal is written and
+/// no host app is read: the fixture targets are Aurora / Beacon / Hermes Agent / Tiny.
+test "action golden: restart app dry-run plan (Aurora) — commands, warnings, no journal" {
+    provide { std.sys.Host } {
+        let d = rst_plan_pure(rst_snap_ok(), rst_meta_fix(), "app".clone(), "Aurora".clone(), 501u32, 0u32)
+        assert !d.refused && d.ok && d.action == "Restart" && d.mode == "dry-run" && d.kind == "app"
+        assert d.app == "Aurora" && d.bundle_id == "com.example.aurora" && d.path == "/Applications/Aurora.app"
+        assert d.pids == [2100u32, 2101u32] && d.count == 2u64
+        assert d.commands.len() == 2u64 && !d.reversible && !d.verified
+        assert d.journal_id == "" && d.qid == ""
+        assert d.journal.ends_with("/journal.jsonl".clone()) && curfew.exec.restart_action_exit_code(d.clone()) == 0u8
+        let js = std.json.encode(d.clone())
+        assert !js.contains("/Users/") && !js.contains("~/")
+        ag_golden("restart_app_preview".clone(), js)
+    }
+}
+
+test "action golden: restart service dry-run plan (fixture launchd user job) — kickstart -k only" {
+    provide { std.sys.Host } {
+        let d = rst_plan_pure(rst_snap_ok(), rst_meta_fix(), "service".clone(), "com.example.beacon-agent".clone(), 501u32, 0u32)
+        assert !d.refused && d.ok && d.action == "Restart" && d.mode == "dry-run" && d.kind == "service"
+        assert d.label == "com.example.beacon-agent" && d.domain == "gui/501/com.example.beacon-agent"
+        assert d.pids == [3200u32] && d.count == 1u64
+        assert d.commands == ["/bin/launchctl kickstart -k gui/501/com.example.beacon-agent".clone()]
+        assert !d.reversible && d.journal_id == "" && d.journal.ends_with("/journal.jsonl".clone())
+        assert curfew.exec.restart_action_exit_code(d.clone()) == 0u8
+        ag_golden("restart_service_preview".clone(), std.json.encode(d.clone()))
+    }
+}
+
+test "action golden: restart refusal shape (protected Hermes gateway) names no command" {
+    provide { std.sys.Host } {
+        let d = rst_plan_pure(rst_snap_ok(), rst_meta_fix(), "service".clone(), "ai.hermes.gateway".clone(), 501u32, 0u32)
+        assert d.refused && !d.ok && d.refusal == "refused:protected-hermes" && d.commands.len() == 0u64
+        assert d.mode == "dry-run" && !d.verified && d.result == "" && d.qid == ""
+        assert d.journal_id == "" && d.journal.ends_with("/journal.jsonl".clone())
+        assert curfew.exec.restart_action_exit_code(d.clone()) == 4u8
+        ag_golden("restart_refused".clone(), std.json.encode(d.clone()))
+    }
+}
+
+/// `curfew advise` success document from the localhost stub (`fixtures/advice/stub_server.py`,
+/// scenario `ok`): the real client/parse/sanitize/installed-tag path, one request, one
+/// TempDir cache write. The key is never in the document, and the cache hit that follows
+/// proves `Cached:true` re-uses the answer with no second call.
+test "action golden: advise success from the localhost stub — sanitized, no key, model/cached fields" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m5-golden-adv")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let capture = "${base}/cap".clone()
+        let store = "${base}/store".clone()
+        let payload = adv_payload_fixture()?
+        let installed = adv_installed_fixture()
+        let key = "fixture-key-m5-golden".clone()
+        let now = 1798100000u64
+        let stub = adv_stub_start("ok".clone(), capture.clone(), key.clone(), "g".clone())?
+        let url = adv_stub_url(mut stub)
+        let doc = curfew.advise.advise_run(payload.clone(), adv_cfg(url, key.clone(), 6u64), installed.clone(), store.clone(), false, now)
+        std.sys.IoChild.abort(move stub)
+        assert doc.error == "" && !doc.cached && doc.generated_at == now
+        assert doc.model == curfew.advise.ADV_MODEL_DEFAULT && doc.app == "Aurora" && doc.bundle_id == "com.example.aurora"
+        assert doc.alternatives.len() == 3u64 && curfew.advise.advise_exit_code(doc.clone()) == 0u8
+        let js = std.json.encode(doc.clone())
+        assert !js.contains(key.clone()) && !js.contains("Bearer") && !js.contains("Authorization")
+        assert !js.contains(base.clone()) && !js.contains("/Users/") && !js.contains("OPENCODE")
+        // cache hit: still no key in the document, `Cached:true`, same generation time
+        let hit = curfew.advise.advise_run(payload.clone(), adv_cfg("http://127.0.0.1:1/v1/chat/completions".clone(), "".clone(), 6u64), installed, store.clone(), false, now + 60u64)
+        assert hit.cached && hit.error == "" && hit.generated_at == now && hit.alternatives.len() == 3u64
+        let hj = std.json.encode(hit)
+        assert hj.contains("\"Cached\":true") && !hj.contains(key.clone())
+        ag_golden("advice_contract".clone(), js)
+    }
+}
+
 test "action golden: mcp restore dry-run preview after a simulated uninstall" {
     provide { std.sys.Host, std.sys.FsSys } {
         let td = std.r#test.TempDir.with_prefix("n5-golden-rest")?
