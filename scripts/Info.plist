@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Curfew</string>
 	<key>CFBundleIconFile</key>
-	<string>Curfew</string>
+	<string>Curfew.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.curfew.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>

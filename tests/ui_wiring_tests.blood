@@ -64,6 +64,10 @@ test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wir
         assert wdg.contains("fill_circle(mut c, 12.0, 13.5, 10.5") && mk.contains("C_ACCENT = (12.0, 13.5, 10.5)")
         assert wdg.contains("fill_circle(mut c, 15.5, 11.0, 9.0") && mk.contains("C_CUT = (15.5, 11.0, 9.0)")
         assert wdg.contains("fill_circle(mut c, 18.5, 6.0, 1.7") && mk.contains("C_STAR = (18.5, 6.0, 1.7)")
+        // Info.plist must name the new crescent resource explicitly so every
+        // bundle/Finder/LaunchServices lookup resolves Curfew.icns (KI-144).
+        let ip = uw_read("scripts/Info.plist".clone())?
+        assert ip.contains("<key>CFBundleIconFile</key>") && ip.contains("<string>Curfew.icns</string>")
         assert st.contains("pub fn auto_refresh_paused(s: State) -> bool")
         assert st.contains("!auto_refresh_paused(s)")
         assert st.contains("s.view is .Sweep || s.view is .Disk")
