@@ -419,18 +419,19 @@ The shadow Jev heads remain off.
 
 ## Evidence and verification
 
-Recorded with real output in `docs/plans/2026-12-23-memory-relief.md` (Evidence M0–M4 and
-the M5a doc/golden notes) and the KI ledger `docs/known-issues.md`.
+Recorded with real output in `docs/plans/2026-12-23-memory-relief.md` (Evidence M0–M5d) and
+the KI ledger `docs/known-issues.md`.
 
-- **Tests:** `blood check` → `ok: check`; `blood test` → **242 passed, 0 failed** (2026-12-23
-  at `565b4e0`; 172 executed, 70 cached, in 2 full runs at the time plus the docs-pass
-  re-run). Growth: 189 at `b1dbb22` → 206 (M0 + KI-101 regression) → 215 (M1) → 221 (M2) →
-  230 (M3) → 238 (M4) → 242 (M5a: +4 golden tests). Relevant suites: `memory_tests` (22),
-  `restart_tests` (9), `advice_tests` (8), `memory_view_tests` (6), `action_golden_tests`
-  (9), `witness_tests` (9), `palette_tests` (8). Every mutation path runs through
-  `SimRestartTools` in a TempDir (no real `osascript`/`open`/`launchctl`); the advisor
-  client runs only against the localhost stub; source-safety tests assert the memory
-  model/collector/view copy never calls a shell, network, model or write.
+- **Tests:** `blood check` → `ok: check`; `blood test` → **252 passed, 0 failed** (2026-12-24
+  at `c5c9485`/`2443ed4`, 252/252 in 2 full runs; earlier 242 at `565b4e0`). Growth: 189 at
+  `b1dbb22` → 206 (M0 + KI-101 regression) → 215 (M1) → 221 (M2) → 230 (M3) → 238 (M4) →
+  242 (M5a: +4 golden tests) → 250 (M5c) → 252 (M5c review fix). Relevant suites:
+  `memory_tests` (22), `restart_tests` (9), `advice_tests` (8), `memory_view_tests` (9),
+  `tile_label_tests` (7), `action_golden_tests` (9), `witness_tests` (9), `palette_tests` (8).
+  Every mutation path runs through `SimRestartTools` in a TempDir (no real
+  `osascript`/`open`/`launchctl`); the advisor client runs only against the localhost stub;
+  source-safety tests assert the memory model/collector/view copy never calls a shell,
+  network, model or write.
 - **Goldens:** `fixtures/memory_contract.golden`, `fixtures/memory_history_contract.golden`,
   `fixtures/advice_contract.golden`, `fixtures/restart_{app_preview,service_preview,refused}.golden`
   (plus the N5a startup/MCP action goldens — 9 action goldens total).
@@ -439,9 +440,13 @@ the M5a doc/golden notes) and the KI ledger `docs/known-issues.md`.
   Swift app restart e2e; `python3 tests/advice_cli_e2e.py` 28/28 with the localhost stub.
 - **Captures:** M2 set 40 views + 8 Memory state controls (`scratch/m2/`); M3 set 13
   captures incl. restart preview/protected modals (`scratch/m3/`); M4 set 13 captures incl.
-  card states (`scratch/m4/`); vision-read per milestone. The **final M5 40-view recapture**
-  on the 10-item shell (every cell vision-read) is pending and belongs under `Evidence —
-  M5` of the plan; the `n4/` 36-view + 11-modal set is the historical N5a 9-view record.
+  card states (`scratch/m4/`); vision-read per milestone. The **final M5 set** (`scratch/m5/`,
+  recaptured after the M5c polish and the plural fix): 40 views + 26 state/modal controls,
+  audited by the fresh reviewer (Phase 1/1b/2, 2026-12-24) — 40/40 views + 26/26 controls all
+  PASS, no new visual defects; recorded in `Evidence — M5c` / `Evidence — M5d` of the plan.
+  The `n4/` 36-view + 11-modal set is the historical N5a 9-view record. The app was packaged
+  and installed from `2443ed4` (`sh scripts/package-app.sh --install`): `~/Applications/Curfew.app`,
+  `dev.curfew.app` 2.0.0, codesign verified, legacy backup untouched (Evidence M5d).
 - **Not run on the real machine:** a real user app/service restart (only the TempDir dummy
   app and injected simulator), a real `sweep --yes`/uninstall/restore, or a paid advisor
   provider call. All mutation/restart/advice evidence is fixtures, a TempDir `--store`,
@@ -466,7 +471,8 @@ apps or `/Library` jobs; `sudo`/root; auto-restart or background/scheduled resta
 restoring/undoing a restart; installing, downloading, configuring or changing settings for
 any suggested alternative; automatic or background advisor calls or any other network
 call/telemetry; calibration of the `vm_stat` proxy; a new witness daemon or launchd agent;
-the reviewer 66-capture audit and package/install (pending).
+installing or packaging beyond `scripts/package-app.sh` (the reviewer 66-capture audit and
+the package/install were completed 2026-12-24 — see the plan Evidence M5d).
 
 ## Links
 
@@ -476,7 +482,7 @@ the reviewer 66-capture audit and package/install (pending).
   §6 (witness), §7/§7.1 (CLI + JSON), §8.3 (Memory view / modals / card), §9 (tests)
 - Design: `DESIGN.md` §5 (Memory, restart modal, advice card), §9 (keyboard/a11y),
   §10 (captures), §11 (boundaries)
-- Known issues: `docs/known-issues.md` (KI-95..KI-123)
+- Known issues: `docs/known-issues.md` (KI-95..KI-125)
 - Other feature pages: `docs/features/agent-residue.md`, `docs/features/startup-mcp.md`
 - Quick start: `README.md`
 

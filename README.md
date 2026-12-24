@@ -75,7 +75,9 @@ bundle is moved aside to `build/Curfew-prev.app` instead of deleted. The earlier
 this machine was backed up (moved, not deleted) to
 `~/Applications/Curfew-legacy-0.2.1.app` and the v2 bundle occupies
 `~/Applications/Curfew.app` (KI-1). Options: `--out DIR`, `--no-build`, `--force`.
-`scripts/make-icon.py` regenerates `scripts/Curfew.icns`.
+The memory-relief build was packaged and installed this way on 2026-12-24
+(`dev.curfew.app` 2.0.0, ad-hoc signature verified; legacy backup untouched — plan
+Evidence M5d). `scripts/make-icon.py` regenerates `scripts/Curfew.icns`.
 
 ## CLI quick reference
 
@@ -348,7 +350,7 @@ spike/                   M0 probes (reference only)
 
 - `DESIGN.md` — cool graphite/cobalt design system, night/paper tokens, layout, 10 views
   (incl. Memory, Startup and MCP) + restart modal and advice card, states, a11y, capture
-  matrix (final M5 40-view recapture pending).
+  matrix (final M5 set: 40 views + 26 controls, each vision-read).
 - `FUNCTIONAL-SPECIFICATIONS.md` — install/first run, scan/verdict rules, Startup/MCP rules
   and actions/guards, memory facts/rules/history, restart app/service actions/guards,
   AI-alternatives advisor, view behavior, sweep/restore/witness, CLI, states, limits.
@@ -366,9 +368,9 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-23-startup-mcp-visibility.md` — Startup/MCP plan with Evidence
   (N0–N4, N5a) and the recorded model-fit review.
 - `docs/plans/2026-12-23-memory-relief.md` — Memory view, restart app/service and
-  AI-alternatives advisor plan with Evidence (M0–M4; M5a doc/JSON-golden pass; final
-  recapture, reviewer and package/install pending).
-- `docs/known-issues.md` — KI ledger (rows through KI-122; fixed and accepted rows kept).
+  AI-alternatives advisor plan, **completed 2026-12-24** (Evidence M0–M5d: reviewer
+  SHIP, 40/40 views + 26/26 controls audited, `~/Applications/Curfew.app` installed).
+- `docs/known-issues.md` — KI ledger (rows through KI-125; fixed and accepted rows kept).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/` and
   `docs/plans/mockups/2026-12-23-memory-relief/` — approved mockup/tokens/PNGs.
 
@@ -403,9 +405,9 @@ the historical N5a 9-view record (36 views + 11 modals); M2 (`m2/`, 40 views + 8
 states), M3 (`m3/`, 13 incl. restart modals) and M4 (`m4/`, 13 incl. advice states) sets
 were vision-read; the **final M5 matrix** (`m5/`, 40 views + 26 state/modal controls) was
 recaptured after the M5c polish (whole-word treemap labels; Memory inspector/advice card
-above the fold) and the builder vision-read the changed cells — the full 40/40 + controls
-audit is assigned to the fresh reviewer gate and recorded under `Evidence — M5` /
-`Evidence — M5c` in `docs/plans/2026-12-23-memory-relief.md`.
+above the fold) and the fresh reviewer audited it clean — 40/40 views + 26/26 controls all
+PASS (Phase 1/1b/2, 2026-12-24; every documented residual matched its KI row) — recorded
+under `Evidence — M5c` / `Evidence — M5d` in `docs/plans/2026-12-23-memory-relief.md`.
 
 ## License
 

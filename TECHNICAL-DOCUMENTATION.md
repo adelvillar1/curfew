@@ -1047,7 +1047,12 @@ Legacy handover (M5b2a, KI-1): the previous v1 menubar app was moved (not delete
 `dev.curfew.menubar`, 0.2.1, `CurfewRepoPath=~/Projects/dev-mode`, valid signature). v2 is
 installed at `~/Applications/Curfew.app` (`dev.curfew.app`, 2.0.0, uid 501 launch verified).
 The M0 spike bundle `~/Applications/Curfew-v2-spike.app` (`dev.curfew.spike`) is untouched.
-No root, no network, no notarization.
+No root, no network, no notarization. **M5d (2026-12-24):** repackaged and installed the
+memory-relief build with `sh scripts/package-app.sh --install` from `2443ed4` — installed
+`~/Applications/Curfew.app` reports `dev.curfew.app` / 2.0.0 (`CFBundleVersion` `2443ed4`),
+`codesign --verify --deep --strict` exit 0 (ad-hoc), binary sha256 `20c96f6e…78c5`; the
+legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 and sha256
+`f7e3d0f7…50ae`; the previous v2 bundle was moved aside to `build/Curfew-prev.app`.
 
 ### 8.2 Startup and MCP views, modals and QA (N4 / N5a)
 
@@ -1234,8 +1239,11 @@ No root, no network, no notarization.
   `fixtures/restart_{app_preview,service_preview,refused}.golden`. `tests/golden_tests.blood`
   checks keys, evidence on every item, round-trip stability and the byte-identical golden scan.
 - Builds: `blood build curfew.main -o build/curfew` (CLI) and `blood build curfew.app.main
-  -o build/curfew-ui` (app). The installed app was last repackaged in M5b2a; the M5 repackage
-  is still pending (the working tree at `565b4e0` is documented, not installed).
+  -o build/curfew-ui` (app). The installed app was repackaged in **M5d (2026-12-24)** from
+  `2443ed4`: `sh scripts/package-app.sh --install` → `~/Applications/Curfew.app`
+  (`dev.curfew.app`, `CFBundleShortVersionString` 2.0.0, `CFBundleVersion` `2443ed4`,
+  `codesign --verify --deep --strict` exit 0; legacy `Curfew-legacy-0.2.1.app` untouched;
+  Evidence M5d).
 - **Not run on the real machine:** a real (non-fixture) `curfew sweep --yes` / uninstall /
   restore against the live Mac, a real restart of a user app or user service, and a real call
   to the owner's paid advisor provider. All mutation/restart/advisor evidence is fixtures, a
@@ -1244,7 +1252,7 @@ No root, no network, no notarization.
   confirmed untouched afterward (`KI-25`, `KI-27`, `KI-113`, `KI-121`, M4a/M4b/M3/M4
   Evidence). A real scan may write `~/Library/Application Support/Curfew/scan-cache.json`
   (KI-13).
-- Known issues: `docs/known-issues.md` (rows through **KI-124** after memory M5c; the ledger
+- Known issues: `docs/known-issues.md` (rows through **KI-125** after memory M5d; the ledger
   keeps every id, including fixed and accepted rows). No real startup item, login item, MCP
   config or MCP process was changed by any test or evidence run: startup/MCP mutation evidence is the
   TempDir simulators (`SimStartupTools`, `SimMcpTools`) plus read-only live **dry-runs**
