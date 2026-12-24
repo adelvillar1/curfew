@@ -94,7 +94,7 @@ packages/
                          why_holder_rows (Holders), case-insensitive app matching (KI-36)
     all.blood            all filters, rows, summary groups, forest, exit code, AllDoc* documents
     sanitize.blood       shared output sanitizer (sanitize_text/sanitize_max)
-    text.blood           path/text helpers
+    text.blood           path/text helpers, tile_label_lines (whole-word treemap labels)
     startup.blood        StartupDoc/StartupItem/StartupFact/StartupBTM, startup_state/trigger/
                          target_ok/redact_arg, verdict precedence + rules, startup_doc,
                          startup_view_indices, parse_startup_filter, startup_exit_code
@@ -109,7 +109,8 @@ packages/
                          /proc→app mapping, per-app aggregation, memory_doc, memory_exit_code
     parse.blood          pure parsers for the system/ps/launchctl fixture text
     view.blood           pure Memory view derivations (pressure words, metrics, atlas segments,
-                         state chips, flags text, restart-path metadata, history phase, trend)
+                         state chips, flags text, restart-path metadata, history phase, trend,
+                         layout order: mem_view_advice_beside_inspector / mem_view_layout_order)
   curfew.advise/         on-demand AI alternatives advisor (pure logic + bounded client)
     advisor.blood        payload, user content, chat body, strict reply parse (1–4, caps,
                          control chars, installed/system tagging), cache key/eval, QA fixture
@@ -211,7 +212,9 @@ packages/
   curfew.app/            native pkg/ui app (10 views, detail inspectors, previews)
     tokens.blood         Pal/pal(paper) night+paper, numer()/plural(), fmt_* helpers
     prep.blood           digest, buckets, copy helpers, witness_rail_sub
-    widgets.blood        chips, buttons, checkbox, treemap/tile_at (short-tile verdict fold),
+    widgets.blood        chips, buttons, checkbox, treemap/tile_at (whole-word tile labels
+                         via curfew.model.tile_label_lines, 2-line wrap on tall tiles,
+                         short-tile verdict fold, complete verdict word),
                          dot, btn, hairline, canvas tree
     state.blood          State, update, Startup/MCP modal state + plan requests, restart modal
                          state (open_restart_ask, do_restart_plan/apply), Memory selection
@@ -221,9 +224,11 @@ packages/
     views.blood          Overview, Processes, Ports
     views2.blood         Disk, Sessions, Apps, Sweep
     views3.blood         Startup, MCP views + inspectors, info_box, startup_state_cell
-    views4.blood         Memory view: pressure state, 4 metric cards, memory atlas, history
-                         panel, top apps, selected-app inspector, restart affordance, the AI
-                         alternatives card (`advice_card`), top processes with Restart column
+    views4.blood         Memory view: pressure state, 4 metric cards, selected-app inspector
+                         (two-column facts|processes at narrow widths) + the AI alternatives
+                         card (`advice_card`, beside the inspector at wide / under it at
+                         narrow) right after the metrics, then memory atlas, history panel,
+                         top apps, top processes with Restart column
     modals.blood         Startup action modal + MCP uninstall modal + restart preview/refusal/
                          outcome modal (plan, protected state with Close only, scrolling body
                          with pinned footer, row-estimate scroll hint)
@@ -237,12 +242,12 @@ scripts/
   Info.plist             bundle template (dev.curfew.app, 2.0.0, 14.0)
   Curfew.icns            generated 10-image icon set (51,151 B)
   make-icon.py           reproducible icon generator
-tests/                   28 files: 24 *_tests.blood modules + helpers.blood, package.blood,
-                         advice_cli_e2e.py, cli_failure_e2e.py; 242 tests total (rules, disk,
+tests/                   29 files: 25 *_tests.blood modules + helpers.blood, package.blood,
+                         advice_cli_e2e.py, cli_failure_e2e.py; 250 tests total (rules, disk,
                          apps, collector, exec, mcp, mcp_exec, startup, startup_exec,
                          startup_mcp_view, memory, memory_view, restart, advice, palette,
-                         action_golden, property, lifecycle, why, all, sanitize, witness,
-                         golden)
+                         tile_label, action_golden, property, lifecycle, why, all, sanitize,
+                         witness, golden)
 fixtures/                corpora + goldens (scan, why, all, apps, startup, mcp, memory,
                          memory_history, advice, restart app/service/refused, action docs)
 docs/                    plans/, features/, known-issues.md
@@ -1085,25 +1090,30 @@ No root, no network, no notarization.
   (window id/bounds, env, corpus md5) per capture. That set predates the 10-item shell: the
   M2 set (`scratch/m2/`, 40 views + 8 Memory state controls), the M3 set (`scratch/m3/`, 13
   captures incl. the restart modals) and the M4 set (`scratch/m4/`, 13 captures incl. the
-  advice card states) are recorded in `DESIGN.md` §10. The **final M5 40-view recapture**
-  (10 views × 2 themes × 2 sizes + state/modal controls, every cell vision-read) is produced
-  after these docs and recorded in `docs/plans/2026-12-23-memory-relief.md` under
-  `Evidence — M5`; no `scratch/m5/` files existed when this document was written.
+  advice card states) are recorded in `DESIGN.md` §10. The **final M5 recapture**
+  (`scratch/m5/`, 10 views × 2 themes × 2 sizes + 26 state/modal controls) was recaptured
+  after the M5c polish (whole-word treemap labels, Memory inspector/advice card after the
+  metrics) and is recorded in `docs/plans/2026-12-23-memory-relief.md` under
+  `Evidence — M5` / `Evidence — M5c`.
 
 ### 8.3 Memory view, restart modals, advisor card and QA (M2 / M3 / M4)
 
 - **Memory view (`views4.blood`)**: hero title + pressure state word with the rule reason,
-  4 metric cards (physical, summed app memory, swap used, free % + source), the memory atlas
-  bar + legend + independence note, the Memory history panel (headline + `Available · Ready ·
-  Samples · Span · LatestAge · Window` line + note), top apps (display cap 5, state chip +
-  `mem.growing` line, flags note, RSS caveat), the selected-app inspector (path/version,
-  protected notice, trend line, restart-path metadata, wrapped flags, `Inspect in Processes`,
-  restart affordance, the alternatives card, the app's top processes) and top processes
-  (display cap 5) with a `Restart` column (`Restart app…` / `Restart service…` /
-  `Inspect only` / the block word). Pure derivations live in `curfew.memory/view.blood`
-  (`tests/memory_view_tests.blood`); `views4` itself holds copy/layout only and a
-  source-safety test asserts it calls no exec planner/apply/FS/process (source-safety, because
-  the test workspace has no `curfew.app`/`ui` dependency — KI-18).
+  4 metric cards (physical, summed app memory, swap used, free % + source), then the
+  selected-app inspector and the AI alternatives card (wide: inspector beside the card;
+  narrow: inspector then card; the inspector lays facts and its processes out in two
+  columns when `iw >= 600`), then the memory atlas bar + legend + independence note, the
+  Memory history panel (headline + `Available · Ready · Samples · Span · LatestAge ·
+  Window` line + note), top apps (display cap 5, state chip + `mem.growing` line, flags
+  note, RSS caveat) and top processes (display cap 5) with a `Restart` column
+  (`Restart app…` / `Restart service…` / `Inspect only` / the block word). The inspector
+  carries path/version, protected notice, trend line, restart-path metadata, wrapped flags,
+  `Inspect in Processes`, the restart affordance and the app's top processes. Pure
+  derivations live in `curfew.memory/view.blood` (including the layout decision
+  `mem_view_advice_beside_inspector` / `mem_view_layout_order`; `tests/memory_view_tests.blood`);
+  `views4` itself holds copy/layout only and a source-safety test asserts it calls no exec
+  planner/apply/FS/process (source-safety, because the test workspace has no
+  `curfew.app`/`ui` dependency — KI-18).
 - **Memory data load (`load.blood`, `main.blood`)**: `load_memory` in fixture mode uses
   `collect_memory_fixture` + `read_memory_history_selection` (empty selection →
   `<dir>/witness_samples.jsonl`, `none` → no history, whitelisted `[a-z0-9_]+` →
@@ -1152,15 +1162,16 @@ No root, no network, no notarization.
 ## 9. Testing and verification
 
 - `~/.blood/bin/blood check` → `ok: check`.
-- `~/.blood/bin/blood test` → **242 tests** (`listed=0 picked=242 executed=172 passed=242
-  failed=0 skipped=0 refused=0 cached=70`, 2026-12-23 at `565b4e0`) — growth: 189 at
+- `~/.blood/bin/blood test` → **250 tests** (`ok listed=0 picked=250 executed=174 passed=250
+  failed=0 skipped=0 refused=0 cached=76`, 2026-12-24 after M5c; two consecutive runs) — growth: 189 at
   `b1dbb22` → **206** (M0: 15 `memory_tests` + 1 KI-101 regression test) → **215** (M1: +7
   memory, +2 witness) → **221** (M2: +6 `memory_view_tests`) → **230** (M3: +9
   `restart_tests`) → **238** (M4: +8 `advice_tests`) → **242** (M5a: +4 golden tests in
   `action_golden_tests` for `restart_app_preview`, `restart_service_preview`, `restart_refused`
-  and `advice_contract`). Per-file `^test ` counts:
-  `memory_tests` 22, `restart_tests` 9, `advice_tests` 8, `memory_view_tests` 6,
-  `witness_tests` 9, `palette_tests` 8, `collector_tests` 23, `why_tests` 22, `all_tests` 14,
+  and `advice_contract`) → **250** (M5c: +7 `tile_label_tests`, +1 layout test in
+  `memory_view_tests`). Per-file `^test ` counts:
+  `memory_tests` 22, `restart_tests` 9, `advice_tests` 8, `memory_view_tests` 7,
+  `tile_label_tests` 7, `witness_tests` 9, `palette_tests` 8, `collector_tests` 23, `why_tests` 22, `all_tests` 14,
   `exec_tests` 13, `mcp_exec_tests` 13, `startup_tests` 13, `startup_exec_tests` 13,
   `mcp_tests` 12, `rules_tests` 9, `action_golden_tests` 9, `sanitize_tests` 8,
   `startup_mcp_view_tests` 8, `disk_tests` 7, `apps_tests` 5, `property_tests` 4,
@@ -1230,7 +1241,7 @@ No root, no network, no notarization.
   confirmed untouched afterward (`KI-25`, `KI-27`, `KI-113`, `KI-121`, M4a/M4b/M3/M4
   Evidence). A real scan may write `~/Library/Application Support/Curfew/scan-cache.json`
   (KI-13).
-- Known issues: `docs/known-issues.md` (rows through **KI-122** after memory M4; the ledger
+- Known issues: `docs/known-issues.md` (rows through **KI-124** after memory M5c; the ledger
   keeps every id, including fixed and accepted rows). No real startup item, login item, MCP
   config or MCP process was changed by any test or evidence run: startup/MCP mutation evidence is the
   TempDir simulators (`SimStartupTools`, `SimMcpTools`) plus read-only live **dry-runs**

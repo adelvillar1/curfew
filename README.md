@@ -401,9 +401,11 @@ static after apply (file truth is in the TempDir). There are no headless UI test
 the app is verified by QA-harness message scripts and vision-read captures. The `n4/` set is
 the historical N5a 9-view record (36 views + 11 modals); M2 (`m2/`, 40 views + 8 Memory
 states), M3 (`m3/`, 13 incl. restart modals) and M4 (`m4/`, 13 incl. advice states) sets
-were vision-read; the **final M5 40-view recapture** on the 10-item shell (every cell
-vision-read) is pending and will be recorded under `Evidence — M5` in
-`docs/plans/2026-12-23-memory-relief.md`.
+were vision-read; the **final M5 matrix** (`m5/`, 40 views + 26 state/modal controls) was
+recaptured after the M5c polish (whole-word treemap labels; Memory inspector/advice card
+above the fold) and the builder vision-read the changed cells — the full 40/40 + controls
+audit is assigned to the fresh reviewer gate and recorded under `Evidence — M5` /
+`Evidence — M5c` in `docs/plans/2026-12-23-memory-relief.md`.
 
 ## License
 

@@ -65,17 +65,20 @@ MCP, Apps, Sweep — Memory is inserted **3rd** (`⌘3` Memory, `⌘6` Startup, 
 colour-only) and scope sentence. Four metric cards: **Physical** (`16 GB · 1048576 pages ·
 16 KB`), **App memory** (`2.2 GB · 4 apps · 7 procs` — summed RSS), **Swap used**
 (`1.3 GB of 2 GB · 66.0%`), **Free** (`54% · memory_pressure · amber`; source is shown so a
-`vm_stat-proxy` fallback is visible). A **memory atlas** bar + wrapped legend (top apps,
+`vm_stat-proxy` fallback is visible). The **selected-app inspector** and the **AI
+alternatives card** come next (wide: inspector beside the card; narrow: inspector then
+card) — at 1280×880 the whole card is above the fold and at 1024×768 the inspector and the
+first alternatives are — followed by a **memory atlas** bar + wrapped legend (top apps,
 `Other processes`, `Free / reclaimable`) with the explicit independence note: the segments
 are different measures (summed app RSS, residual process RSS, free bytes) normalised into
-one bar, not a physical-memory accounting. A **Memory history** panel (headline, the
-`Available · Ready · Samples · Span · LatestAge · Window` line, and the note). A **top apps**
+one bar, not a physical-memory accounting. Then a **Memory history** panel (headline, the
+`Available · Ready · Samples · Span · LatestAge · Window` line, and the note) and a **top apps**
 table (top 5 rows shown, full list in `curfew memory --json`: summed-RSS bar, procs, oldest,
 state chip `Restart candidate` / `Watch` / `Normal` + a `mem.growing` line where present,
-flags note). A **selected-app inspector**: path/version, state chip, protected notice,
-Total RSS / % RAM, Oldest, History trend line, Largest process, Restart path metadata,
-Flags, `Inspect in Processes`, `Restart <App>…`, and the AI alternatives card. A **top
-processes** table (top 5 rows shown: PID, Process/bundle, App/source, RSS, Age, Flags,
+flags note). The **selected-app inspector** shows path/version, state chip, protected
+notice, Total RSS / % RAM, Oldest, History trend line, Largest process, Restart path
+metadata, Flags, `Inspect in Processes`, `Restart <App>…` and the app's top processes. A
+**top processes** table (top 5 rows shown: PID, Process/bundle, App/source, RSS, Age, Flags,
 `Restart` column: `Restart app…`, `Restart service…` for a shown launchd user job,
 `Inspect only` for a standalone process, or the block word for a guarded row). Empty/error
 state: `No memory snapshot available` plus collector errors/notes, no invented numbers.
@@ -92,7 +95,7 @@ fixture QA the confirm button reads `Preview only` and is disabled. A **protecte
 target** renders `Protected — <reason>` and a single `Close` button, with **no Confirm at
 all**; nothing is planned and nothing changes.
 
-**AI alternatives card** (in the Memory inspector, under the restart action). Title
+**AI alternatives card** (beside the selected-app inspector at wide, directly under it at narrow, right after the metrics). Title
 `Better-citizen alternatives`, button by state (`Suggest alternatives` idle, `Asking…`
 loading and disabled, `↻ Regenerate` for result/cached/unavailable/error), label
 `AI suggestion · advisory, not a benchmark`, a state dot + headline (`Generated on
@@ -105,14 +108,18 @@ fabricated: …`), then the two redaction lines and `advisory only — no instal
 change, no restart; rules stay authoritative.` There is **no install button**, no URL and
 no command, and the card never replaces the restart button.
 
-**Folds (1024 and 1280).** At 1280×880 the viewport fold cuts inside the Top processes
-panel; the advice card's bottom (`sees only:`/`never:`/`advisory only` and border) and the
-capture note sit below the fold, and the tall control clamps at 1280×1022 on this display
-(KI-109, KI-110, KI-118, KI-119). At **1024×768** the view reflows to a single stacked
-column with no horizontal overflow or mid-word clipping, but the inspector and advice card
-are entirely below the fold (KI-62/KI-109/KI-118); the content column scrolls. The 340-px
-inspector wraps History/Flags multi-line, and the UI tables cap at 5 rows (the JSON keeps
-all `--top` rows; KI-110). No horizontal clipping was found in any capture.
+**Folds (1024 and 1280, M5c).** The Memory view order is hero → 4 metric cards →
+selected-app inspector + advice card → memory atlas → Memory history → Top apps → Top
+processes. At **1280×880** the whole inspector and the whole advice card (header, advisory
+label, provenance, all alternatives, `sees only:` / `never:` / `advisory only`) are above
+the fold; the atlas is visible and the history panel starts below it (KI-109's footer/5th
+row note remains; KI-118 fixed at 1280; KI-119 resolved by the recaptured committed set).
+At **1024×768** the inspector is fully visible (facts and the app's processes in two
+columns) and the advice card shows its header, advisory label, provenance and the first
+alternatives above the fold; the rest of the card and everything below it scrolls (KI-118
+residual, recorded). No horizontal overflow or mid-word clipping at either size. The
+340-px wide inspector wraps History/Flags multi-line, and the UI tables cap at 5 rows
+(the JSON keeps all `--top` rows; KI-110). Either way the content column scrolls.
 
 ## How to read the pressure state and flags
 
@@ -457,7 +464,7 @@ apps or `/Library` jobs; `sudo`/root; auto-restart or background/scheduled resta
 restoring/undoing a restart; installing, downloading, configuring or changing settings for
 any suggested alternative; automatic or background advisor calls or any other network
 call/telemetry; calibration of the `vm_stat` proxy; a new witness daemon or launchd agent;
-final M5 captures/vision re-read, reviewer, package/install (pending).
+the reviewer 66-capture audit and package/install (pending).
 
 ## Links
 
@@ -467,7 +474,7 @@ final M5 captures/vision re-read, reviewer, package/install (pending).
   §6 (witness), §7/§7.1 (CLI + JSON), §8.3 (Memory view / modals / card), §9 (tests)
 - Design: `DESIGN.md` §5 (Memory, restart modal, advice card), §9 (keyboard/a11y),
   §10 (captures), §11 (boundaries)
-- Known issues: `docs/known-issues.md` (KI-95..KI-122)
+- Known issues: `docs/known-issues.md` (KI-95..KI-123)
 - Other feature pages: `docs/features/agent-residue.md`, `docs/features/startup-mcp.md`
 - Quick start: `README.md`
 
@@ -492,10 +499,13 @@ All Low and accepted unless noted; the ledger rows carry evidence and `file:line
   sampler tool calls are unbounded; KI-108 in fixture QA the Memory history panel can read
   `Witness armed` while the rail witness card reads `Witness not started`.
 - **View / captures:** KI-109 memory footer, capture note and 5th capped row sit below the
-  1022-px fold; KI-110 340-px inspector wraps History/Flags and UI tables cap at 5 rows;
+  1280×880 fold; KI-110 340-px inspector wraps History/Flags and UI tables cap at 5 rows;
   KI-111 atlas segments are independent measures normalised together (a 30 MB app is a
   ~1 px sliver named only in the legend); KI-112 fixture memory pids are not in
-  `fixtures/corpus.json`, so `Inspect in Processes` selects pid 0 in QA.
+  `fixtures/corpus.json`, so `Inspect in Processes` selects pid 0 in QA; KI-123 a single
+  treemap token longer than the tile is still hard-cut with an ellipsis (M5c tile labels
+  never cut mid-word otherwise — short bucket labels / two-line wrap / word-boundary
+  ellipsis; KI-89 short tiles keep the complete verdict word).
 - **Restart:** KI-113 `osacompile` applets do not stay resident here, so the dummy-app e2e
   builds a `swiftc` Cocoa app instead; KI-114 exec-level `refused:…` modal states are not
   capturable in fixture QA (the UI guard blocks those targets before planning; refusal docs
@@ -503,9 +513,9 @@ All Low and accepted unless noted; the ledger rows carry evidence and `file:line
   sub-line (long labels can still middle-ellipsis); KI-116 live `restart_plan` spawns one
   `/usr/bin/plutil` per candidate bundle (cap 32); KI-117 the UI `RestartConfirm` → apply →
   outcome rendering is not exercised headlessly.
-- **Advisor:** KI-118/119 the advice card bottom sits below the viewport fold at 1280×880
-  and the 1280×1022 clamp (the committed M4 capture set cannot show the full card; a
-  scratch scroll probe did; at 1024×768 the whole inspector is below the fold); KI-120 no
+- **Advisor:** KI-118 folded (M5c): at 1280×880 the whole advice card is above the fold;
+  at 1024×768 the inspector and the first alternatives are visible, with the rest of the
+  card below the fold (scrollable). KI-119 resolved by the recaptured M5c set; KI-120 no
   capture renders an `Installed` chip (the fixture's Safari derives as `System`); KI-121
   provider transport depends on `/usr/bin/python3` (no CLT → `unavailable`); KI-122 cache
   key buckets (256 MiB RSS + 4-process bucket) and a fixed 7-day TTL.
