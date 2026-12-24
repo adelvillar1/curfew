@@ -1,0 +1,271 @@
+/// M3 download/verify/install tests: bundle id/version/codesign refusals, the
+/// full fake-app TempDir e2e (fake DMG built locally + localhost asset stub →
+/// checksum → read-only mount → verify → stage → preview → swap → recorded
+/// relaunch → update log), and rollback on an injected swap failure.
+/// No real app, no real network, no root: every path is inside a TempDir.
+namespace curfew.tests
+
+fn ui3_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path.clone())? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+fn ui3_tool(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    curfew.exec.run_tool(program.clone(), str_vec(args)).ok
+}
+
+fn str_vec(items: [str]) -> Vec<str> {
+    let v = Vec.new<str>()
+    for x in items { v.push(x.clone()) }
+    v
+}
+
+fn ui3_plist(id: str, version: str, build: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleIdentifier</key><string>${id}</string>\n<key>CFBundleShortVersionString</key><string>${version}</string>\n<key>CFBundleVersion</key><string>${build}</string>\n<key>CFBundleExecutable</key><string>Curfew</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n".clone()
+}
+
+/// Build one fake app bundle at `app` and ad-hoc sign it. Real `codesign`
+/// on files inside the TempDir only (no real app, no keychain, no root).
+fn ui3_make_app(app: str, id: str, version: str, build: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    plant("${app}/Contents/Info.plist".clone(), ui3_plist(id.clone(), version.clone(), build.clone()))
+    plant("${app}/Contents/MacOS/Curfew".clone(), "#!/bin/sh\nexit 0\n".clone())
+    let _ = ui3_tool("/bin/chmod".clone(), ["755".clone(), "${app}/Contents/MacOS/Curfew".clone()])
+    ui3_tool("/usr/bin/codesign".clone(), ["--force".clone(), "--deep".clone(), "--sign".clone(), "-".clone(), app.clone()])
+}
+
+/// Build a UDZO DMG from a stage dir containing Curfew.app.
+fn ui3_make_dmg(stage: str, dmg: str) -> bool needs { std.sys.Process } {
+    ui3_tool("/usr/bin/hdiutil".clone(), ["create".clone(), "-quiet".clone(), "-ov".clone(), "-volname".clone(), "CurfewTest".clone(), "-fs".clone(), "HFS+".clone(), "-srcfolder".clone(), stage.clone(), "-format".clone(), "UDZO".clone(), dmg.clone()])
+}
+
+fn ui3_stub(scenario: str, capture: str, dmg: str, sha: str) -> (std.sys.IoChild, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3".clone())
+    std.sys.arg(mut cmd, "-I".clone())
+    std.sys.arg(mut cmd, "fixtures/updates/stub_server.py".clone())
+    std.sys.arg(mut cmd, "--scenario".clone())
+    std.sys.arg(mut cmd, scenario.clone())
+    std.sys.arg(mut cmd, "--capture".clone())
+    std.sys.arg(mut cmd, capture.clone())
+    if dmg != "" {
+        std.sys.arg(mut cmd, "--dmg".clone())
+        std.sys.arg(mut cmd, dmg.clone())
+    }
+    if sha != "" {
+        std.sys.arg(mut cmd, "--sha".clone())
+        std.sys.arg(mut cmd, sha.clone())
+    }
+    let envs = Vec.new<str>()
+    envs.push("PATH=/usr/bin:/bin".clone())
+    cmd.env = std.Option.Some { value: envs }
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let buf = std.bytes.Bytes.new()
+    let base = "".clone()
+    let tries = 0u64
+    while base == "" && tries < 80u64 {
+        let _n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 100000000u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let txt = try { std.bytes.to_str(buf.view_of())? } catch { std.Malformed { .. } => "".clone() }
+        if txt.contains("PORT ") {
+            for line in std.text.split(txt.clone(), "\n".clone()) {
+                if line.starts_with("PORT ") {
+                    let digits = "".clone()
+                    for ch in line.chars() {
+                        if ch >= 48u32 && ch <= 57u32 { digits = "${digits}${std.text.from_scalar(ch)}" }
+                    }
+                    if digits.len() > 0u64 { base = "http://127.0.0.1:${digits}".clone() }
+                }
+            }
+        }
+        tries += 1u64
+    }
+    (c, base)
+}
+
+test "updates install: verify_app refuses unreadable, wrong id, wrong version and bad signature" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-verify")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let good = "${base}/Good.app".clone()
+        assert ui3_make_app(good.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        let ok = curfew.updates.verify_app(good.clone(), "2.1.0".clone())
+        assert ok.ok && ok.error == "" && ok.bundle_id == "dev.curfew.app" && ok.version == "2.1.0" && ok.build == "abc1234"
+        // wrong expected version
+        let wrong_ver = curfew.updates.verify_app(good.clone(), "2.2.0".clone())
+        assert !wrong_ver.ok && wrong_ver.error == "version-mismatch".clone()
+        // wrong bundle id
+        let other = "${base}/Other.app".clone()
+        assert ui3_make_app(other.clone(), "com.example.other".clone(), "2.1.0".clone(), "x".clone())
+        let wrong_id = curfew.updates.verify_app(other, "2.1.0".clone())
+        assert !wrong_id.ok && wrong_id.error == "bundle-id-mismatch".clone()
+        // unreadable bundle (no Info.plist)
+        let missing = "${base}/Missing.app".clone()
+        let miss = curfew.updates.verify_app(missing, "2.1.0".clone())
+        assert !miss.ok && miss.error == "bundle-unreadable".clone()
+        // bad signature: break the signed binary
+        let bad = "${base}/Bad.app".clone()
+        assert ui3_make_app(bad.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        let exe = "${bad}/Contents/MacOS/Curfew".clone()
+        let orig = ui3_read(exe.clone())
+        plant(exe.clone(), "${orig}# tampered\n".clone())
+        let sig = curfew.updates.verify_app(bad, "2.1.0".clone())
+        assert !sig.ok && sig.error == "signature-failed".clone()
+        // dir_writable: temp dir writable; chmod 500 dir not writable
+        let wdir = "${base}/writable".clone()
+        std.sys.Fs.make_dir_all(wdir.clone())?
+        assert curfew.updates.dir_writable(wdir.clone())
+        let rodir = "${base}/readonly".clone()
+        std.sys.Fs.make_dir_all(rodir.clone())?
+        assert ui3_tool("/bin/chmod".clone(), ["500".clone(), rodir.clone()])
+        assert !curfew.updates.dir_writable(rodir.clone())
+        assert ui3_tool("/bin/chmod".clone(), ["700".clone(), rodir.clone()])
+    }
+}
+
+test "updates install: fake-app TempDir e2e — download, verify, mount, stage, preview, swap, relaunch recorded, log" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-e2e")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let store = "${base}/store".clone()
+        let home = "${base}/home".clone()
+        // target app 2.1.0 inside a DMG stage
+        let stage = "${base}/dmg-stage".clone()
+        let target_app = "${stage}/Curfew.app".clone()
+        assert ui3_make_app(target_app.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        let dmg = "${base}/Curfew-2.1.0.dmg".clone()
+        assert ui3_make_dmg(stage.clone(), dmg.clone())
+        let sha = curfew.updates.sha256_file(dmg.clone())
+        assert sha.len() == 64u64
+        let sha_file = "${base}/Curfew-2.1.0.dmg.sha256".clone()
+        plant(sha_file.clone(), "${sha}  Curfew-2.1.0.dmg\n".clone())
+
+        // installed app 2.0.0 at a TempDir Applications path (never ~/Applications)
+        let apps_dir = "${home}/Applications".clone()
+        let installed = "${apps_dir}/Curfew.app".clone()
+        assert ui3_make_app(installed.clone(), "dev.curfew.app".clone(), "2.0.0".clone(), "4d92926".clone())
+
+        // 1. download both assets from the localhost stub + checksum
+        let st = ui3_stub("ok".clone(), "${base}/cap".clone(), dmg.clone(), sha_file.clone())?
+        let ck = curfew.updates.UpdateCheck {
+            state: "ok_available".clone(), error: "".clone(), current: "2.0.0".clone(), available: true,
+            version: "2.1.0".clone(), asset_name: "Curfew-2.1.0.dmg".clone(),
+            sha_name: "Curfew-2.1.0.dmg.sha256".clone(),
+            asset_url: "${st.1}/asset/Curfew-2.1.0.dmg".clone(),
+            sha_url: "${st.1}/asset/Curfew-2.1.0.dmg.sha256".clone(),
+            asset_size: 0u64, source: "github".clone(),
+        }
+        let vr = curfew.updates.download_verify(ck.clone(), store.clone())
+        std.sys.IoChild.abort(move st.0)
+        assert vr.ok && vr.error == ""
+        assert vr.version == "2.1.0" && vr.bundle_id == "dev.curfew.app" && vr.build == "abc1234"
+        assert vr.sha256 == sha
+        assert vr.signature == "ad-hoc signed, not notarized"
+        assert vr.staged_path == curfew.updates.staged_app_path(store.clone(), "2.1.0".clone())
+        assert std.sys.Fs.exists(vr.staged_path.clone())?
+        // mount point detached and gone; the staged copy verifies on its own
+        assert !std.sys.Fs.exists(curfew.updates.mount_point(store.clone(), "2.1.0".clone()))?
+        let stg = curfew.updates.verify_app(vr.staged_path.clone(), "2.1.0".clone())
+        assert stg.ok
+
+        // 2. exact preview from the installed 2.0.0 bundle
+        let cur = curfew.updates.read_app_info(installed.clone())
+        assert cur.ok && cur.version == "2.0.0" && cur.build == "4d92926"
+        let pv = curfew.updates.install_preview(
+            cur.version.clone(), cur.build.clone(), cur.bundle_id.clone(), installed.clone(),
+            vr.version.clone(), vr.build.clone(), vr.bundle_id.clone(), vr.sha256.clone(), store.clone(), true,
+        )
+        assert pv.ok && pv.refusal == ""
+        assert pv.app_path == installed && pv.target_version == "2.1.0" && pv.current_version == "2.0.0"
+        assert pv.backup_path == curfew.updates.backup_app_path(store.clone(), "2.0.0".clone())
+        assert pv.source == "GitHub · adelvillar1/curfew"
+        assert pv.signature == "ad-hoc signed, not notarized"
+        assert pv.restores.contains("restored".clone())
+
+        // 3. swap with LAUNCH_RECORD (no /usr/bin/open is spawned in tests)
+        let sw = curfew.updates.swap_install(pv.clone(), vr.staged_path.clone(), curfew.updates.LAUNCH_RECORD, 0u64)
+        assert sw.ok && sw.error == "" && !sw.rolled_back
+        assert sw.app_path == installed && sw.backup_path == pv.backup_path
+        assert sw.launch_argv.len() == 3u64 && sw.launch_argv[0] == "/usr/bin/open"
+        assert sw.launch_argv[1] == "-n".clone() && sw.launch_argv[2] == installed
+        assert sw.launch_error == ""
+        // installed bundle is now 2.1.0 (id/version/codesign verified inside swap)
+        let after = curfew.updates.verify_app(installed.clone(), "2.1.0".clone())
+        assert after.ok && after.version == "2.1.0" && after.build == "abc1234"
+        // backup is the previous 2.0.0 bundle, verified
+        let bak = curfew.updates.verify_app(pv.backup_path.clone(), "2.0.0".clone())
+        assert bak.ok && bak.version == "2.0.0"
+        // no leftover sibling temp dir
+        assert !std.sys.Fs.exists("${apps_dir}/.Curfew-swap-new.app".clone())?
+
+        // 4. update log record round-trips (non-secret)
+        let rec = curfew.updates.UpdateLogRec {
+            ts: 1798100000u64, from: "2.0.0".clone(), to: "2.1.0".clone(), sha256: sha.clone(),
+            source: "github".clone(), result: "installed".clone(),
+        }
+        assert curfew.updates.append_update_log(store.clone(), rec.clone())
+        let log = curfew.updates.read_update_log(store.clone())
+        assert log.len() == 1u64 && log[0].from == "2.0.0" && log[0].to == "2.1.0"
+        assert log[0].result == "installed" && log[0].source == "github" && log[0].sha256 == sha
+        let raw = ui3_read(curfew.updates.update_log_path(store.clone()))
+        assert raw.contains("\"Result\":\"installed\"") && !raw.contains("http") && !raw.contains("token")
+    }
+}
+
+test "updates install: injected swap failure restores the previous bundle and refuses bad previews" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("m3-rollback")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = td.path()
+        let store = "${base}/store".clone()
+        let apps = "${base}/Applications".clone()
+        let installed = "${apps}/Curfew.app".clone()
+        assert ui3_make_app(installed.clone(), "dev.curfew.app".clone(), "2.0.0".clone(), "4d92926".clone())
+        let staged = curfew.updates.staged_app_path(store.clone(), "2.1.0".clone())
+        assert ui3_make_app(staged.clone(), "dev.curfew.app".clone(), "2.1.0".clone(), "abc1234".clone())
+        let sha = "e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594".clone()
+        let pv = curfew.updates.install_preview(
+            "2.0.0".clone(), "4d92926".clone(), "dev.curfew.app".clone(), installed.clone(),
+            "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
+        )
+        assert pv.ok
+        // inject_fail = 1: the rename fails after the backup → rollback restores 2.0.0
+        let sw = curfew.updates.swap_install(pv.clone(), staged.clone(), curfew.updates.LAUNCH_RECORD, 1u64)
+        assert !sw.ok && sw.rolled_back && sw.error == "swap-failed-restored".clone()
+        let restored = curfew.updates.verify_app(installed.clone(), "2.0.0".clone())
+        assert restored.ok && restored.version == "2.0.0"
+        let bak = curfew.updates.verify_app(pv.backup_path.clone(), "2.0.0".clone())
+        assert bak.ok
+        assert !std.sys.Fs.exists("${apps}/.Curfew-swap-new.app".clone())?
+        // a non-Ok preview is refused before touching anything
+        let refused_pv = curfew.updates.install_preview(
+            "2.0.0".clone(), "4d92926".clone(), "dev.curfew.menubar".clone(), installed.clone(),
+            "2.1.0".clone(), "abc1234".clone(), "dev.curfew.app".clone(), sha.clone(), store.clone(), true,
+        )
+        assert !refused_pv.ok
+        let sw2 = curfew.updates.swap_install(refused_pv, staged.clone(), curfew.updates.LAUNCH_RECORD, 0u64)
+        assert !sw2.ok && sw2.error == "refused".clone() && !sw2.rolled_back
+        assert curfew.updates.verify_app(installed.clone(), "2.0.0".clone()).ok
+        // a missing staged app is refused before touching the installed app
+        let sw3 = curfew.updates.swap_install(pv.clone(), "${base}/nope.app".clone(), curfew.updates.LAUNCH_RECORD, 0u64)
+        assert !sw3.ok && sw3.error == "stage-missing".clone()
+        assert curfew.updates.verify_app(installed.clone(), "2.0.0".clone()).ok
+        // a legacy installed path can never be swapped even if a preview said Ok
+        let legacy = "${apps}/Curfew-legacy-0.2.1.app".clone()
+        assert ui3_make_app(legacy.clone(), "dev.curfew.menubar".clone(), "0.2.1".clone(), "x".clone())
+        let bad = curfew.updates.InstallPreview {
+            ok: true, refusal: "".clone(), current_version: "0.2.1".clone(), current_build: "x".clone(),
+            target_version: "2.1.0".clone(), target_build: "abc1234".clone(), bundle_id: "dev.curfew.app".clone(),
+            app_path: legacy.clone(), staged_path: staged.clone(),
+            backup_path: curfew.updates.backup_app_path(store.clone(), "0.2.1".clone()),
+            sha256: sha.clone(), source: "GitHub · adelvillar1/curfew".clone(),
+            signature: "ad-hoc signed, not notarized".clone(), restores: "previous app will be restored".clone(),
+        }
+        let sw4 = curfew.updates.swap_install(bad, staged, curfew.updates.LAUNCH_RECORD, 0u64)
+        assert !sw4.ok && (sw4.error == "legacy-refused".clone() || sw4.error == "precheck-failed".clone())
+        let li = curfew.updates.read_app_info(legacy.clone())
+        assert li.ok && li.bundle_id == "dev.curfew.menubar" && li.version == "0.2.1"
+        assert curfew.updates.verify_codesign(legacy.clone())
+    }
+}

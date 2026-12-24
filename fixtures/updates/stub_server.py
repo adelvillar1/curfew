@@ -32,6 +32,8 @@ def full_release():
 class Handler(BaseHTTPRequestHandler):
     scenario = "ok"
     capture = None
+    dmg_path = None
+    sha_path = None
 
     def log_message(self, *a):
         return
@@ -88,10 +90,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, "missing")
                 return
             if name.endswith(".sha256"):
-                self._send(200, open(repo_file(SHA_TXT), "rb").read(), "text/plain")
+                path = self.sha_path or repo_file(SHA_TXT)
+                self._send(200, open(path, "rb").read(), "text/plain")
                 return
             if name.endswith(".dmg"):
-                self._send(200, open(repo_file(DMG), "rb").read(), "application/octet-stream")
+                path = self.dmg_path or repo_file(DMG)
+                self._send(200, open(path, "rb").read(), "application/octet-stream")
                 return
             self._send(404, "missing")
             return
@@ -103,9 +107,13 @@ def main():
     ap.add_argument("--scenario", default="ok")
     ap.add_argument("--capture", default="")
     ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--dmg", default="", help="serve this file as the .dmg asset")
+    ap.add_argument("--sha", default="", help="serve this file as the .sha256 asset")
     args = ap.parse_args()
     Handler.scenario = args.scenario
     Handler.capture = args.capture or None
+    Handler.dmg_path = args.dmg or None
+    Handler.sha_path = args.sha or None
     srv = HTTPServer(("127.0.0.1", args.port), Handler)
     port = srv.server_address[1]
     print("PORT %d" % port, flush=True)
