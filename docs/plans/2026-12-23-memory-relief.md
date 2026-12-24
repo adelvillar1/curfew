@@ -748,3 +748,13 @@ Owner request: cut a release and DMG and make it available on both remotes.
 **Gitea release:** `https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases/tag/v2.0.0` — release id 138, published (not draft/prerelease), asset `Curfew-2.0.0.dmg` 2,797,850 B, download URL `.../releases/download/v2.0.0/Curfew-2.0.0.dmg`, body includes the sha256; Gitea repo description updated to match GitHub. Downloaded asset via authenticated curl → sha256 matches. (Gitea API requires auth; `urllib` default UA is blocked by Cloudflare 1010, so use `curl -K -` with the git-credential helper's Basic auth and a normal UA.)
 
 **Verification:** both remotes `main` + tag `v2.0.0`; GitHub & Gitea release assets byte-identical to `build/Curfew-2.0.0.dmg`; local tree clean. Docs commit follows the tag on `main` (tag remains `b6b5500`). Ledger unchanged (133 rows — 49 fixed, 5 verified, 62 accepted, 17 table-only, 0 open); tests 259.
+
+## Evidence — M5n (MITNC-1.0 license + retagged 2.0.0 release, 2026-12-24)
+
+Owner request: set the license to MITNC (MIT No Claude).
+
+**License:** added root `LICENSE` with the official **MIT + NO CLAUDE License (MITNC-1.0)** text from `the-shop/mitnc` (`versions/MITNC-1.0/LICENSE`, v1.1), SPDX `LicenseRef-MITNC-1.0`; `diff` against upstream differs only in the copyright line (`Copyright (c) 2026 Alejandro Del Villar`). README License section replaced (custom source-available license, not OSI-approved; MIT-style rights for everyone except Excluded Parties — Anthropic PBC, affiliates, agents, and covered systems such as Claude/Claude Code; text by The Shop; witr Apache-2.0 precedent retained). `docs/releases/v2.0.0.md` updated likewise.
+
+**Release sync:** since `v2.0.0` had just been published, moved tag `v2.0.0` to **`4d92926`** (license commit), force-pushed main + tag to GitHub and Gitea, and rebuilt the DMG at that commit so tagged source and asset match: `Curfew-2.0.0.dmg` **2,797,829 B**, sha256 `e496045d69a6e68d1754615ddb60c8f232071700dcd92e66f53ef1d2212ee594`, app `dev.curfew.app 2.0.0 (4d92926)`, binary `4b3ed624…5fd3a485`, icon `a13dbd06…f5ec92886`; mounted read-only verification + strict codesign ok. Updated both release bodies (license section + new checksum) and replaced the asset on GitHub (`gh release upload --clobber`) and Gitea (release id 138, old asset deleted, new asset id 3). Re-downloaded both assets — SHA-256 matches; Gitea release/tag clone shows `LICENSE` and `4d92926`.
+
+**Checks:** `blood check` ok; 259 tests unchanged. GitHub license metadata reports `other` / `NOASSERTION` because `LicenseRef-MITNC-1.0` is a custom SPDX reference (expected); `LICENSE` is present on both remotes and on tag `v2.0.0`.
