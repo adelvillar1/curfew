@@ -58,9 +58,9 @@ as root.
 - **Witness from Settings** (2.0.2): `Arm witness` starts the in-app sampler (one sample
   immediately, then every 15 s while Curfew is open; same bounded ledger as `curfew witness`);
   `Pause witness` stops new samples and keeps existing files.
-- **Tested and audited:** **298 tests**, 9 action goldens, property/lifecycle models, the
+- **Tested and audited:** **299 tests**, 9 action goldens, property/lifecycle models, the
   M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card scrolled capture) and
-  the M5 66-capture set vision-read clean, KI ledger through KI-142 with 0 open defects; the
+  the M5 66-capture set vision-read clean, KI ledger through KI-143 with 0 open defects; the
   2.0.1 plan stays active pending the orchestrator's reviewer SHIP.
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
   lights; KI-125 fixed in M5e).
@@ -96,7 +96,7 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (298 tests)
+# check + tests (299 tests)
 "$BLOOD" check
 "$BLOOD" test
 "$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
@@ -374,7 +374,7 @@ packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, 
 packages/curfew.app      pkg/ui window, 11 views (incl. Memory, Settings), inspectors,
                          Startup/MCP/restart/update modals, AI alternatives card, settings
                          view, QA overrides
-tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 298 tests
+tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 299 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
                          startup_exec, startup_mcp_view, memory, memory_view, tile_label,
                          restart, advice, palette, settings, settings_ui, updates,
