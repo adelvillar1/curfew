@@ -255,7 +255,7 @@ test "memory view: source safety — restart affordances and the advice card are
         assert views.contains("AI suggestion · advisory, not a benchmark")
         assert views.contains("msg0(.AdviceAsk)") && views.contains("msg0(.AdviceRegenerate)")
         assert views.contains("curfew.advise.advise_view_state")
-        assert views.contains("Curfew never installs an app")
+        assert views.contains("advisory only — no install, no settings change, no restart")
         // No provider call, no subprocess, no FS write, no network, no planner/apply/journal in the view.
         let forbidden = [
             "curfew.cli".clone(),

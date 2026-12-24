@@ -58,6 +58,10 @@ pub const ADV_CHIP_NOT_INSTALLED: str = "Not installed"
 pub const ADV_NOTE_ADVISORY: str = "generated on request · advisory, not a benchmark · rules stay authoritative; nothing is installed, changed or restarted"
 pub const ADV_NOTE_PAYLOAD: str = "the model sees only: app name, bundle id, version, architecture, macOS major version, total RAM GB, the app's summed RSS / process count / oldest age and memory flags, its top process names + RSS (no paths, no command lines), the machine's summed RSS and process count, and installed app names + bundle ids"
 pub const ADV_NOTE_FIXTURE: str = "QA fixture output — no model was called and no network request was made"
+/// Two short card lines: what the model is sent, and what it is never sent.
+/// Kept terse so the card states the redaction in full without a mid-sentence cap.
+pub const ADV_NOTE_SEES: str = "sees only: app name, bundle id, version, arch, memory stats, app flags, top process names + RSS, RAM, macOS version, installed app names + bundle ids"
+pub const ADV_NOTE_NEVER: str = "never: paths, usernames, hostname, command lines, environment, files, config or secrets"
 pub const ADV_STUB_PY: str = "/usr/bin/python3"
 pub const ADV_NOTE_PYTHON: str = "provider transport: a bounded /usr/bin/python3 child (quote-free stdlib urllib), key passed only through the child's environment, payload only through its stdin; no key or header is ever logged"
 

@@ -422,6 +422,11 @@ test "advice: QA fixture documents drive every card state without a network call
     let unk = curfew.advise.advise_qa_doc("whatever".clone(), "Aurora".clone(), "com.example.aurora".clone(), now)
     assert unk.alternatives.len() == 0u64 && unk.error == ""
     assert curfew.advise.advise_view_state(unk.clone(), false) == "idle"
+    // the card copy states what the model is sent and what it is never sent
+    assert curfew.advise.ADV_NOTE_SEES.starts_with("sees only: app name, bundle id, version")
+    assert curfew.advise.ADV_NOTE_SEES.contains("installed app names + bundle ids")
+    assert curfew.advise.ADV_NOTE_NEVER.starts_with("never: paths, usernames, hostname")
+    assert curfew.advise.ADV_NOTE_SEES.len() <= 160u64 && curfew.advise.ADV_NOTE_NEVER.len() <= 120u64
     // the card title and label are the approved copy
     assert curfew.advise.ADV_TITLE == "Better-citizen alternatives"
     assert curfew.advise.ADV_LABEL == "AI suggestion · advisory, not a benchmark"
@@ -778,7 +783,7 @@ test "advice: source safety — no network/model/install in scan/memory/witness/
             "curl".clone(), "spawn".clone(), "advice_fixture_doc".clone(), "Install app".clone(), "brew".clone()]
         for tok in views_bad { assert !views4.contains(tok.clone()) }
         // the card has no install affordance and no restart change
-        assert views4.contains("Curfew never installs an app".clone())
+        assert views4.contains("advisory only — no install, no settings change, no restart".clone())
         assert !views4.contains("adv_install".clone())
 
         // --- app loader: do_advice is the only app-side caller; nothing auto-runs it

@@ -627,6 +627,19 @@ fn advice_card(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, a: curfew.memor
                 v.text("prov", ellip(curfew.advise.advise_view_provenance(d.clone(), false, mem_clock_hms(d.generated_at)), chars), sk.mono_tiny)
                 let mdl = curfew.advise.advise_view_model(d.clone())
                 if mdl.len() > 0u64 { v.text("model", ellip(mdl, chars), sk.mono_tiny) }
+            } else {
+                v.row("er", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, "d", p.rust, 6.0)
+                    v.text("t", curfew.advise.advise_view_headline(d.clone(), false), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
+                }
+                let mdl2 = curfew.advise.advise_view_model(d.clone())
+                if mdl2.len() > 0u64 { v.text("model", ellip(mdl2, chars), sk.mono_tiny) }
+                let rl = wrap_lines(curfew.advise.advise_view_reason(d.clone()), chars)
+                let rn = if rl.len() > 4u64 { 4u64 } else { rl.len() }
+                for j in 0..rn { v.text("r${j}", rl[j].clone(), sk.tiny_muted) }
+                v.text("nf", "Nothing was fabricated: no alternative is shown when the provider is unavailable or when its reply is rejected.", sk.tiny_muted)
+            }
+            if state == "result" || state == "cached" {
                 for i in 0..d.alternatives.len() {
                     let alt = d.alternatives[i].clone()
                     v.col("alt${i}", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
@@ -649,23 +662,16 @@ fn advice_card(mut v: ui.View<Msg>, s: State, p: Pal, sk: Skins, a: curfew.memor
                         if cf.len() > 0u64 { v.text("c", cf, sk.mono_tiny) }
                     }
                 }
-            } else {
-                v.row("er", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    dot(mut v, "d", p.rust, 6.0)
-                    v.text("t", curfew.advise.advise_view_headline(d.clone(), false), st(mut v, 11.0, ui.FACE_SEMIBOLD, p.ink))
-                }
-                v.text("prov", ellip(curfew.advise.advise_view_provenance(d.clone(), false, "—".clone()), chars), sk.mono_tiny)
-                let mdl = curfew.advise.advise_view_model(d.clone())
-                if mdl.len() > 0u64 { v.text("model", ellip(mdl, chars), sk.mono_tiny) }
-                let rl = wrap_lines(curfew.advise.advise_view_reason(d.clone()), chars)
-                let rn = if rl.len() > 4u64 { 4u64 } else { rl.len() }
-                for j in 0..rn { v.text("r${j}", rl[j].clone(), sk.tiny_muted) }
-                v.text("nf", "Nothing was fabricated: no alternative is shown when the provider is unavailable or when its reply is rejected.", sk.tiny_muted)
             }
-            let dl = wrap_lines(curfew.advise.ADV_NOTE_PAYLOAD.clone(), chars)
-            let dn = if dl.len() > 3u64 { 3u64 } else { dl.len() }
+            // What the model is sent and never sent, stated in full (no mid-sentence cap)
+            // after the suggestions, matching the mockup card order.
+            let dl = wrap_lines(curfew.advise.ADV_NOTE_SEES.clone(), chars)
+            let dn = if dl.len() > 6u64 { 6u64 } else { dl.len() }
             for j in 0..dn { v.text("dn${j}", dl[j].clone(), sk.tiny_muted) }
-            v.text("nof", "Curfew never installs an app, changes a setting or restarts anything because of a suggestion: the card is narrative advice only and rules stay authoritative.", sk.tiny_muted)
+            let nl = wrap_lines(curfew.advise.ADV_NOTE_NEVER.clone(), chars)
+            let nn = if nl.len() > 6u64 { 6u64 } else { nl.len() }
+            for j in 0..nn { v.text("nv${j}", nl[j].clone(), sk.tiny_muted) }
+            v.text("nof", "advisory only — no install, no settings change, no restart; rules stay authoritative.", sk.tiny_muted)
         }
     }
 }
