@@ -181,8 +181,8 @@ open -n ~/Applications/Curfew.app
 `~/Applications/Curfew.app`. It **refuses** (exit 73) to replace the legacy v1 menubar app
 (`dev.curfew.menubar`) or any non-`dev.curfew.app` bundle without `--force`; an existing v2
 bundle is moved aside to `build/Curfew-prev.app` instead of deleted (KI-1). Options: `--out
-DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.5 (`94ee514`)**; previous 2.0.4 remains at
-`~/Library/Application Support/Curfew/v2/updates/previous/Curfew-2.0.4.app` and older bundles
+DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.6 (`a50dbbd`)**; previous 2.0.5 remains at
+`~/Library/Application Support/Curfew/v2/updates/previous/Curfew-2.0.5.app` and older bundles
 in `build/` for rollback. `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns`
 regenerates `scripts/Curfew.icns` from the same crescent+dot geometry as the in-app rail logo
 (`paint_logo`), and `scripts/Info.plist` names it explicitly (`CFBundleIconFile = Curfew.icns`).
