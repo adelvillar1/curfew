@@ -277,7 +277,7 @@ struct CorpusRes {
 }
 
 fn load_corpus(use_fixtures: bool, fixtures: str, fresh: bool, light: bool, all_mode: bool, store: str) -> CorpusRes needs {
-    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks, fsmeta.Sys
 } {
     let out = CorpusRes {}
     if use_fixtures {
@@ -596,7 +596,7 @@ fn emit_why(args: Args, corpus: curfew.model.Corpus, report: curfew.model.WhyRep
 
 fn run_why(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
-    std.tasks.Tasks, curfew.scan.Sys
+    std.tasks.Tasks, fsmeta.Sys
 } {
     let modes = (if args.short { 1u64 } else { 0u64 }) + (if args.tree { 1u64 } else { 0u64 })
         + (if args.warnings { 1u64 } else { 0u64 })
@@ -767,7 +767,7 @@ fn run_why(args: Args) -> u8 needs {
 /// permission > 1 warnings / partial run > 6 cause unknown > 0.
 fn run_all(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
-    std.tasks.Tasks, curfew.scan.Sys
+    std.tasks.Tasks, fsmeta.Sys
 } {
     if args.short && (args.tree || args.summary) {
         err("curfew all: choose one of --short, --tree, or --summary (--summary --tree is allowed)\n")
@@ -837,7 +837,7 @@ fn run_all(args: Args) -> u8 needs {
 /// `scan`: 0 complete, 1 incomplete, 4 invalid flags, 5 corpus load failure.
 fn run_apps(args: Args) -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
-    std.tasks.Tasks, curfew.scan.Sys
+    std.tasks.Tasks, fsmeta.Sys
 } {
     if args.dry_run || args.yes || args.rest.len() > 0u64 || args.pids.len() > 0u64 || args.ports.len() > 0u64
         || args.files.len() > 0u64 || args.apps.len() > 0u64 || args.ids.len() > 0u64 || args.exact
@@ -847,7 +847,7 @@ fn run_apps(args: Args) -> u8 needs {
         err("curfew apps: usage is curfew apps [--json] [--fixtures DIR] [--fresh] [--store DIR]\n")
         return 4u8
     }
-    let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+    let loaded = provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } {
         load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false, false, args.store.clone())
     }
     if !loaded.ok {
@@ -1524,7 +1524,7 @@ fn walk_args_ok(args: Args) -> bool {
 
 pub fn cli_main() -> u8 needs {
     std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
-    std.tasks.Tasks, curfew.scan.Sys
+    std.tasks.Tasks, fsmeta.Sys
 } {
     let args = parse_args()
     if args.verb == "__walk" {
@@ -1532,7 +1532,7 @@ pub fn cli_main() -> u8 needs {
             err("usage: curfew __walk d:<path>|s:<path> ...\n")
             return 1u8
         }
-        provide { curfew.scan.Sys } {
+        provide { fsmeta.Sys } {
             for a in args.rest {
                 let shallow = a.byte(0u64) == 115u8
                 let path = a[2u64..a.len()].clone()
@@ -1590,13 +1590,13 @@ pub fn cli_main() -> u8 needs {
         return run_restore(args)
     }
     if args.verb == "why" {
-        return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_why(args) }
+        return provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } { run_why(args) }
     }
     if args.verb == "all" {
-        return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_all(args) }
+        return provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } { run_all(args) }
     }
     if args.verb == "apps" {
-        return provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } { run_apps(args) }
+        return provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } { run_apps(args) }
     }
     if args.verb == "startup" {
         return run_startup(args)
@@ -1622,7 +1622,7 @@ pub fn cli_main() -> u8 needs {
         return 4u8
     }
     let timer = std.time.Timer.start()
-    let loaded = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+    let loaded = provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } {
         load_corpus(args.use_fixtures, args.fixtures.clone(), args.fresh, false, false, args.store.clone())
     }
     if !loaded.ok {

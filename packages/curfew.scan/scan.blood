@@ -151,7 +151,7 @@ fn collect_facts(home: str, tmp: str, now: u64, uid: u32, store: str) -> FactsOu
 }
 
 pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, fsmeta.Sys
 } {
     collect_store(fresh, "".clone())
 }
@@ -161,7 +161,7 @@ pub fn collect(fresh: bool) -> curfew.model.Corpus needs {
 /// the rescan cache from `<store>/scan-cache.json`. An empty `store` keeps the
 /// default home store unchanged.
 pub fn collect_store(fresh: bool, store: str) -> curfew.model.Corpus needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, curfew.scan.Sys
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.FsSys, std.tasks.Tasks, fsmeta.Sys
 } {
     let t_all = std.time.Timer.start()
     let now = now_secs()

@@ -38,7 +38,7 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
 /// any preview; a fresh scan never preselects anything beyond Clear-now rows.
 fn run_scan(mut s: State) needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio,
-    std.sys.FsSys, curfew.scan.Sys, std.tasks.Tasks
+    std.sys.FsSys, fsmeta.Sys, std.tasks.Tasks
 } {
     s.want_scan = false
     s.scanning = true
@@ -58,7 +58,7 @@ fn run_scan(mut s: State) needs {
         }
         if corpus_opt is .None { s.load_err = "fixture corpus unreadable: ${s.fixture_path}".clone() }
     } else {
-        let corpus = provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+        let corpus = provide { std.tasks.PoolTasks, fsmeta.Sys, std.sys.FsSys } {
             curfew.scan.collect(false)
         }
         corpus_opt = .Some(corpus)
@@ -456,7 +456,7 @@ fn qa_load_advice(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clo
 /// until none is left, so no request depends on a later event turn (KI-16).
 fn drive(mut s: State) -> bool needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio,
-    std.sys.FsSys, curfew.scan.Sys, std.tasks.Tasks
+    std.sys.FsSys, fsmeta.Sys, std.tasks.Tasks
 } {
     let any = false
     loop (i: u64 = 0u64) {
@@ -703,7 +703,7 @@ pub fn main() -> u8 needs {
                 running = false
                 break
             }
-            let did = provide { std.sys.FsSys, curfew.scan.Sys, std.tasks.PoolTasks } { drive(mut state) }
+            let did = provide { std.sys.FsSys, fsmeta.Sys, std.tasks.PoolTasks } { drive(mut state) }
             if state.quit_requested {
                 running = false
                 break

@@ -227,7 +227,7 @@ fn measure_roots_du(roots: Vec<DiskRoot>) -> DiskMeasure needs { std.sys.Fs, std
     out
 }
 
-fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs { std.sys.Fs, std.tasks.Tasks, curfew.scan.Sys } {
+fn walk_task_at(tasks: Vec<WalkTask>, miss: Vec<u64>, k: u64) -> BulkOut needs { std.sys.Fs, std.tasks.Tasks, fsmeta.Sys } {
     let t = tasks[miss[k]].clone()
     walk_root(t.path.clone(), t.shallow)
 }
@@ -277,7 +277,7 @@ pub fn merge_measures(a: DiskMeasure, b: DiskMeasure) -> DiskMeasure {
 /// processes (`curfew __walk`, one JSON line per task); any task the pool did not
 /// answer is walked in-process, and a root whose walk failed falls back to `du`.
 pub fn measure_roots(roots: Vec<DiskRoot>, cached: Vec<CacheEntry>) -> DiskMeasure needs {
-    std.sys.Fs, std.sys.Process, std.tasks.Tasks, curfew.scan.Sys
+    std.sys.Fs, std.sys.Process, std.tasks.Tasks, fsmeta.Sys
 } {
     let out = DiskMeasure {}
     let walk_keys = Vec.new<str>()
