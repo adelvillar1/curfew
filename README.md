@@ -45,7 +45,7 @@ as root.
 ### Current release — 2.0.5
 
 - **Tag:** `v2.0.5` at `94ee514` (main moves ahead with docs); published on GitHub and Gitea
-  with `Curfew-2.0.5.dmg` **3,010,862 B**, SHA-256
+  (release id 145) with `Curfew-2.0.5.dmg` **3,010,862 B**, SHA-256
   `9f89a1459989ad1284df84374cae710ba30c66774547a22c9f2633a0652fb841`, and
   `Curfew-2.0.5.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
@@ -174,8 +174,9 @@ open -n ~/Applications/Curfew.app
 `~/Applications/Curfew.app`. It **refuses** (exit 73) to replace the legacy v1 menubar app
 (`dev.curfew.menubar`) or any non-`dev.curfew.app` bundle without `--force`; an existing v2
 bundle is moved aside to `build/Curfew-prev.app` instead of deleted (KI-1). Options: `--out
-DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.4 (`b11b08b`)**; older bundles are
-kept in `build/` for rollback. `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns`
+DIR`, `--no-build`, `--force`. The installed v2 bundle is now **2.0.5 (`94ee514`)**; previous 2.0.4 remains at
+`~/Library/Application Support/Curfew/v2/updates/previous/Curfew-2.0.4.app` and older bundles
+in `build/` for rollback. `scripts/make-icon.py build/Curfew.iconset scripts/Curfew.icns`
 regenerates `scripts/Curfew.icns` from the same crescent+dot geometry as the in-app rail logo
 (`paint_logo`), and `scripts/Info.plist` names it explicitly (`CFBundleIconFile = Curfew.icns`).
 Only the new crescent icon is used anywhere: all bundle copies share SHA-256 `a13dbd06…f5ec92886`
