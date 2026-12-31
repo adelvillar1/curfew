@@ -1,18 +1,18 @@
 [submodule "plasma/store"]
 	path = plasma/store
-	url = file:///Users/alejandrodelvillar/Projects/plasma/store
+	url = git@github.com:adelvillar1/plasma-store.git
 [submodule "plasma/net"]
 	path = plasma/net
-	url = file:///Users/alejandrodelvillar/Projects/plasma/net
+	url = git@github.com:adelvillar1/plasma-net.git
 [submodule "plasma/keyring"]
 	path = plasma/keyring
-	url = file:///Users/alejandrodelvillar/Projects/plasma/keyring
+	url = git@github.com:adelvillar1/plasma-keyring.git
 [submodule "plasma/macproc"]
 	path = plasma/macproc
-	url = file:///Users/alejandrodelvillar/Projects/plasma/macproc
+	url = git@github.com:adelvillar1/plasma-macproc.git
 [submodule "plasma/fsmeta"]
 	path = plasma/fsmeta
-	url = file:///Users/alejandrodelvillar/Projects/plasma/fsmeta
+	url = git@github.com:adelvillar1/plasma-fsmeta.git
 [submodule "plasma/appupdate"]
 	path = plasma/appupdate
-	url = file:///Users/alejandrodelvillar/Projects/plasma/appupdate
+	url = git@github.com:adelvillar1/plasma-appupdate.git
