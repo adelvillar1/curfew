@@ -1,6 +1,6 @@
 // Blood 0.0.28 program-root manifest (M0): the workspace root owns the
 // program entry and the FFI declaration that lets curfew.app.main provide
-// AppSys/ui.WindowHost/curfew.scan.Sys. The root package also hosts the CLI
+// AppSys/ui.WindowHost/fsmeta.Sys. The root package also hosts the CLI
 // entry so both binaries have a valid root under 0.0.28's root-entry rule.
 Package {
     name: "curfew"

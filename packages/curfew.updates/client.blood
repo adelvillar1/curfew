@@ -86,19 +86,8 @@ pub fn updates_check_live(api_url: str, current_version: str) -> UpdateCheck nee
 }
 
 /// SHA-256 of a local file through `/usr/bin/shasum -a 256` (lowercase hex, ""
-/// when the tool fails or output is not a digest).
+/// when the tool fails or output is not a digest); delegates to
+/// `appupdate.sha256_file` with the Curfew hash timeout.
 pub fn sha256_file(path: str) -> str needs { std.sys.Process } {
-    let cmd = std.sys.command("/usr/bin/shasum".clone())
-    std.sys.arg(mut cmd, "-a".clone())
-    std.sys.arg(mut cmd, "256".clone())
-    std.sys.arg(mut cmd, path.clone())
-    std.sys.timeout(mut cmd, 60000000000u64)
-    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "".clone() }
-    let ok = match out.status {
-        std.sys.Exit.Code { code: c } => c == 0u8,
-        std.sys.Exit.Signal { number: _ } => false,
-        std.sys.Exit.Unknown => false,
-    }
-    if !ok { return "".clone() }
-    parse_sha256_text(out.stdout.clone())
+    appupdate.sha256_file(path, appupdate.DEFAULT_HASH_TIMEOUT_S)
 }
