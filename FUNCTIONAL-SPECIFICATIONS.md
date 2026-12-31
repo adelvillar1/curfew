@@ -6,7 +6,7 @@
 
 ```text
 $ ~/.blood/bin/blood --version
-blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)
+blood 0.0.28 (#43475fb3, store vintage #b6a0044a)
 
 $ ~/.blood/bin/blood test
 ok listed=0 picked=259 executed=180 passed=259 failed=0 skipped=0 refused=0 cached=79

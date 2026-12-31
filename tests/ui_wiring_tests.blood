@@ -81,3 +81,20 @@ test "ui wiring: PreviewSweep lands on Sweep and the Disk Inspect overlay is wir
         assert draw.contains("btn(mut v, ${q}diclose2${q}, p, ${q}Close${q}, true, true, msg0(.CloseOverlay))")
     }
 }
+
+test "toolchain: 0.0.28 root manifest + app-hosted CLI root wrapper" {
+    provide { std.sys.Host } {
+        let root = uw_read("package.blood".clone())?
+        assert root.contains("name: \"curfew\"")
+        assert root.contains("entry: \"curfew.app.main\"")
+        assert root.contains("ffi: .Some { value: Ffi {")
+        let cli_pkg = uw_read("packages/curfew.cli/package.blood".clone())?
+        assert !cli_pkg.contains("entry: \"curfew.main\"")
+        let cli = uw_read("packages/curfew.cli/main.blood".clone())?
+        assert cli.contains("pub fn cli_main() -> u8 needs {")
+        let wrapper = uw_read("packages/curfew.app/cli_root.blood".clone())?
+        assert wrapper.contains("namespace curfew")
+        assert wrapper.contains("pub fn main() -> u8 needs {")
+        assert wrapper.contains("curfew.cli_main()")
+    }
+}

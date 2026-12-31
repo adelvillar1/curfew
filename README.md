@@ -6,7 +6,7 @@
 
 Curfew is a native macOS (arm64, macOS 14+) system observatory and safe cleaner for what
 coding-agent sessions, background services and runaway apps leave behind. Version 2 is a
-**clean-slate Blood 0.0.19 rewrite** — one native window app (`Curfew.app`, 11 views) and one
+**clean-slate Blood 0.0.28 rewrite** — one native window app (`Curfew.app`, 11 views) and one
 CLI (`curfew`) with JSON output and stable exit codes, no Swift/AppKit, no root, no network at
 build time and exactly two explicit network paths at run time (the on-demand AI advice request
 and the explicit/opted-in GitHub release check).
@@ -75,12 +75,12 @@ as root.
 - **2.0.1 test branch:** `local/2.0.1-update-fix` (`be81c07`, pushed to both remotes) is
   2.0.1 plus the KI-143 modal fix, kept for testing the 2.0.1 → 2.0.2 in-app update; it is
   not a release.
-- **Verified:** 300 tests; KI ledger 144 rows (55 fixed, 5 verified, 67 accepted, 17
+- **Verified:** 301 tests; KI ledger 145 rows (56 fixed, 5 verified, 67 accepted, 17
   table-only, 0 open); owner verified the 2.0.1 → 2.0.2 in-app update and Witness arm/pause.
 
 ### What's new in v2 (Blood-based rewrite)
 
-- Rebuilt from scratch in **Blood 0.0.19** (`~/.blood/bin/blood`), replacing the v1 SwiftUI
+- Rebuilt from scratch in **Blood 0.0.28** (`~/.blood/bin/blood`; upgraded from 0.0.19 on 2026-12-30; `~/.blood/toolchains/v0.0.19` kept for rollback), replacing the v1 SwiftUI
   menubar app. The v2 bundle is `~/Applications/Curfew.app`, `dev.curfew.app` **2.0.4**;
   if a legacy v1 bundle (`dev.curfew.menubar`, e.g. `Curfew-legacy-0.2.1.app`) exists on a
   host, the installer/updater never replaces it.
@@ -99,9 +99,9 @@ as root.
   immediately, then every 15 s while Curfew is open; same bounded ledger as `curfew witness`);
   `Pause witness` stops new samples and keeps existing files. Sampling stops when Curfew
   closes; `curfew witness` remains the way to sample while the app is closed.
-- **Tested and audited:** **300 tests**, 9 action goldens, property/lifecycle models, the
+- **Tested and audited:** **301 tests**, 9 action goldens, property/lifecycle models, the
   M4 Settings/updates matrix (44 views + 24 states; 2.0.2 Witness card and 2.0.3 rail toast captures) and
-  the M5 66-capture set vision-read clean, KI ledger through KI-144 with 0 open defects;
+  the M5 66-capture set vision-read clean, KI ledger through KI-145 with 0 open defects;
   all plans are **completed** (settings-and-updates closed with owner acceptance; reviewer
   SHIP waived rather than claimed).
 - Brand: **CURFEW — control your unruly mac** (rail top padding clears the macOS traffic
@@ -128,8 +128,8 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ## Requirements
 
 - macOS arm64, macOS 14 or later.
-- **Blood 0.0.19** (`~/.blood/bin/blood`; verified `blood 0.0.19 (#54f5e63e, store vintage
-  #c0ae8ad1)`). No other compiler, no third-party C; system tools (`/bin/ps`,
+- **Blood 0.0.28** (`~/.blood/bin/blood`; verified `blood 0.0.28 (#43475fb3, store vintage
+  #b6a0044a)`). No other compiler, no third-party C; system tools (`/bin/ps`,
   `/usr/sbin/lsof`, `/bin/launchctl`, `/usr/bin/plutil`, `/usr/bin/mdls`, `/usr/bin/git`,
   `/usr/bin/du`) are used by absolute path.
 - No root; no network at build time. At run time the only network paths are the explicit AI
@@ -141,7 +141,7 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (300 tests)
+# check + tests (301 tests)
 "$BLOOD" check
 "$BLOOD" test
 "$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
@@ -182,16 +182,28 @@ Spotlight resolves app icons through that user `iconservicesagent` cache (the ol
 still in `store.index` from before the icon change); deleting `~/Library/Caches/com.apple.iconservices.store`
 does nothing because that path does not exist — the real cache is under `getconf DARWIN_USER_CACHE_DIR`.
 
+**Blood 0.0.28 workspace layout:** the workspace root has the program-root `package.blood`
+(`entry: curfew.app.main`, FFI symbols) and the app member hosts both program entries:
+`curfew.app.main` (the window) and `curfew.main` (`packages/curfew.app/cli_root.blood`, a thin
+root wrapper that calls `curfew.cli.cli_main()`). This is required by 0.0.28's rule that a
+non-root member `main` cannot carry `needs`; the CLI package is a library (`curfew.cli`) with
+no `entry`. Build both from the root:
+
+```sh
+~/.blood/bin/blood build curfew.main -o build/curfew
+~/.blood/bin/blood build curfew.app.main -o build/curfew-ui
+```
+
 Cut a distributable DMG (builds + signs the app, stages it with an `/Applications` symlink,
 mounts the image read-only to verify it, writes the `.sha256`):
 
 ```sh
-sh scripts/make-dmg.sh                  # build/Curfew-2.0.4.dmg (+ .sha256)
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.5.dmg (+ .sha256)
 ```
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
 [Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
-`docs/releases/v2.0.4.md` (and `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
+`docs/releases/v2.0.5.md` (and `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
 not notarized: right-click → Open on first launch). `scripts/publish-release.sh <version>
 --notes-file docs/releases/v<version>.md` uploads the DMG + `.sha256` to both remotes and
 re-downloads/verifies them; the app updater reads **GitHub only**.
@@ -426,7 +438,7 @@ packages/curfew.cli      CLI verbs, JSON contract, sanitized renderers (memory, 
 packages/curfew.app      pkg/ui window, 11 views (incl. Memory, Settings), inspectors,
                          Startup/MCP/restart/update modals, AI alternatives card, settings
                          view, QA overrides
-tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 300 tests
+tests/                   34 *.blood files (32 *_tests.blood + helpers/package), 301 tests
                          (rules, disk, apps, collector, exec, mcp, mcp_exec, startup,
                          startup_exec, startup_mcp_view, memory, memory_view, tile_label,
                          restart, advice, palette, settings, settings_ui, updates,
@@ -520,8 +532,8 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-24-settings-and-updates.md` — Settings, in-app updates and Witness
   plan, **completed 2026-12-24** (Evidence M0–M6, 2.0.2 rebuild and download-feedback fix
   KI-143, owner acceptance; reviewer SHIP waived).
-- `docs/releases/v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
-- `docs/known-issues.md` — KI ledger (**144 rows through KI-144; 55 fixed, 5 verified,
+- `docs/releases/v2.0.5.md`, `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
+- `docs/known-issues.md` — KI ledger (**145 rows through KI-145; 56 fixed, 5 verified,
   67 accepted, 17 table-only, 0 open**).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/`,
   `docs/plans/mockups/2026-12-23-memory-relief/` and

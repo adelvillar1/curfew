@@ -1,7 +1,7 @@
 # Curfew v2 — Technical Documentation
 
 Curfew v2 is a macOS user-level "agent residue" observatory and limited cleaner written in
-[Blood](https://github.com/anomalyco/blood) 0.0.19. It scans processes and their memory,
+[Blood](https://github.com/anomalyco/blood) 0.0.28. It scans processes and their memory,
 listening ports, launchd jobs, disk residue, project worktrees, agent session stores, a
 rolling witness ledger and installed apps; shows verdicts and memory flags whose rules live
 entirely in code; can sweep (reap / reclaim / quarantine / uninstall) or restore what was
@@ -29,8 +29,8 @@ Evidence), `docs/features/agent-residue.md`, `docs/features/startup-mcp.md` and
 
 ## 1. Toolchain and workspace
 
-- Compiler: **Blood 0.0.19** (`~/.blood/bin/blood`, `blood 0.0.19 (#54f5e63e, store vintage
-  #c0ae8ad1)`).
+- Compiler: **Blood 0.0.28** (`~/.blood/bin/blood`, `blood 0.0.28 (#43475fb3, store vintage
+  #b6a0044a)`).
 - Root: `workspace.blood` with members `packages/curfew.model`, `packages/curfew.scan`,
   `packages/curfew.exec`, `packages/curfew.witness`, `packages/curfew.cli`,
   `packages/curfew.app`, `tests`. Each package carries its own `package.blood`; there is no
@@ -1345,3 +1345,24 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
   called by a scan, a witness tick or an action. The shadow Jev heads remain off.
 - Out of scope (plan): quiet-mode stopping, menubar item, notarization/distribution,
   model-driven actions, witr's multi-OS/container/root scope.
+
+
+## Blood 0.0.28 build/root notes (2026-12-30)
+
+- **Root package manifest:** repo-root `package.blood` (`name: curfew`, `entry:
+  curfew.app.main`, `ffi: .Some { value: Ffi { symbols: ["getattrlistbulk", "chdir",
+  "blood_ui_*"] } }`) with `allow_ffi: true` on the `curfew.app` and `curfew.cli` workspace
+  edges; every Dep edge leading to an FFI package (`curfew.scan`/`curfew.exec`) carries
+  `allow_ffi: true`, and `tests/package.blood` lists `curfew.app` directly.
+- **Two program entries:** `curfew.app.main` in `packages/curfew.app`; `curfew.main` is a thin
+  root wrapper in `packages/curfew.app/cli_root.blood` calling `curfew.cli.cli_main()` (the
+  former CLI `main`), with `packages/curfew.cli/package.blood` as a library (no `entry`).
+- **0.0.28 capability rules:** program-root `needs` list only defaulted `std.sys` services; extern
+  services (`AppSys`, `ui.WindowHost`, `curfew.scan.Sys`) and `std.tasks.Tasks` are provided in
+  the body; helpers that provide host layers declare matching `needs`.
+- **Upgrade rewrites:** `package.lock` pins ui/abi/ui.*/verify v0.0.28 (`color`, `gpu`, `motion`);
+  `blood rewrite --to 0.0.28 --from 0.0.19` changed `ui.app.Size` → `ui.Size` (2 lines); 12
+  `.pid()` sites are `std.sys.Process.pid()` (no `UnixPeer` callers) — no behavior change.
+- **UI capture matrix:** 44 cells recaptured on 0.0.28; all differ from 0.0.19 by 2.07–5.47%
+  pixels (text rasterization/word-splitting); vision-read PASS; see
+  `docs/plans/mockups/2026-12-30-blood-0.0.28/`.
