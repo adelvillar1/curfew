@@ -146,11 +146,11 @@ residue model, and `docs/known-issues.md` for accepted limitations (0 open defec
 ```sh
 BLOOD="$HOME/.blood/bin/blood"
 
-# check + tests (301 tests)
+# check + tests (301 tests; target the tests member — plasma/* submodules are workspace members too)
 "$BLOOD" check
-"$BLOOD" test
-"$BLOOD" test -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
-"$BLOOD" test -k lifecycle                # pkg/verify sweep lifecycle model
+"$BLOOD" test tests
+"$BLOOD" test tests -k property --seeds 0:64   # seeded property tests (path safety, totals, plan/journal)
+"$BLOOD" test tests -k lifecycle               # pkg/verify sweep lifecycle model
 
 # CLI binary
 "$BLOOD" build curfew.main -o build/curfew
@@ -204,7 +204,7 @@ Cut a distributable DMG (builds + signs the app, stages it with an `/Application
 mounts the image read-only to verify it, writes the `.sha256`):
 
 ```sh
-sh scripts/make-dmg.sh                  # build/Curfew-2.0.5.dmg (+ .sha256)
+sh scripts/make-dmg.sh                  # build/Curfew-2.0.6.dmg (+ .sha256)
 ```
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
