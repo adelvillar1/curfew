@@ -1,5 +1,5 @@
 ---
-status: draft
+status: active
 created: 2026-12-31
 updated: 2026-12-31
 slug: plasma-adoption
@@ -26,7 +26,7 @@ Curfew is at `main` `6b3abed` — Blood 0.0.28, release 2.0.5 installed/verified
 11 views, clean tree. **Curfew has not been modified for Plasma yet**: no submodules, no
 `plasma/*` workspace members, no source-less deps, no lockfile changes.
 
-This plan is the Curfew-side adoption. The library phase plan
+**Owner approval (2026-12-31): "Approved, delegate as needed"** — plan active; defaults: release decision still open at closeout, store scope settings first, viewcard/golden out. This plan is the Curfew-side adoption. The library phase plan
 (`~/.hermes/plans/2026-12-31-plasma-libraries-first.md`) is completed. `viewcard` modal
 widget adoption and `golden` image-diff adoption stay out of this plan (separate UI/diff
 plan if desired).
