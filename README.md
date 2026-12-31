@@ -42,13 +42,18 @@ selector, no token), with downloads and installs only after explicit clicks. No 
 `~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
 as root.
 
-### Current release — 2.0.4
+### Current release — 2.0.5
 
-- **Tag:** `v2.0.4` at `b11b08b` (main moves ahead with docs); published on GitHub and Gitea
-  (release id 144) with `Curfew-2.0.4.dmg` **3,005,589 B**, SHA-256
-  `1ee85d78c2c0f23782921dc15a384e856843ddeebdd1405836a9b50f2bd81a37`, and
-  `Curfew-2.0.4.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
+- **Tag:** `v2.0.5` at `94ee514` (main moves ahead with docs); published on GitHub and Gitea
+  with `Curfew-2.0.5.dmg` **3,010,862 B**, SHA-256
+  `9f89a1459989ad1284df84374cae710ba30c66774547a22c9f2633a0652fb841`, and
+  `Curfew-2.0.5.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
+- **Blood 0.0.28 toolchain (2.0.5):** package.lock → ui/abi/ui.*/verify v0.0.28 (`color`,
+  `gpu`, `motion` added); root `package.blood` program manifest + app-hosted `curfew.main`
+  CLI root wrapper; FFI `allow_ffi` edges; `ui.Size` rewrite; 12 `.pid()` notes audited as
+  `Process.pid()` (no `UnixPeer` callers); 301 tests; CLI e2e 21/21 + 17/17 + 28/28; 44-cell
+  UI matrix recaptured on 0.0.28 (2.07–5.47% pixel text delta, vision PASS).
 - **Settings → Witness (2.0.2):** seventh Settings card; `Arm witness` enables
   `Witness.Enabled` (persisted, default off), takes one sample immediately and then samples
   every 15 s while Curfew is open; `Pause witness` stops new samples and keeps existing
