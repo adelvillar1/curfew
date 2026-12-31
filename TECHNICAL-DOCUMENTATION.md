@@ -1358,7 +1358,7 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
   root wrapper in `packages/curfew.app/cli_root.blood` calling `curfew.cli.cli_main()` (the
   former CLI `main`), with `packages/curfew.cli/package.blood` as a library (no `entry`).
 - **0.0.28 capability rules:** program-root `needs` list only defaulted `std.sys` services; extern
-  services (`AppSys`, `ui.WindowHost`, `curfew.scan.Sys`) and `std.tasks.Tasks` are provided in
+  services (`AppSys`, `ui.WindowHost`, `fsmeta.Sys`) and `std.tasks.Tasks` are provided in
   the body; helpers that provide host layers declare matching `needs`.
 - **Upgrade rewrites:** `package.lock` pins ui/abi/ui.*/verify v0.0.28 (`color`, `gpu`, `motion`);
   `blood rewrite --to 0.0.28 --from 0.0.19` changed `ui.app.Size` → `ui.Size` (2 lines); 12
@@ -1366,3 +1366,33 @@ legacy bundle still has its Nov 30 2026 mtime, id `dev.curfew.menubar`, 0.2.1 an
 - **UI capture matrix:** 44 cells recaptured on 0.0.28; all differ from 0.0.19 by 2.07–5.47%
   pixels (text rasterization/word-splitting); vision-read PASS; see
   `docs/plans/mockups/2026-12-30-blood-0.0.28/`.
+
+## Plasma library adoption (2.0.6, 2026-12-31)
+
+Curfew consumes six single-homed Plasma libraries as pinned git submodules under
+`plasma/` (workspace members `plasma/*` via `.gitmodules`):
+
+| Library | Tag / pin | Curfew consumer |
+| --- | --- | --- |
+| `store` | `v0.2.0` `e925b91` | `curfew.settings` paths + `write_text_atomic_mode(…, 0o600)` for `settings.json` |
+| `keyring` | `v0.1.0` `7fa79bb` | `curfew.settings/keyring.blood` thin wrapper (`KeyringSpec { dev.curfew.app.advisor, api-key }`; fake QA layer unchanged) |
+| `macproc` | `v0.1.0` `e070026` | `curfew.witness/parse.blood` generic parsers; Curfew harness/witness policy stays local |
+| `fsmeta` | `v0.1.0` `093233a` | `curfew.scan/bulk.blood` `getattrlistbulk` walker; root/app/CLI/tests provide `fsmeta.Sys` (ffi symbol `getattrlistbulk`, `allow_ffi` edges) |
+| `net` | `v0.2.1` `684b624` | `curfew.updates/client.blood` + `curfew.advise/client.blood`: POST/GET via `net.BodyRequest`/`net.get`; Authorization/header values and body go to 0600 files (`--header @file`, `--data-binary @file`), never argv; redirect-aware atomic download; `timed_out` distinguishes timeout from offline |
+| `appupdate` | `v0.1.0` `0efb120` | `curfew.updates/{updates,install}.blood` generic `AppSpec` engine; Curfew constants, `UpdateCheck` JSON, legacy refusal wording and UI state/modal glue preserved |
+
+- **Workspace/test command:** because `plasma/*` are workspace members, Curfew's own suite is
+  `blood test tests` (301 tests); a bare `blood test` also runs Plasma library tests with
+  library-relative fixture paths and is not Curfew's gate. Root `blood check` covers the
+  whole workspace.
+- **Secret rule:** updates/advisor paths never put the API key or auth header in argv, logs,
+  settings.json or cache; `net` writes header material to `O_EXCL` 0600 files and removes
+  them on every path. The advisor no longer uses a Python child; `/usr/bin/plutil`, `uname`,
+  `sw_vers` remain bounded reads.
+- **Accepted limits (KI-146):** `appupdate` parses XML Info.plist (Curfew's plist/bundles are
+  XML); appupdate oversized-download maps to `download-failed` (precheck asset cap still
+  `size-cap`); legacy `net` `Request.headers` remain inline argv for old GET callers (Curfew
+  uses the v0.2 secret-file APIs); `fsmeta` is macOS-only.
+- **Release:** 2.0.6 build `a50dbbd`; DMG 3,028,958 B sha256
+  `01349600490b2898cf2f88be949049e01eb1946dd8411930513d96f347aa6cdf`; 301/301 tests,
+  CLI e2e 21/21 + 17/17 + 28/28, fresh-copy verified; 2.0.6 state captures vision PASS.

@@ -42,13 +42,20 @@ selector, no token), with downloads and installs only after explicit clicks. No 
 `~/.hermes/**` runtime and cache are protected and never counted or swept. Curfew never runs
 as root.
 
-### Current release — 2.0.5
+### Current release — 2.0.6
 
-- **Tag:** `v2.0.5` at `94ee514` (main moves ahead with docs); published on GitHub and Gitea
-  (release id 145) with `Curfew-2.0.5.dmg` **3,010,862 B**, SHA-256
-  `9f89a1459989ad1284df84374cae710ba30c66774547a22c9f2633a0652fb841`, and
-  `Curfew-2.0.5.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
+- **Tag:** `v2.0.6` at `a50dbbd`; published on GitHub and Gitea with `Curfew-2.0.6.dmg`
+  **3,028,958 B**, SHA-256
+  `01349600490b2898cf2f88be949049e01eb1946dd8411930513d96f347aa6cdf`, and
+  `Curfew-2.0.6.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first
   launch).
+- **Plasma library adoption (2.0.6):** six Plasma libraries pinned as git submodules under
+  `plasma/` and wired in: `store` v0.2.0 (settings 0600 atomic write), `keyring` v0.1.0
+  (generic KeyringSpec wrapper), `macproc` v0.1.0 (witness parsers), `fsmeta` v0.1.0
+  (getattrlistbulk disk walk), `net` v0.2.1 (updates/advisor HTTP with 0600 secret
+  header/body files + `timed_out`), `appupdate` v0.1.0 (generic AppSpec update engine).
+  301 tests, CLI e2e 21/21 + 17/17 + 28/28, fresh-copy check/test, affected UI states
+  vision PASS; no UI redesign, JSON shapes or key/secret rules changed.
 - **Blood 0.0.28 toolchain (2.0.5):** package.lock → ui/abi/ui.*/verify v0.0.28 (`color`,
   `gpu`, `motion` added); root `package.blood` program manifest + app-hosted `curfew.main`
   CLI root wrapper; FFI `allow_ffi` edges; `ui.Size` rewrite; 12 `.pid()` notes audited as
@@ -80,7 +87,7 @@ as root.
 - **2.0.1 test branch:** `local/2.0.1-update-fix` (`be81c07`, pushed to both remotes) is
   2.0.1 plus the KI-143 modal fix, kept for testing the 2.0.1 → 2.0.2 in-app update; it is
   not a release.
-- **Verified:** 301 tests; KI ledger 145 rows (56 fixed, 5 verified, 67 accepted, 17
+- **Verified:** 301 tests; KI ledger 146 rows (57 fixed, 5 verified, 67 accepted, 17
   table-only, 0 open); owner verified the 2.0.1 → 2.0.2 in-app update and Witness arm/pause.
 
 ### What's new in v2 (Blood-based rewrite)
@@ -209,7 +216,7 @@ sh scripts/make-dmg.sh                  # build/Curfew-2.0.6.dmg (+ .sha256)
 
 Releases: [GitHub](https://github.com/adelvillar1/curfew/releases) ·
 [Gitea](https://gitea-gitea.opsh.io/synapticmomentum/curfew/releases) — see
-`docs/releases/v2.0.5.md` (and `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
+`docs/releases/v2.0.6.md` (and `v2.0.5.md`, `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md`) for install notes (ad-hoc signed,
 not notarized: right-click → Open on first launch). `scripts/publish-release.sh <version>
 --notes-file docs/releases/v<version>.md` uploads the DMG + `.sha256` to both remotes and
 re-downloads/verifies them; the app updater reads **GitHub only**.
@@ -538,8 +545,8 @@ spike/                   M0 probes (reference only)
 - `docs/plans/2026-12-24-settings-and-updates.md` — Settings, in-app updates and Witness
   plan, **completed 2026-12-24** (Evidence M0–M6, 2.0.2 rebuild and download-feedback fix
   KI-143, owner acceptance; reviewer SHIP waived).
-- `docs/releases/v2.0.5.md`, `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
-- `docs/known-issues.md` — KI ledger (**145 rows through KI-145; 56 fixed, 5 verified,
+- `docs/releases/v2.0.6.md`, `v2.0.5.md`, `v2.0.4.md`, `v2.0.3.md`, `v2.0.2.md`, `v2.0.1.md`, `v2.0.0.md` — release notes and asset checksums.
+- `docs/known-issues.md` — KI ledger (**146 rows through KI-146; 57 fixed, 5 verified,
   67 accepted, 17 table-only, 0 open**).
 - `docs/plans/mockups/2026-12-22-curfew-rewrite/`,
   `docs/plans/mockups/2026-12-23-memory-relief/` and
