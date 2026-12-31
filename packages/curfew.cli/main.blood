@@ -1246,7 +1246,7 @@ fn run_mcp(args: Args) -> u8 needs {
 /// only networked verb in Curfew. Resolves one running app in the memory
 /// inventory by name, bundle id (`app:<bundle>` accepted) or bundle path, builds
 /// the redacted payload and asks the configured provider once (OpenAI-compatible
-/// chat completions via a bounded `/usr/bin/python3` child; 20 s hard budget).
+/// chat completions via Plasma `net` bounded curl; 20 s hard budget).
 /// Advisory only: nothing is installed, changed or restarted, no verdict moves,
 /// and no alternative is fabricated — a missing key, offline provider, HTTP
 /// error, timeout or malformed reply is an explicit `unavailable:`/`error:`

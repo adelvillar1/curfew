@@ -5,14 +5,14 @@
 /// Memory inspector card. Nothing in scan, memory load, witness, startup/MCP,
 /// restart or the UI render path can reach this file.
 ///
-/// Transport: `/usr/bin/python3 -I -c <stdlib urllib client>` spawned with a
-/// *replaced* environment that holds only the API key and a minimal PATH; the
-/// redacted payload goes over the child's stdin; the key is never in argv,
-/// never in the payload, never printed, logged, journaled or cached. One
-/// attempt, no retries: 18 s provider timeout, hard child kill at 20 s,
-/// response capped at 256 KiB. Missing key, offline, HTTP error, timeout and
-/// malformed replies become explicit `unavailable:` / `error:` states — no
-/// alternative is ever fabricated.
+/// Transport: Plasma `net` v0.2 child-process curl (`BodyRequest`/`request`):
+/// headers (including the Authorization bearer value) are written to a private
+/// 0600 file and passed as curl `--header @file`; the redacted JSON body is
+/// written to a private 0600 file and passed as `--data-binary @file`; never
+/// argv, never the payload, never printed, logged, journaled or cached. One
+/// attempt, no retries: 18 s provider timeout, response capped at 256 KiB.
+/// Missing key, offline, HTTP error, timeout and malformed replies become
+/// explicit `unavailable:` / `error:` states — no alternative is fabricated.
 namespace curfew.advise
 
 /// Resolved provider configuration. Deliberately not `std.Json`: the API key
@@ -39,79 +39,6 @@ pub struct AdvHttpRes {
     error: str = ""
     elapsed_ms: u64 = 0
 }
-
-/// What the child is allowed to see: url, request body, timeouts, size cap.
-/// The key travels only in the child's environment.
-@derive(std.Json)
-struct AdvChildReq {
-    url: str = ""
-    body: str = ""
-    timeout_s: u64 = 0
-    max_bytes: u64 = 0
-}
-
-@derive(std.Json)
-struct AdvChildRes {
-    ok: Option<bool> = std.Option<bool>.None
-    status: Option<u64> = std.Option<u64>.None
-    body: Option<str> = std.Option<str>.None
-    error: Option<str> = std.Option<str>.None
-}
-
-/// Stdlib-only HTTP POST child (Python 3.9 compatible). Reads
-/// `{url, body, timeout_s, max_bytes}` from stdin, reads the bearer token from
-/// `OPENCODE_GO_API_KEY` in its own environment, POSTs the body, and prints
-/// `{ok, status, body, error}`. It never prints the key, the headers or the
-/// URL, and it caps the response itself.
-const ADV_CLIENT_PY: str = r#"import json, os, sys, socket, urllib.request, urllib.error
-try:
-    req = json.loads(sys.stdin.buffer.read().decode('utf-8'))
-    url = req.get('url', '')
-    body = req.get('body', '').encode('utf-8')
-    tmo = float(req.get('timeout_s', 18))
-    maxb = int(req.get('max_bytes', 262144))
-    key = os.environ.get('OPENCODE_GO_API_KEY', '')
-    out = {'ok': False, 'status': 0, 'body': '', 'error': ''}
-    try:
-        r = urllib.request.Request(url, data=body, method='POST')
-        r.add_header('Content-Type', 'application/json')
-        r.add_header('Accept', 'application/json')
-        r.add_header('User-Agent', 'curfew-advisor/2.0')
-        r.add_header('Authorization', 'Bearer ' + key)
-        with urllib.request.urlopen(r, timeout=tmo) as resp:
-            st = int(getattr(resp, 'status', 0))
-            raw = resp.read(maxb + 1)
-            out['status'] = st
-            if len(raw) > maxb:
-                out['error'] = 'response-too-large'
-            else:
-                out['ok'] = 200 <= st < 300
-                out['body'] = raw.decode('utf-8', 'replace')
-    except urllib.error.HTTPError as e:
-        try:
-            out['status'] = int(e.code)
-        except Exception:
-            out['status'] = 0
-        try:
-            raw = e.read(maxb + 1)
-            out['body'] = raw[:maxb].decode('utf-8', 'replace')
-        except Exception:
-            out['body'] = ''
-        out['error'] = 'http-%d' % out['status']
-    except (socket.timeout, TimeoutError):
-        out['error'] = 'timeout'
-    except urllib.error.URLError as e:
-        why = getattr(e, 'reason', None)
-        if isinstance(why, (socket.timeout, TimeoutError)):
-            out['error'] = 'timeout'
-        else:
-            out['error'] = 'offline'
-    except Exception:
-        out['error'] = 'client-error'
-    sys.stdout.write(json.dumps(out))
-except Exception:
-    sys.stdout.write(json.dumps({'ok': False, 'status': 0, 'body': '', 'error': 'client-error'}))
-"#;
 
 fn adv_env_non_empty(name: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var_non_empty(name.clone()) {
@@ -219,65 +146,29 @@ pub fn advise_cache_clear(store_root: str) -> (bool, u64) needs { std.sys.Fs } {
     (ok, removed)
 }
 
-/// One bounded POST through the stdlib child. `cfg.api_key` goes to the child
-/// only as an environment variable; the request body goes over stdin.
-pub fn advise_http_post(cfg: AdviseCfg, body: str) -> AdvHttpRes needs { std.sys.Process } {
-    let req = AdvChildReq {
+/// One bounded POST through Plasma `net` (secret headers via 0600 file).
+pub fn advise_http_post(cfg: AdviseCfg, body: str) -> AdvHttpRes needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let headers = Vec.new<net.Header>()
+    headers.push(net.Header { name: "Authorization".clone(), value: "Bearer ${cfg.api_key}".clone() })
+    headers.push(net.Header { name: "Accept".clone(), value: "application/json".clone() })
+    let req = net.BodyRequest {
         url: cfg.url.clone(),
-        body: body.clone(),
+        method: net.Method.Post,
+        body: std.bytes.of_str(body),
+        content_type: "application/json".clone(),
+        headers,
+        user_agent: Option<str>.Some("curfew-advisor/2.0".clone()),
         timeout_s: cfg.timeout_secs,
         max_bytes: curfew.advise.ADV_MAX_RESPONSE_BYTES,
     }
-    let cmd = std.sys.command(curfew.advise.ADV_STUB_PY.clone())
-    std.sys.arg(mut cmd, "-I".clone())
-    std.sys.arg(mut cmd, "-c".clone())
-    std.sys.arg(mut cmd, ADV_CLIENT_PY.clone())
-    let envs = Vec.new<str>()
-    envs.push("${curfew.advise.ADV_KEY_ENV}=${cfg.api_key}".clone())
-    envs.push("PATH=/usr/bin:/bin".clone())
-    cmd.env = std.Option.Some { value: envs }
-    let cap_s = cfg.timeout_secs + 2u64
-    std.sys.timeout(mut cmd, cap_s * 1000000000u64)
-    let child = try { std.sys.spawn_stdin(cmd)? } catch {
-        std.sys.IoError { .. } => {
-            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "spawn-failed".clone(), elapsed_ms: 0u64 }
-        }
-    }
-    let wrote = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(std.json.encode(req)))?; true } catch {
-        std.sys.IoError { .. } => false
-    }
-    let out = try { std.sys.PipeChild.close(move child)? } catch {
-        std.sys.IoError { .. } => {
-            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: 0u64 }
-        }
-    }
-    let ms = out.elapsed_ms
-    if out.timed_out {
-        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "timeout".clone(), elapsed_ms: ms }
-    }
-    if !wrote {
-        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: ms }
-    }
-    let exit_ok = match out.status {
-        std.sys.Exit.Code { code: c } => c == 0u8,
-        std.sys.Exit.Signal { number: _ } => false,
-        std.sys.Exit.Unknown => false,
-    }
-    if !exit_ok {
-        return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-exit".clone(), elapsed_ms: ms }
-    }
-    let pres: AdvChildRes = try { std.json.decode<AdvChildRes>(out.stdout.clone())? } catch {
-        std.json.Bad { .. } => {
-            return AdvHttpRes { ok: false, status: 0u64, body: "".clone(), error: "client-error".clone(), elapsed_ms: ms }
-        }
-    }
-    AdvHttpRes {
-        ok: pres.ok ?? false,
-        status: pres.status ?? 0u64,
-        body: pres.body ?? "".clone(),
-        error: pres.error ?? "".clone(),
-        elapsed_ms: ms,
-    }
+    let r = net.request(req)
+    let text = std.text.from_utf8_lossy(r.body.clone())
+    let err = if r.class == net.ResponseClass.Ok { "".clone() }
+        else if r.class == net.ResponseClass.Network { if r.timed_out { "timeout".clone() } else { "offline".clone() } }
+        else if r.status >= 400u32 { "http-${r.status}".clone() }
+        else if r.class == net.ResponseClass.Other && r.status >= 200u32 && r.status < 300u32 { "response-too-large".clone() }
+        else { "client-error".clone() }
+    AdvHttpRes { ok: r.class == net.ResponseClass.Ok, status: r.status.to_u64(), body: text, error: err, elapsed_ms: 0 }
 }
 
 fn adv_error_doc(payload: AdvisePayload, model: str, code: str, note: str) -> AdviseDoc {
@@ -304,7 +195,7 @@ fn adv_cache_write(path: str, doc: AdviseDoc) -> bool needs { std.sys.Fs } {
 /// fabricates alternatives: every failure is an explicit `unavailable:` or
 /// `error:` state with a sanitized reason.
 pub fn advise_run(payload: AdvisePayload, cfg: AdviseCfg, installed: Vec<AdviseInstalled>, store_root: str, refresh: bool, now: u64) -> AdviseDoc needs {
-    std.sys.Process, std.sys.Fs
+    std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock
 } {
     if !cfg.enabled {
         let d = adv_error_doc(payload.clone(), cfg.model.clone(), "unavailable:disabled".clone(), "unavailable: AI alternatives are turned off in Settings (Advisor enabled = off); nothing was sent and nothing was fabricated".clone())

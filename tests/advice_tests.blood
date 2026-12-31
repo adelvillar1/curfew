@@ -703,19 +703,20 @@ test "advice: source safety — no network/model/install in scan/memory/witness/
     provide { std.sys.Host } {
         // --- the advisor package: the only networked code; no mutation, no restart, no install
         let adv = "${adv_read("packages/curfew.advise/advisor.blood".clone())}${adv_read("packages/curfew.advise/client.blood".clone())}${adv_read("packages/curfew.advise/host.blood".clone())}".clone()
-        assert adv.contains("advise_run") && adv.contains("advise_http_post") && adv.contains("spawn_stdin")
+        assert adv.contains("advise_run") && adv.contains("advise_http_post") && adv.contains("net.BodyRequest") && adv.contains("net.request")
         assert adv.contains("ADV_SYSTEM_PROMPT") && adv.contains("STRICT JSON")
-        assert adv.contains("std.sys.timeout") && adv.contains("ADV_TIMEOUT_SECS") && adv.contains("262144")
+        assert adv.contains("ADV_TIMEOUT_SECS") && adv.contains("262144")
         let adv_forbidden = ["osascript".clone(), "launchctl".clone(), "/usr/bin/open".clone(), "/bin/kill".clone(),
             "SIGKILL".clone(), "kickstart".clone(), "curfew.exec".clone(), "restart_plan".clone(), "restart_apply".clone(),
             "journal.jsonl".clone(), "append_line".clone(), "quarantine".clone(), "write_text".clone(), "sudo".clone(),
-            "curfew.cli".clone(), "curfew.app".clone(), "auto-install".clone(), "brew".clone()]
+            "curfew.cli".clone(), "curfew.app".clone(), "auto-install".clone(), "brew".clone(),
+            "/usr/bin/python3".clone(), "spawn_stdin".clone(), "ADV_CLIENT_PY".clone()]
         for tok in adv_forbidden { assert !adv.contains(tok.clone()) }
-        // the only programs the advisor spawns are the python child and bounded system reads
-        assert adv.contains("/usr/bin/python3".clone())
+        // no Python transport child; HTTP goes through Plasma net (secret headers via 0600 file)
+        assert adv.contains("net.Header".clone()) && adv.contains("Authorization".clone())
         assert adv.contains("/usr/bin/plutil".clone()) && adv.contains("/usr/bin/uname".clone()) && adv.contains("/usr/bin/sw_vers".clone())
-        // the key goes to the child environment only, and is never logged or encoded into a document
-        assert adv.contains("envs.push(\"".clone()) && adv.contains("ADV_KEY_ENV".clone())
+        // the key is carried only in cfg.api_key to the net request; never logged or encoded into a document
+        assert adv.contains("ADV_KEY_ENV".clone())
         assert adv_count(adv.clone(), "pub struct AdviseCfg".clone()) == 1u64
         // no @derive(std.Json) on the config struct: the key has no encoder
         assert !adv.contains("@derive(Eq, std.Json)\npub struct AdviseCfg".clone())

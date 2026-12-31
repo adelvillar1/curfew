@@ -8,8 +8,8 @@
 /// document, holds the QA fixture documents and the pure view strings.
 ///
 /// The provider client (the only code in the project that can open a socket, via
-/// a bounded `/usr/bin/python3` child) lives in `client.blood` and is reachable
-/// only from `curfew advise` or an explicit click on the Memory inspector card.
+/// Plasma `net` bounded curl) lives in `client.blood` and is reachable only from
+/// `curfew advise` or an explicit click on the Memory inspector card.
 /// Rules stay authoritative: nothing here (or in the client) can authorize a
 /// restart, install an app, change a setting or alter a verdict.
 namespace curfew.advise
@@ -22,9 +22,9 @@ pub const ADV_KEY_ENV: str = "OPENCODE_GO_API_KEY"
 pub const ADV_MODEL_ENV: str = "CURFEW_ADVISOR_MODEL"
 pub const ADV_URL_ENV: str = "CURFEW_ADVISOR_URL"
 pub const ADV_KEY_OVERRIDE_ENV: str = "CURFEW_ADVISOR_API_KEY"
-/// Hard budget for one advisory attempt (child is killed at this bound).
+/// Hard budget for one advisory attempt (bounded child process).
 pub const ADV_TIMEOUT_SECS: u64 = 20u64
-/// Provider HTTP timeout handed to the child (leaves 2 s of hard-kill slack).
+/// Provider HTTP timeout handed to Plasma net (leaves 2 s of hard-kill slack).
 pub const ADV_HTTP_TIMEOUT_SECS: u64 = 18u64
 /// Response body cap: anything larger is rejected, never parsed.
 pub const ADV_MAX_RESPONSE_BYTES: u64 = 262144u64
@@ -62,8 +62,6 @@ pub const ADV_NOTE_FIXTURE: str = "QA fixture output — no model was called and
 /// Kept terse so the card states the redaction in full without a mid-sentence cap.
 pub const ADV_NOTE_SEES: str = "sees only: app name, bundle id, version, arch, memory stats, app flags, top process names + RSS, RAM, macOS version, installed app names + bundle ids"
 pub const ADV_NOTE_NEVER: str = "never: paths, usernames, hostname, command lines, environment, files, config or secrets"
-pub const ADV_STUB_PY: str = "/usr/bin/python3"
-pub const ADV_NOTE_PYTHON: str = "provider transport: a bounded /usr/bin/python3 child (quote-free stdlib urllib), key passed only through the child's environment, payload only through its stdin; no key or header is ever logged"
 
 /// The system prompt. Strict JSON, installed/system preference, honest
 /// uncertainty, no install commands and no URLs, no measurement claims.

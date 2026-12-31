@@ -209,7 +209,7 @@ pub struct DownloadOut {
 
 /// Download both release assets (`Curfew-<v>.dmg` and `.dmg.sha256`) into
 /// `<store>/updates/<version>/` with caps and timeouts, then verify the digest.
-pub fn download_pair(ck: UpdateCheck, store_root: str) -> DownloadOut needs { std.sys.Process, std.sys.Fs } {
+pub fn download_pair(ck: UpdateCheck, store_root: str) -> DownloadOut needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let out = DownloadOut { ok: false, error: "not-available".clone() }
     if !ck.available || ck.asset_url == "" || ck.sha_url == "" || ck.version == "" {
         out.error = "not-available".clone()
@@ -323,7 +323,7 @@ pub fn verify_and_stage(
 }
 
 /// Download, verify checksum, mount/verify/stage in one call.
-pub fn download_verify(ck: UpdateCheck, store_root: str) -> VerifyResult needs { std.sys.Process, std.sys.Fs } {
+pub fn download_verify(ck: UpdateCheck, store_root: str) -> VerifyResult needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let dl = download_pair(ck.clone(), store_root.clone())
     if !dl.ok {
         return VerifyResult {
