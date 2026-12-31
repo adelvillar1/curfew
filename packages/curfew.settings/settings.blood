@@ -339,7 +339,7 @@ pub fn settings_encode(doc: SettingsDoc) -> str {
 // ---------------------------------------------------------------- file layer
 
 pub fn settings_path(store_root: str) -> str {
-    "${store_root}/${SETTINGS_FILE}"
+    store.join(store_root, SETTINGS_FILE.clone())
 }
 
 /// Load `<store>/settings.json`. Missing file → defaults with no note. Read,
@@ -348,48 +348,39 @@ pub fn settings_load(store_root: str, home: str) -> SettingsLoad needs { std.sys
     let out = SettingsLoad { doc: settings_default(), notes: Vec.new<str>(), from_file: false }
     if store_root.len() == 0u64 { return out }
     let path = settings_path(store_root.clone())
-    let present = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
-    if !present { return out }
-    let text = try { std.sys.Fs.read_text(path.clone())? } catch {
-        std.sys.IoError { .. } => {
+    if !store.exists(path.clone()) { return out }
+    let text = try { store.read_text(path.clone())? } catch {
+        store.Error.Io { .. } => {
             out.notes.push("settings file unreadable — defaults used".clone())
             return out
         }
-        std.Malformed { .. } => {
+        store.Error.NotUtf8 { .. } => {
             out.notes.push("settings file is not UTF-8 — defaults used".clone())
             return out
         }
     }
-    let parsed = settings_parse(text, home)
+    let doc_text = match text {
+        .Some(t) => t,
+        .None => return out,
+    }
+    let parsed = settings_parse(doc_text, home)
     for n in parsed.notes { out.notes.push(n.clone()) }
     out.doc = parsed.doc
     out.from_file = parsed.ok
     out
 }
 
-/// Best-effort `chmod 600` through `/bin/chmod` (std.sys.Fs has no mode call).
-pub fn chmod_600(path: str) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("/bin/chmod".clone())
-    std.sys.arg(mut cmd, "600".clone())
-    std.sys.arg(mut cmd, path.clone())
-    std.sys.timeout(mut cmd, 5000000000u64)
-    try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
-}
-
 /// Atomic 0600 write of `<store>/settings.json` (no secrets inside). Returns
 /// false when the write fails; the caller reports it, nothing crashes.
-pub fn settings_save(store_root: str, doc: SettingsDoc) -> bool needs { std.sys.Fs, std.sys.Process } {
+pub fn settings_save(store_root: str, doc: SettingsDoc) -> bool needs { std.sys.Fs } {
     if store_root.len() == 0u64 { return false }
-    let made = try { std.sys.Fs.make_dir_all(store_root.clone())?; true } catch { std.sys.IoError { .. } => false }
-    if !made { return false }
     let path = settings_path(store_root.clone())
     let wrote = try {
-        std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(settings_encode(doc)))?;
+        store.write_text_atomic_mode(path.clone(), settings_encode(doc), 0o600u32)?
         true
-    } catch { std.sys.IoError { .. } => false }
-    if !wrote { return false }
-    let _ = chmod_600(path)
-    true
+    } catch { store.Error.Io { .. } => false
+              store.Error.NotUtf8 { .. } => false }
+    wrote
 }
 
 /// "Reset to defaults": defaults document; the Keychain key is untouched
