@@ -44,7 +44,7 @@ as root.
 
 ### Current release — 2.0.6
 
-- **Tag:** `v2.0.6` at `a50dbbd`; published on GitHub and Gitea with `Curfew-2.0.6.dmg`
+- **Tag:** `v2.0.6` at `a50dbbd`; published on GitHub and Gitea (release id 146) with `Curfew-2.0.6.dmg`
   **3,028,958 B**, SHA-256
   `01349600490b2898cf2f88be949049e01eb1946dd8411930513d96f347aa6cdf`, and
   `Curfew-2.0.6.dmg.sha256`. Ad-hoc signed, not notarized (right-click → Open on first

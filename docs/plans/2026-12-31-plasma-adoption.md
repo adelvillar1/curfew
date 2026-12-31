@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 created: 2026-12-31
 updated: 2026-12-31
 slug: plasma-adoption
@@ -155,16 +155,16 @@ installed 2.0.5 behavior.
 
 ## Acceptance criteria
 
-- [ ] A0 — Six Plasma libraries are pinned as git submodules under `plasma/<lib>` at the exact tags (`store v0.2.0`, `net v0.2.0`, `keyring/macproc/fsmeta/appupdate v0.1.0`); `.gitmodules`, `workspace.blood` (`plasma/*`), and manifests/grants committed; fresh-copy `blood check` passes before behavioral edits.
-- [ ] A1 — `curfew.settings` keyring implementation is a thin wrapper over Plasma `keyring`; no duplicate `security` argv/stdin implementation remains in Curfew; QA fake path and secret-handling rules preserved; settings/advice e2e pass.
-- [ ] A2 — Settings path/atomic write uses Plasma `store` (0600 via `write_text_atomic_mode` or equivalent); no local duplicate atomic-write/chmod implementation for that path; tests prove mode and JSON compatibility.
-- [ ] A3 — `curfew.witness` generic parsers delegate to Plasma `macproc`; Curfew harness/witness-specific functions remain local; witness/parser tests pass unchanged.
-- [ ] A4 — Disk metadata walking uses Plasma `fsmeta`; Curfew scan policy/classification stays app-side; FFI grant/link verified fresh; scan/disk tests and CLI JSON pass.
-- [ ] A5 — Updates/advice HTTP uses Plasma `net` v0.2.0 with secret headers/body never in argv/logs/cache; updates/advice e2e pass; no external network in tests.
-- [ ] A6 — Self-update engine uses Plasma `appupdate` with a Curfew `AppSpec`; Curfew UI/settings/update state and CLI JSON preserved; updates/settings e2e and update UI states pass; no live-app modification in QA.
-- [ ] A7 — Fresh whole-workspace copy: `blood check` ok, `blood test` all executed 0 failed, CLI e2e scripts green, affected UI captures vision-read PASS; 0.0.28 root entries intact; no duplicate legacy code remains where replaced.
-- [ ] A8 — Docs (`README.md`, `TECHNICAL-DOCUMENTATION.md`, `docs/known-issues.md`), skills (`curfew-maintenance`, `blood-lang`/`plasma-libraries` as needed) and plan Evidence updated; release decision recorded/executed per owner; library plan remains completed; no edits to canonical `~/Projects/plasma` from Curfew submodule clones.
-- [ ] A9 — Rollback: tags `v2.0.5`/`v2.0.4`, prior lockfile and v0.0.19/v0.0.28 toolchains remain; submodule pins can be reverted; no destructive change to installed app until owner approves a release.
+- [x] A0 — Six Plasma libraries are pinned as git submodules under `plasma/<lib>` at the exact tags (`store v0.2.0`, `net v0.2.0`, `keyring/macproc/fsmeta/appupdate v0.1.0`); `.gitmodules`, `workspace.blood` (`plasma/*`), and manifests/grants committed; fresh-copy `blood check` passes before behavioral edits.
+- [x] A1 — `curfew.settings` keyring implementation is a thin wrapper over Plasma `keyring`; no duplicate `security` argv/stdin implementation remains in Curfew; QA fake path and secret-handling rules preserved; settings/advice e2e pass.
+- [x] A2 — Settings path/atomic write uses Plasma `store` (0600 via `write_text_atomic_mode` or equivalent); no local duplicate atomic-write/chmod implementation for that path; tests prove mode and JSON compatibility.
+- [x] A3 — `curfew.witness` generic parsers delegate to Plasma `macproc`; Curfew harness/witness-specific functions remain local; witness/parser tests pass unchanged.
+- [x] A4 — Disk metadata walking uses Plasma `fsmeta`; Curfew scan policy/classification stays app-side; FFI grant/link verified fresh; scan/disk tests and CLI JSON pass.
+- [x] A5 — Updates/advice HTTP uses Plasma `net` v0.2.0 with secret headers/body never in argv/logs/cache; updates/advice e2e pass; no external network in tests.
+- [x] A6 — Self-update engine uses Plasma `appupdate` with a Curfew `AppSpec`; Curfew UI/settings/update state and CLI JSON preserved; updates/settings e2e and update UI states pass; no live-app modification in QA.
+- [x] A7 — Fresh whole-workspace copy: `blood check` ok, `blood test` all executed 0 failed, CLI e2e scripts green, affected UI captures vision-read PASS; 0.0.28 root entries intact; no duplicate legacy code remains where replaced.
+- [x] A8 — Docs (`README.md`, `TECHNICAL-DOCUMENTATION.md`, `docs/known-issues.md`), skills (`curfew-maintenance`, `blood-lang`/`plasma-libraries` as needed) and plan Evidence updated; release decision recorded/executed per owner; library plan remains completed; no edits to canonical `~/Projects/plasma` from Curfew submodule clones.
+- [x] A9 — Rollback: tags `v2.0.5`/`v2.0.4`, prior lockfile and v0.0.19/v0.0.28 toolchains remain; submodule pins can be reverted; no destructive change to installed app until owner approves a release.
 
 ## Verification
 
@@ -232,7 +232,15 @@ installed 2.0.5 behavior.
 - Curfew `main` at `6b3abed` (0.0.28; 2.0.5 installed); Blood 0.0.28 compiler; Plasma repos
   at the six tags; local temporary QA store/fixtures. No external network in tests.
 
-## Evidence
+## Evidence — completed 2026-12-31
 
-_Pending implementation. Record per-milestone commands, test counts (executed vs cached),
-e2e output, capture verdicts, submodule pin SHAs, fresh-copy results, and rollback state._
+- **M0 — integration:** six submodules pinned under `plasma/` at exact tags: `store v0.2.0` `e925b91`, `net v0.2.1` `684b624` (bumped during M5 when the timeout flag was needed; v0.2.0 tag untouched), `keyring v0.1.0` `7fa79bb`, `macproc v0.1.0` `e070026`, `fsmeta v0.1.0` `093233a`, `appupdate v0.1.0` `0efb120`. `.gitmodules`, `workspace.blood` (`plasma/*`), source-less deps and `allow_ffi` edges added; fresh `blood check` ok before behavioral edits; commit `a73eebd`. `fsmeta.Sys` grants wired through root/app/CLI/tests (ffi symbol `getattrlistbulk`; tests ffi `["getcwd","getattrlistbulk"]`). Plasma root `a6421b1` + `2e9acbc` (CATALOG 34 libs, net v0.2.1 row).
+- **M1 — keyring:** `packages/curfew.settings/keyring.blood` is a thin wrapper over Plasma `keyring` (`KeyringSpec { dev.curfew.app.advisor, api-key }`; fake/seeded QA layers kept as Curfew value handle; no local `/usr/bin/security` argv/stdin implementation remains). Commit `16b8f36`; `blood check` ok, 301 tests, settings e2e 17/17, advice e2e 28/28.
+- **M2 — store:** `settings_path`/`settings_load` use `store.join`/`store.exists`/`store.read_text`; `settings_save` uses `store.write_text_atomic_mode(..., 0o600u32)`; local `chmod_600` removed; 0600 via `std.sys.AtomicFile` creation mode. Commit `2c18222`; check + 301 tests + settings e2e 17/17.
+- **M3 — macproc:** `curfew.witness/parse.blood` delegates generic parsers to Plasma `macproc` (split_ws/num/num32/basename/etime/ps/lsof/launchctl/clean_cmd/date_key/is_day_file/day_file_name/cmd_matches); Curfew `prompt_cwd`/`probe_cwd`/`harness_of`/Hermes gateway/canonical/fold/RootLink policy stays local; 301 tests green. Commit `0643865`.
+- **M4 — fsmeta:** `curfew.scan/bulk.blood` is a thin wrapper over `fsmeta.walk_root` (BulkOut/WalkLink/WalkMsg kept; `curfew.scan.Sys` extern service removed; all provides now `fsmeta.Sys`; scan package retains ffi symbols/dep). Commit `c328f93`; 301/301 tests fresh executed; check ok.
+- **M5 — net:** `curfew.updates/client.blood` and `curfew.advise/client.blood` use Plasma `net` v0.2.1: GET/BodyRequest/request/post/download; Authorization/header values and body written to 0600 files and passed via `--header @file`/`--data-binary @file` never argv; advisor Python child removed; network error mapping preserves offline/http-<status>/response-too-large/timeout. Added `net` v0.2.1 (canonical repo tag moved before consumer pin; `timed_out` on Response/DownloadResponse detects curl exit 28) so timeout/offline remains distinct; net tests 12/12. Curfew `advice_tests` source-safety updated to forbid Python child and require net.Header/Authorization; 301 tests green; CLI e2e updates 21/21, settings 17/17, advice 28/28. Commit `fb399cc`.
+- **M6 — appupdate:** `curfew.updates/{updates,install,client}.blood` now wrap Plasma `appupdate` v0.1.0 via `app_spec(store_root)`; Curfew constants/types/UpdateCheck JSON/legacy refusal wording/UI state preserved; `updates.blood` ~−700 lines duplicate machinery; tests use localhost stubs only. Commit `bede2c2`; 301/301 tests, e2e 21/21 + 17/17 + 28/28; app update UI captures PASS. Accepted limits: XML-only Info.plist; oversized actual download -> download-failed; legacy `Request.headers` inline argv only for old GET callers; fsmeta macOS-only (KI-146).
+- **M7 — closeout:** version 2.0.6; fresh whole-workspace copy `/Users/alejandrodelvillar/.hermes/cache/scratch/curfew-adoption-fresh-20261231/curfew`: `blood check` ok, `blood test tests` **301/301 executed 0 failed**, CLI e2e 21/21 + 17/17 + 28/28. 2.0.6 state captures (rail toast, Settings update-ready modal after 9 s settle, tall Witness) in `docs/plans/mockups/2026-12-31-plasma-adoption/`; vision PASS (QA fixture version 2.0.1 is pinned; no UI redesign). Build `a50dbbd`, app binary 5,551,440 B sha256 `42f5c065a9f67d695b52695c186958ba40b521af52245de66f2e87320168b86d`, DMG 3,028,958 B sha256 `01349600490b2898cf2f88be949049e01eb1946dd8411930513d96f347aa6cdf`; tag `v2.0.6`; docs `3fe6099`; published GitHub + Gitea release **id 146** and both re-downloaded/sha-matched. Installed app remains 2.0.5; owner can use Settings → Updates (2.0.5 in-app updater) to update to 2.0.6; terminal install prompts timed out earlier. Rollback: v2.0.5 tag/`94ee514`, previous app bundle at store previous, v0.0.19/v0.0.28 toolchains.
+- **Criteria:** A0–A9 ticked above; plan completed; KI-146 fixed (ledger 146 rows / 57 fixed / 0 open); skills updated.
+
