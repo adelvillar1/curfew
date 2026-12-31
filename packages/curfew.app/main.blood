@@ -24,8 +24,8 @@ fn log(line: str) needs { std.sys.Stdio } {
 fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     sh.window_with(Win.Main, "Curfew — residue", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(s.win_w, s.win_h)
-            min: .Some(ui.app.Size.new(1024.0, 720.0))
+            initial_size: ui.Size.new(s.win_w, s.win_h)
+            min: .Some(ui.Size.new(1024.0, 720.0))
         }
         theme: if s.paper { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     })
