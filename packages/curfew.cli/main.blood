@@ -1522,8 +1522,9 @@ fn walk_args_ok(args: Args) -> bool {
     ok
 }
 
-pub fn main() -> u8 needs {
-    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+pub fn cli_main() -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys,
+    std.tasks.Tasks, curfew.scan.Sys
 } {
     let args = parse_args()
     if args.verb == "__walk" {

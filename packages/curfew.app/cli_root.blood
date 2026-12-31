@@ -1,0 +1,14 @@
+namespace curfew
+
+// CLI program entry hosted in the app member: 0.0.28 only grants root-main
+// privileges to a member whose package name equals the longest dot-segment
+// prefix of the root entry (curfew.app.main -> curfew.app). This wrapper owns
+// curfew.main and supplies the host layers; the CLI implementation lives in
+// curfew.cli_main().
+pub fn main() -> u8 needs {
+    std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys
+} {
+    provide { std.tasks.PoolTasks, curfew.scan.Sys, std.sys.FsSys } {
+        curfew.cli_main()
+    }
+}

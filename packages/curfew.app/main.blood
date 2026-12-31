@@ -515,7 +515,7 @@ fn drive(mut s: State) -> bool needs {
 }
 
 pub fn main() -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.FsSys
 } {
     // chdir to the user's home: a GUI app launched from Finder/open has cwd `/`, which the
     // model's current-session-cwd protection treats as an ancestor of every path (all disk
