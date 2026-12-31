@@ -1,0 +1,18 @@
+[submodule "plasma/store"]
+	path = plasma/store
+	url = file:///Users/alejandrodelvillar/Projects/plasma/store
+[submodule "plasma/net"]
+	path = plasma/net
+	url = file:///Users/alejandrodelvillar/Projects/plasma/net
+[submodule "plasma/keyring"]
+	path = plasma/keyring
+	url = file:///Users/alejandrodelvillar/Projects/plasma/keyring
+[submodule "plasma/macproc"]
+	path = plasma/macproc
+	url = file:///Users/alejandrodelvillar/Projects/plasma/macproc
+[submodule "plasma/fsmeta"]
+	path = plasma/fsmeta
+	url = file:///Users/alejandrodelvillar/Projects/plasma/fsmeta
+[submodule "plasma/appupdate"]
+	path = plasma/appupdate
+	url = file:///Users/alejandrodelvillar/Projects/plasma/appupdate

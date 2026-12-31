@@ -3,5 +3,8 @@ Package {
     version: "0.0.1"
     deps: [
         Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
+        Dep { name: "appupdate" }
+        Dep { name: "net" }
+        Dep { name: "store" }
     ]
 }

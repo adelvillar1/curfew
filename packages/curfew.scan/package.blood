@@ -5,6 +5,7 @@ Package {
         Dep { name: "curfew.model", source: .Path { path: "../curfew.model" } }
         Dep { name: "curfew.memory", source: .Path { path: "../curfew.memory" } }
         Dep { name: "curfew.witness", source: .Path { path: "../curfew.witness" } }
+        Dep { name: "fsmeta", allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["getattrlistbulk"] }
 }
